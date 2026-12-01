@@ -67,13 +67,57 @@ PortableKit `host/gpu/vulkan_renderer.cpp`, `Impl::native_text`, nothing in the 
 4. The atlas has two pages, 2048 pixels square up to 4x and 4096 above. New letters go into the current page; when
    it is full, the other page, once no frame has drawn from it for six frames (frames in flight and the two that
    frame interpolation draws again), is cleared and becomes the current one. Until then new text is drawn from
-   Sharp text's pictures.
+   Sharp text's pictures. A page's clear and the letters copied into it go to the GPU in one batch, with a
+   barrier between them (patch 0140): without it a GPU may run them together, and the clear wipes parts of
+   letters copied in the same batch (below).
 
 The inline icons and button pictures of a text are the game's own draws and stay as they were. The battle banners
 and tips use another font (a picture in the game's files) and stay as they were.
 
 What it changes on screen: the letters are the font's own coverage (256 shades, where Sharp text's pictures kept
 the game's 16), so their edges are a little smoother; where two letters' pictures overlap, their edges blend twice.
+
+## Cut and missing letters (patch 0140)
+
+A player's screenshots (Discord, 1 December 2026; an AMD card, its model, the system and the version not known)
+showed menus, help lines and Mognet mail with letters missing or cut dead straight, while the same letter
+elsewhere was whole: in "Mognet" and "really" the e was a thin "(", in "Everyone's" both were whole. Letters and
+their shadows were cut alike. The atlas keeps each letter once per size and half-pixel position, so one line can
+use two copies of a letter. Pieces of some atlas entries were gone, and stayed so: a letter is uploaded once and
+drawn from its page until the page is cleared again.
+
+The cause: `record_glyph_uploads` cleared a new or recycled page and copied the frame's new letters into it in
+one command buffer, with no barrier between the clear and the copies. Both write the page, so a GPU may run
+them together, and the clear then wipes the parts of the copied letters it reaches after them. The renderer's
+other clears were already ordered before the next write; patch 0140 adds a same-layout `transition()` here.
+
+Why it is this player's cause (logged here on the same screens, Heavy, 4x, 3 December 2026):
+
+- The page's first use is the main menu's first frame: 80 letters go up with the clear. Nothing after it cleared
+  a page on the routes run (0 page switches, the page filled to row 222 of 2048).
+- "Story Mode" is at a size of its own there, and the player's shows it broken: S, t, y, M, d missing or cut, e a
+  sliver, o and r whole. Mail is drawn at that size. Of its letters, only d, e, o, r, t and y reuse entries copied
+  with the clear; every other one is copied later. In the player's mail exactly d, e, t and y are broken (the e
+  the same sliver), o and r are whole, and the later letters, M among them, are whole.
+- The Battle Mode submenu and the help line share one size. In the player's help line every letter copied later is
+  whole and every broken one was copied with the clear. The submenu's rows were not matched letter by letter:
+  which copy a letter uses depends on the resolution, the row's place and the player's name, which are not known.
+
+Checked on Windows (RX 9070 XT, clang build, USA disc, test data) with the Khronos validation layer's
+synchronization checks, through `D012_VULKAN_MESSAGES=1` (patch 0141; the layer Steam installs reports only to
+such a messenger): boot to the main menu and a Mognet mail, every text drawn as letters (0 from textures).
+Without the barrier the layer reports `SYNC-HAZARD-WRITE-AFTER-WRITE` for `vkCmdCopyBufferToImage` after
+`vkCmdClearColorImage` with no barrier (at least 7 times: the print stops at eight of an id); with it, none, also
+after a Weight change mid-game. The only other report, on both builds, is a write-after-write between two
+framebuffer read-backs (`vkCmdCopyImageToBuffer`) in different submissions, which has nothing to do with text.
+
+Not confirmed: the player has not tried the patch. Nothing was broken on screen here without it. A standalone
+test of such a clear and 1,365 copies, read back, lost no pixels in 60 rounds either way on the RX 9070 XT and the
+UHD 770, but its image also had `TRANSFER_SRC` usage, which a glyph page does not (it changes how a driver may
+compress it), and other AMD generations may behave differently, so it says little.
+
+The same screenshots had M, m and w as solid blocks: that is Weight set to Heavy, whose two columns of
+thickening fill the narrow gaps of those letters (seen here with Heavy chosen), not this bug.
 
 ## Settings and switches
 
@@ -85,6 +129,7 @@ the game's 16), so their edges are a little smoother; where two letters' picture
 | `D012_TRACE_NATIVE_TEXT=1` | Every 300 frames: the quads drawn as letters, the letters, those added to the atlas, the quads skipped, those drawn from pictures and why, and the atlas page's fill |
 | `D012_SHARP_TEXT_MEMORY=<MB>` | GPU memory sharp text may use, 256 MB by default. Past it, sharp text not drawn in the last two frames goes first; when that is not enough, new text is drawn from the game's texture |
 | `D012_TRACE_SHARP_TEXT=1` | Each texture looked up, and why one is not drawn sharp |
+| `D012_VULKAN_MESSAGES=1` | With a Vulkan layer turned on (for example `VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation` and `VK_LAYER_ENABLES=VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT`), its warnings and errors as `[vulkan]` lines (patch 0141) |
 
 ## Cost
 

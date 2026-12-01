@@ -1,0 +1,125 @@
+From 01800ed7290813c029e108c78e3ddb387d04560e Mon Sep 17 00:00:00 2001
+From: VCKing101 <59761021+VCKing101@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 07:13:23 +1030
+Subject: [PATCH 141/141] Renderer: <prefix>_VULKAN_MESSAGES shows what the
+ layers report
+
+With <prefix>_VULKAN_MESSAGES=1 the renderer asks for VK_EXT_debug_utils
+when the loader offers it and installs a messenger that prints the
+warnings and errors of the layers the player turned on (VK_INSTANCE_LAYERS,
+for example the Khronos validation layer with its synchronization checks)
+as [vulkan] lines: the first eight of each message id in full, then a
+count every 1000. Without the variable nothing changes: no extension, no
+messenger.
+
+Some builds of the validation layer (the one Steam installs, for one)
+never write their own log, whatever vk_layer_settings.txt says, and report
+only to a messenger the program installs. That is how the previous patch's
+hazard was seen in the game.
+
+Checked on Windows (RX 9070 XT, clang build, Dissidia 012 USA, test
+data): with the validation layer and synchronization checks on, the
+messages print and the game runs to the main menu and a Mognet mail;
+without the variable the log has no [vulkan] line.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ host/gpu/vulkan_renderer.cpp | 51 +++++++++++++++++++++++++++++++++++-
+ 1 file changed, 50 insertions(+), 1 deletion(-)
+
+diff --git a/host/gpu/vulkan_renderer.cpp b/host/gpu/vulkan_renderer.cpp
+index d4fdb8f..b82dbec 100644
+--- a/host/gpu/vulkan_renderer.cpp
++++ b/host/gpu/vulkan_renderer.cpp
+@@ -119,6 +119,26 @@ constexpr VkDeviceSize kPresentScratchBytes = 6u * 1024u * 1024u;
+ constexpr VkDeviceSize kVertexBufferTotal = kFrameRegions * kVertexBufferBytes + 2u * kPresentScratchBytes;
+ constexpr VkDeviceSize kIndexBufferTotal = kFrameRegions * kIndexBufferBytes;
+ 
++// <prefix>_VULKAN_MESSAGES=1: what the Vulkan layers the player turned on
++// (VK_INSTANCE_LAYERS, for example the Khronos validation layer) report,
++// printed as [vulkan] lines. Some builds of the validation layer report only
++// to a messenger the program installs, never to their own log. The first
++// eight of each kind are printed in full, then only a count every 1000.
++VKAPI_ATTR VkBool32 VKAPI_CALL print_vulkan_message(VkDebugUtilsMessageSeverityFlagBitsEXT severity,
++                                                    VkDebugUtilsMessageTypeFlagsEXT,
++                                                    const VkDebugUtilsMessengerCallbackDataEXT *data, void *) {
++    if (severity < VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT || data == nullptr) return VK_FALSE;
++    static std::mutex mutex;
++    static std::unordered_map<std::string, std::uint64_t> seen;
++    const std::lock_guard<std::mutex> guard(mutex);
++    const std::string id = data->pMessageIdName != nullptr ? data->pMessageIdName : "?";
++    const std::uint64_t count = ++seen[id];
++    if (count <= 8u) std::cout << "[vulkan] " << (data->pMessage != nullptr ? data->pMessage : id.c_str()) << "\n";
++    else if (count % 1000u == 0u) std::cout << "[vulkan] " << id << ": " << count << " so far\n";
++    if (count <= 8u || count % 1000u == 0u) std::cout << std::flush;
++    return VK_FALSE;
++}
++
+ // Says, once in a while, that a frame's geometry did not fit and some of its
+ // draws were left out, instead of dropping them silently.
+ void report_frame_space_full(const char *what) {
+@@ -996,6 +1016,7 @@ struct VulkanRenderer::Impl {
+     RendererConfig config;
+     SDL_Window *window{};
+     VkInstance instance{};
++    VkDebugUtilsMessengerEXT messenger{};  // <prefix>_VULKAN_MESSAGES only
+     VkSurfaceKHR surface{};
+     VkPhysicalDevice physical_device{};
+     VkDevice device{};
+@@ -3132,10 +3153,18 @@ bool VulkanRenderer::initialize(const RendererConfig &config, std::string &error
+     std::vector<VkExtensionProperties> available(available_count);
+     vkEnumerateInstanceExtensionProperties(nullptr, &available_count, available.data());
+     bool portability_enumeration = false;
+-    for (const VkExtensionProperties &extension : available)
++    bool debug_utils = false;
++    for (const VkExtensionProperties &extension : available) {
+         if (std::strcmp(extension.extensionName, VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME) == 0)
+             portability_enumeration = true;
++        if (std::strcmp(extension.extensionName, VK_EXT_DEBUG_UTILS_EXTENSION_NAME) == 0) debug_utils = true;
++    }
+     if (portability_enumeration) extensions.push_back(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME);
++    const bool vulkan_messages = portablekit::env("VULKAN_MESSAGES") != nullptr;
++    if (vulkan_messages && !debug_utils)
++        std::cout << "[vulkan] no messages to show: the loader offers no " << VK_EXT_DEBUG_UTILS_EXTENSION_NAME
++                  << "\n";
++    if (vulkan_messages && debug_utils) extensions.push_back(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
+ 
+     VkApplicationInfo application{VK_STRUCTURE_TYPE_APPLICATION_INFO};
+     application.pApplicationName = portablekit::game().app_name;
+@@ -3148,6 +3177,21 @@ bool VulkanRenderer::initialize(const RendererConfig &config, std::string &error
+     // without this flag.
+     if (portability_enumeration) instance_info.flags = VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
+     if (!check(vkCreateInstance(&instance_info, nullptr, &impl.instance), "vkCreateInstance", error)) return false;
++    if (vulkan_messages && debug_utils) {
++        VkDebugUtilsMessengerCreateInfoEXT messenger_info{VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT};
++        messenger_info.messageSeverity =
++            VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT | VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT;
++        messenger_info.messageType = VK_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT |
++                                     VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT |
++                                     VK_DEBUG_UTILS_MESSAGE_TYPE_PERFORMANCE_BIT_EXT;
++        messenger_info.pfnUserCallback = print_vulkan_message;
++        const auto create = reinterpret_cast<PFN_vkCreateDebugUtilsMessengerEXT>(
++            vkGetInstanceProcAddr(impl.instance, "vkCreateDebugUtilsMessengerEXT"));
++        if (create == nullptr || create(impl.instance, &messenger_info, nullptr, &impl.messenger) != VK_SUCCESS)
++            impl.messenger = VK_NULL_HANDLE;
++        std::cout << "[vulkan] " << (impl.messenger != VK_NULL_HANDLE ? "showing" : "cannot show")
++                  << " the layers' messages\n";
++    }
+ 
+ #if defined(__ANDROID__)
+     SDL_AddEventWatch(&Impl::watch_lifecycle, &impl);
+@@ -12378,6 +12422,11 @@ void VulkanRenderer::shutdown() {
+     SDL_RemoveEventWatch(&Impl::watch_lifecycle, &impl);
+ #endif
+     if (impl.surface != VK_NULL_HANDLE) vkDestroySurfaceKHR(impl.instance, impl.surface, nullptr);
++    if (impl.messenger != VK_NULL_HANDLE) {
++        const auto destroy = reinterpret_cast<PFN_vkDestroyDebugUtilsMessengerEXT>(
++            vkGetInstanceProcAddr(impl.instance, "vkDestroyDebugUtilsMessengerEXT"));
++        if (destroy != nullptr) destroy(impl.instance, impl.messenger, nullptr);
++    }
+     vkDestroyInstance(impl.instance, nullptr);
+     if (impl.window != nullptr) SDL_DestroyWindow(impl.window);
+     impl = Impl{};
+-- 
+2.53.0.windows.1
+

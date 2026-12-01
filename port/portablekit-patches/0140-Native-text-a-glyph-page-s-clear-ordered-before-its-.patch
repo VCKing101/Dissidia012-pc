@@ -1,0 +1,62 @@
+From 4b906c520cd1c815045c52fb9560c7f1092a4188 Mon Sep 17 00:00:00 2001
+From: VCKing101 <59761021+VCKing101@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 07:13:23 +1030
+Subject: [PATCH 140/141] Native text: a glyph page's clear ordered before its
+ new glyphs
+
+record_glyph_uploads() cleared a new or recycled glyph page and copied
+the frame's new glyphs into it in the same command buffer, with nothing
+between the clear and the copies. Both write the page, and without a
+barrier a GPU may run them together: the clear then wipes parts of
+glyphs copied in the same batch. A glyph is uploaded once and drawn from
+the page until the page is cleared again, so the damage stays: letters
+cut to a sliver or missing, while the same letter at another size or
+half-pixel position is whole. The first text drawn goes up with the
+clear (80 glyphs of the main menu); so does what is drawn next after a
+page switch or a font or weight change. The renderer's other clears were
+already ordered before the next write.
+
+A player's screenshots (an AMD card, model not known) showed exactly
+that in menus and mail. Logged here on the same screens: the letters
+broken in their mail (d, e, t, y) are entries of the main menu's "Story
+Mode", copied with the clear and broken the same way there, and the
+letters copied later at that size are whole. The RX 9070 XT and UHD 770
+here never showed it.
+
+Checked on Windows (RX 9070 XT, clang build, Dissidia 012 USA, test
+data) with the Khronos validation layer's synchronization checks
+(<prefix>_VULKAN_MESSAGES, next patch), boot to the main menu and a
+Mognet mail with native text drawing every text: without this change
+the layer reports SYNC-HAZARD-WRITE-AFTER-WRITE for vkCmdCopyBufferToImage
+after vkCmdClearColorImage with no barrier (at least 7: the print stops
+at eight of an id); with it, none,
+also after a weight change mid-game resets the pages. A standalone test
+of such a clear and 1,365 copies, read back, lost no pixels in 60 rounds
+either way on both GPUs; its image also had TRANSFER_SRC usage, which a
+glyph page does not, so it says little. Not tried on the player's GPU.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ host/gpu/vulkan_renderer.cpp | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/host/gpu/vulkan_renderer.cpp b/host/gpu/vulkan_renderer.cpp
+index e32cd71..d4fdb8f 100644
+--- a/host/gpu/vulkan_renderer.cpp
++++ b/host/gpu/vulkan_renderer.cpp
+@@ -5853,6 +5853,12 @@ void VulkanRenderer::Impl::record_glyph_uploads() {
+             const VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0u, 1u, 0u, 1u};
+             vkCmdClearColorImage(frame_uploads, page.texture.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                                  &transparent, 1u, &range);
++            // Order the clear before the glyphs copied into the page. Without
++            // it a GPU may run them together, and the clear then wipes parts
++            // of glyphs copied in the same batch: they stay cut or missing
++            // until the page is next cleared.
++            transition(frame_uploads, page.texture.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
++                       VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+             page.clear_pending = false;
+         }
+         for (const AtlasUpload &upload : page.uploads)
+-- 
+2.53.0.windows.1
+

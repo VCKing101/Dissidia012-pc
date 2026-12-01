@@ -225,6 +225,10 @@ disassembler and the new `tools/port/` scripts cover the analysis.
 - 26 November 2026: the text is drawn glyph by glyph from a glyph atlas in place of the game's text quads (native
   text, patch 0123; `D012_NO_NATIVE_TEXT=1`), so holding a direction in the shop or accessory list no longer
   stutters ([sharp-text.md](sharp-text.md#native-text-patch-0123)).
+- 1 December 2026: a glyph page's clear is ordered before the letters copied into it (patch 0140); without it a
+  GPU could wipe parts of letters, which then stayed cut or missing
+  ([sharp-text.md](sharp-text.md#cut-and-missing-letters-patch-0140)). `D012_VULKAN_MESSAGES=1` prints what a
+  Vulkan validation layer reports (patch 0141).
 
 ## The menu, redesigned (26 November 2026)
 
