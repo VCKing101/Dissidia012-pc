@@ -68,6 +68,14 @@ ufw allow 27420/udp
 ufw enable
 ```
 
+So that players' routers do not forget a connection that is quiet (a Group Battle's is, for a whole match), have the
+system check quiet connections every minute instead of every two hours:
+
+```
+echo "net.ipv4.tcp_keepalive_time = 60" > /etc/sysctl.d/90-dissidia-keepalive.conf
+sysctl -p /etc/sysctl.d/90-dissidia-keepalive.conf
+```
+
 `systemctl status dissidia012-server` says whether it runs. On the Network page of a copy pointed at it (below),
 Play online then counts the players on it.
 
