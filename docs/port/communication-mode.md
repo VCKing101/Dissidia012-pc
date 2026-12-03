@@ -1114,3 +1114,48 @@ or once the oldest has waited 250 ms. Disconnect gives its event even out of a g
 
 **Not seen:** the Linux and Android builds, the Steam Deck, two machines; whether 0.8.2 freezes the same way (the
 code was the same, so most likely).
+
+## 22. A Group Battle rematch on a white screen (3 December 2026)
+
+A player on the Deck (0.9.1) and one on Windows finished a 5v5 Round-Robin, changed characters in the battle setup and
+pressed Enter Battle: both screens stayed white until one closed the game.
+
+**What the game waits for (V, disassembly and traces).** At Enter Battle each copy builds a table of which member owns
+each of the ten character slots (menu `0x08AB78E8`) and starts the fighter exchange with a time limit of 0, none
+(`0x088F6A24`, state 8, tick `0x089080C0`). On the first stream the host sends a 4-byte request for each of a guest's
+slots, the guest answers each with 5,448 bytes, and the host sends back 56,284 bytes. Nothing else uses that stream,
+so it is quiet from one match's start to the next. A lost request leaves both copies waiting for good.
+
+**The fault.** PortableKit's client asked for TCP keepalives after 5 s on Linux, Android and macOS, but not on Windows,
+whose default is two hours; the server's sockets had Linux's default, also two hours. A router can forget the
+connection in between.
+
+**Seen (V).** Two copies of 0.9.1 for Linux in a WSL network namespace with loopback alone, `dissidia012-server
+--loopback`, 145 ms added each way (a round trip like the players' 570 to 600 ms through the server):
+- Nothing dropped: 7 rematches of 5v5 Round-Robin loaded, with characters changed, and with one copy readying or
+  cancelling as the other pressed Enter Battle.
+- The guest's relay connections dropped silently once 270 s passed without data: the next match's 4-byte request was
+  lost and both copies were white for 150 s, until the guest was closed. The same match with nothing dropped loaded
+  in 12 s.
+- On Windows a socket's first keepalive was due after 7,200 s as released, and after 5 s with the fix (`TCP_KEEPIDLE`
+  read back, connected on loopback).
+
+**The fix.** PortableKit patch 0142: keepalives after 5 s on Windows. The official server sets
+`net.ipv4.tcp_keepalive_time = 60` since 3 December ([running a server](run-a-server.md)).
+
+**The fix, tried against a router that forgets (V).** Server, host and guest each in their own network namespace, with a
+Linux firewall between them that forgets a TCP connection after 270 s without a packet (keepalives count) and drops
+what the server then sends; 145 ms each way; the program the official server runs; two copies of 0.9.1 for Linux, the
+guest's sockets given Windows' settings. One run each, Enter Battle 312 s after the first match started:
+
+| Server's keepalive | Guest's keepalive | Rematch |
+| --- | --- | --- |
+| 7,200 s (as before) | 7,200 s (Windows as released) | both white for 150 s, 9 packets dropped |
+| 60 s (since 3 December) | 7,200 s | loaded in 12 s, none dropped |
+| 7,200 s | 5 s, 2 s, 10 probes (patch 0142) | loaded in 12 s, none dropped |
+
+The patched function itself on Windows, on a connection quiet for 91 s: 18 packets, one every 5 s; as released, none.
+
+**Not seen:** a real router forgetting the connection on the night (I, from the symptoms; the stream had been quiet
+about 21 to 22 minutes); the Windows game with the fix in a battle (the Windows build has it, its unit tests pass and
+it starts to its menus). The exchange still has no time limit.
