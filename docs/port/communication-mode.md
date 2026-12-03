@@ -1143,6 +1143,19 @@ connection in between.
 **The fix.** PortableKit patch 0142: keepalives after 5 s on Windows. The official server sets
 `net.ipv4.tcp_keepalive_time = 60` since 3 December ([running a server](run-a-server.md)).
 
+**The fix, tried against a router that forgets (V).** Server, host and guest each in their own network namespace, with a
+Linux firewall between them that forgets a TCP connection after 270 s without a packet (keepalives count) and drops
+what the server then sends; 145 ms each way; the program the official server runs; two copies of 0.9.1 for Linux, the
+guest's sockets given Windows' settings. One run each, Enter Battle 312 s after the first match started:
+
+| Server's keepalive | Guest's keepalive | Rematch |
+| --- | --- | --- |
+| 7,200 s (as before) | 7,200 s (Windows as released) | both white for 150 s, 9 packets dropped |
+| 60 s (since 3 December) | 7,200 s | loaded in 12 s, none dropped |
+| 7,200 s | 5 s, 2 s, 10 probes (patch 0142) | loaded in 12 s, none dropped |
+
+The patched function itself on Windows, on a connection quiet for 91 s: 18 packets, one every 5 s; as released, none.
+
 **Not seen:** a real router forgetting the connection on the night (I, from the symptoms; the stream had been quiet
-about 21 to 22 minutes); the fix in a battle, or against a router that forgets (the Windows build has it, its unit
-tests pass and it starts to its menus). The exchange still has no time limit.
+about 21 to 22 minutes); the Windows game with the fix in a battle (the Windows build has it, its unit tests pass and
+it starts to its menus). The exchange still has no time limit.
