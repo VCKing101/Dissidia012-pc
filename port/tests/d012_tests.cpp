@@ -20,6 +20,7 @@
 #include "d012_discord_rules.hpp"
 #include "d012_dlc_packs_plan.hpp"
 #include "d012_frame_balance.hpp"
+#include "d012_exchange_limit_rules.hpp"
 #include "d012_jecht_timing_rules.hpp"
 #include "d012_json.hpp"
 #include "d012_manikin_rules.hpp"
@@ -3745,6 +3746,76 @@ int check_replay_track(const char *path) {
     return bits && key && *key == t.key ? 0 : 1;
 }
 
+// Group Battle's fighter exchange (docs/port/communication-mode.md, section
+// 22): told once it stands at one step for the limit, and never while it goes
+// on.
+void test_exchange_limit() {
+    namespace el = d012::exchange_limit::rules;
+    using el::Event;
+    constexpr std::uint32_t kLimit = 50'000u;
+    const el::Watch::Steps first{0u, 0u, 0u, 0u, 0u};
+    const el::Watch::Steps asked{1u, 0u, 0u, 0u, 0u};
+    // Ticks every 33 ms from `from` until the event or `ms` have passed; how
+    // long that took.
+    const auto run = [](el::Watch &w, std::uint64_t &now, const el::Watch::Steps &steps, bool host, std::uint32_t limit,
+                        std::uint64_t ms, Event &event) {
+        const std::uint64_t start = now;
+        do {
+            now += 33u;
+            event = w.tick(now, steps, host, limit);
+        } while (event == Event::None && now - start < ms);
+        return now - start;
+    };
+    Event event = Event::None;
+    {
+        el::Watch w;
+        std::uint64_t now = 1'000'000u;
+        expect(!w.leave(), "exchange: not in it before its first tick");
+        expect(w.tick(now, first, true, kLimit) == Event::Started, "exchange: the first tick starts it");
+        const std::uint64_t took = run(w, now, first, true, kLimit, 80'000u, event);
+        expect(event == Event::Expired && took >= kLimit && took < kLimit + 100u, "exchange: the host's limit");
+        expect(!w.active() && !w.leave(), "exchange: told once");
+        expect(w.tick(now + 33u, first, true, kLimit) == Event::Started, "exchange: the next one starts afresh");
+    }
+    {
+        el::Watch w;
+        std::uint64_t now = 5u;
+        w.tick(now, first, true, kLimit);
+        run(w, now, first, true, kLimit, 45'000u, event);
+        expect(event == Event::None, "exchange: 45 s at one step is let be");
+        run(w, now, asked, true, kLimit, 45'000u, event);
+        expect(event == Event::None, "exchange: a step starts the time again");
+        expect(w.leave() && w.total_ms() > 89'000u && w.total_ms() < 91'000u, "exchange: done, and how long it took");
+        expect(!w.leave(), "exchange: done is told once");
+    }
+    {
+        el::Watch w;
+        std::uint64_t now = 0u;
+        w.tick(now, first, false, kLimit);
+        const std::uint64_t took = run(w, now, first, false, kLimit, 200'000u, event);
+        expect(event == Event::Expired && took >= 2u * kLimit && took < 2u * kLimit + 100u, "exchange: a guest's limit is twice that");
+    }
+    {
+        // A game held for an hour (a sleeping phone) goes on with what it had.
+        el::Watch w;
+        std::uint64_t now = 0u;
+        w.tick(now, first, true, kLimit);
+        now += 3'600'000u;
+        expect(w.tick(now, first, true, kLimit) == Event::None && w.still_ms() == el::kMostPerTickMs,
+               "exchange: a held game does not run the time out");
+        // A clock that goes back counts nothing.
+        expect(w.tick(now - 10'000u, first, true, kLimit) == Event::None && w.still_ms() == el::kMostPerTickMs,
+               "exchange: a clock that goes back");
+    }
+    {
+        el::Watch w;
+        std::uint64_t now = 0u;
+        w.tick(now, first, true, 0u);
+        run(w, now, first, true, 0u, 300'000u, event);
+        expect(event == Event::None, "exchange: 0 is no limit");
+    }
+}
+
 int main(int argc, char **argv) {
     if (argc == 2 && std::string(argv[1]) == "--print-cases") {
         test_shared_cases(true);
@@ -3781,6 +3852,7 @@ int main(int argc, char **argv) {
     test_stick_round();
     test_battle_report();
     test_wrong_parts();
+    test_exchange_limit();
     test_stored_bytes();
 #if defined(D012_TESTS_GUEST_MEMORY)
     test_written_blocks();

@@ -1158,4 +1158,26 @@ The patched function itself on Windows, on a connection quiet for 91 s: 18 packe
 
 **Not seen:** a real router forgetting the connection on the night (I, from the symptoms; the stream had been quiet
 about 21 to 22 minutes); the Windows game with the fix in a battle (the Windows build has it, its unit tests pass and
-it starts to its menus). The exchange still has no time limit.
+it starts to its menus).
+
+**The time limit (V, disassembly; `d012_exchange_limit.cpp`).** The connection can be lost in other ways, so the
+exchange also has a limit now. It starts on every copy once the host's go has come (message 4 of the set-up,
+0x08AB6F10 to 0x08AB5F14), so it never waits for a person. Each tick of it the game asks `sceNetAdhocctlGetPeerInfo`
+about each player (0x08907C0C, return address 0x08907C74) and, when one is gone, tells its listener (code 0), leaves
+the battle and closes the session. Once the exchange has stood at one step for 50 s (the limit the same menu gives a
+barrier of its own, 0x08AB4948), or 100 s on a guest, who has no step of its own while the host serves the others,
+the port answers that question as for a player who has left. The game's code and data are not touched. The game's own
+limit for the exchange (0x089072DC's argument, `session+5768`) is not used: nothing in the game does, and its code 2 leaves the
+session open (menu 0x08AB7030). `D012_EXCHANGE_LIMIT_S=N` makes the host's limit N seconds, 0 none. The log has the
+exchange's start, how long it took (4.0 to 4.7 s at 290 ms there and back), and the step it stood at.
+
+Seen (V), the router above and this branch built for Linux, one run each:
+
+| Lost | Seen |
+| --- | --- |
+| The host's request (the router forgot the guest's connection, both keepalives 7,200 s) | Both white; the host left after 50.0 s, the guest saw it go at once; both showed "Communications were disconnected. Returning to the lobby." within 60 s of Enter Battle, and then each made a new room |
+| The host's 56,284-byte block (packets over 1,000 bytes to the guest dropped) | The host was done and waited on the Round 1 screen; the guest was white until it left after 100.0 s, the notice 115 s after Enter Battle; the host had it on going on; each then made a new room |
+| Nothing | The rematch loaded in 13 s and its fight began |
+
+**Not seen:** the limit with more than two members; the Windows build in a battle. The barriers the game starts with no
+limit (section 4.1; menu 0x08A77E6C and 0x08B57B78, battle 0x08AF38A4 and 0x08B08054) still have none.

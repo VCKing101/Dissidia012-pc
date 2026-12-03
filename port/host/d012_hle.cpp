@@ -6,6 +6,7 @@
 #include "d012_bloom.hpp"
 #include "d012_camera.hpp"
 #include "d012_comm_battle.hpp"
+#include "d012_exchange_limit.hpp"
 #include "d012_data_install.hpp"
 #include "d012_dialogs.hpp"
 #include "d012_disc_mod.hpp"
@@ -137,6 +138,9 @@ void register_extra_hle(portablekit::HleRegistrar &hle) {
     // Online play: the log unbuffered and the clock reads traced in network
     // battles (d012_comm_battle.cpp), and the library maths' fingerprint.
     comm_battle::install(hle);
+    // Group Battle's fighter exchange never waits for good
+    // (d012_exchange_limit.cpp).
+    exchange_limit::install(hle);
     // Save states and their test (d012_rollback.cpp).
     input::add_to_snapshots();
     sync::add_to_snapshots();

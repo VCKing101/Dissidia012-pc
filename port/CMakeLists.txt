@@ -125,6 +125,7 @@ portablekit_add_game(D012Native ${d012_corpus}
             "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_online_rules.cpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_rollback.cpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_comm_battle.cpp"
+            "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_exchange_limit.cpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_brave_pool_guard.cpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_shape_ids.cpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_mod_abilities.cpp"
