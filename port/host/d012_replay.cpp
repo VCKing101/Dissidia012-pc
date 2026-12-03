@@ -10,15 +10,20 @@
 #include "d012_replay.hpp"
 
 #include "d012_camera.hpp"
+#include "d012_comm_battle.hpp"
 #include "d012_decomp_pad.hpp"
+#include "d012_disc_mod.hpp"
+#include "d012_net.hpp"
 #include "d012_replay_track.hpp"
 #include "d012_decomp_harness.hpp"
 #include "d012_versus.hpp"
 
+#include "../decomp/battle_camera.h"
 #include "../decomp/pad_types.h"
 #include "../decomp/replay_types.h"
 
 #include "hle/hle_common.hpp"
+#include "patched_edition.hpp"
 #include "portablekit/hle_extension.hpp"
 #include "psprecomp/runtime.hpp"
 #if defined(PORTABLEKIT_HAS_RENDERER)
@@ -118,6 +123,15 @@ Recording &recording() {
     return r;
 }
 
+constexpr std::int32_t kFieldModeCommunication = 5;
+
+// A Communication Mode battle (FIELD mode 5).
+bool communication_battle(Guest *g) {
+    if (!in_ram(g, G_BATTLE, 4u)) return false;
+    const gaddr field = g_ld32(g, G_BATTLE);
+    return in_ram(g, field, FIELD_MODE + 4u) && g_ld32s(g, field + FIELD_MODE) == kFieldModeCommunication;
+}
+
 void note_rules(Guest *g, Rules &rules) {
     rules = Rules{};
     if (decomp::analog_in_battle()) rules.switches |= kAnalogWalk;
@@ -125,6 +139,10 @@ void note_rules(Guest *g, Rules &rules) {
     if (camera::mouse_enabled()) rules.switches |= kMouseCamera;
     rules.dead_zone = decomp::stick_dead_zone();
     rules.follow_degrees = camera::follow_degrees();
+    // A Communication Mode battle: no fighter on the game's own exchange
+    // (eight-way bits only), and each player's own choice on the port's link
+    // (note_link), as d012_decomp_pad.cpp's battle_walks_analog has it.
+    if (communication_battle(g)) rules.switches &= ~(kAnalogWalk | kAnalogWalk1);
     const gaddr pads = g_ld32(g, G_PAD_MANAGER_PTR);
     if (in_ram(g, pads, PADMGR_DEAD_ZONE + 4u)) rules.game_dead_zone = ldf(g, pads + PADMGR_DEAD_ZONE);
 }
@@ -148,6 +166,24 @@ void at_start(Guest *g) {
         return;
     }
     note_rules(g, r.track.rules);
+}
+
+// A battle on the port's link: which fighters walk by the stick, as their own
+// players chose, noted while the link runs and kept to the battle's end.
+void note_link(Guest *g, gaddr field, Rules &rules) {
+    if (!comm_battle::active(g)) return;
+    const gaddr pads = g_ld32(g, G_PAD_MANAGER_PTR);
+    std::uint32_t walks = kOwnWalks;
+    for (int f = 0; f < 2; ++f) {
+        const gaddr fighter = g_ld32(g, field + FIELD_FIGHTER0 + 4u * static_cast<std::uint32_t>(f));
+        if (!in_ram(g, fighter, FIGHTER_PAD + 4u)) return;
+        const gaddr pad = g_ld32(g, fighter + FIGHTER_PAD);
+        for (int player = 0; player < 2; ++player)
+            if (pad == pads + PAD_LOGICAL0 + PAD_LOGICAL_SIZE * static_cast<std::uint32_t>(player) &&
+                net::battle::camera(player).analog_walk)
+                walks |= f == 0 ? kAnalogWalk : kAnalogWalk1;
+    }
+    rules.switches = (rules.switches & ~(kOwnWalks | kAnalogWalk | kAnalogWalk1)) | walks;
 }
 
 template <typename Slot>
@@ -195,7 +231,7 @@ void log_line(const std::string &text) {
     std::fflush(stdout);
 }
 
-// ---- No Save Replay after a versus or online battle ---------------------------------
+// ---- No Save Replay after a versus battle ---------------------------------
 
 // The ending (battle 0x08B07324) sets up its "Save Replay" item, with the
 // Options row Save Battle Replays On (option 0x12), by setting the item's state
@@ -204,26 +240,15 @@ void log_line(const std::string &text) {
 // and square saves nothing. Skipped
 // - in a local versus battle: a replay keeps the battle's set-up, whose slot 1
 //   is the CPU's, so played back player 2 would be the CPU and fight another
-//   fight (local-versus.md 5);
-// - in a Communication Mode battle (FIELD mode 5), online: not offered until a
-//   later update tests online replays (replay-input-track.md step 6).
+//   fight (local-versus.md 5).
 // Every other call is the game's. Whatever D012_REPLAY_TRACK says.
 constexpr std::uint32_t kSetItemState = 0x08B05040u;
 constexpr std::uint32_t kSaveReplayItem = 0x08B05258u;
-constexpr std::int32_t kFieldModeCommunication = 5;
-
-const char *no_replay_reason(Guest *g) {
-    if (versus::active()) return "a versus battle";
-    if (!in_ram(g, G_BATTLE, 4u)) return nullptr;
-    const gaddr field = g_ld32(g, G_BATTLE);
-    if (in_ram(g, field, FIELD_MODE + 4u) && g_ld32s(g, field + FIELD_MODE) == kFieldModeCommunication)
-        return "an online battle";
-    return nullptr;
-}
+const char *no_replay_reason() { return versus::active() ? "a versus battle" : nullptr; }
 
 void run_set_item_state(Guest *g, const decomp::CallState &in, GuestRegs &out) {
     if (in.gpr[4] == g_ld32(g, kSaveReplayItem)) {
-        if (const char *reason = no_replay_reason(g)) {
+        if (const char *reason = no_replay_reason()) {
             log_line(std::string("no replay to save after ") + reason);
             out.v0 = 0u;
             return;
@@ -266,7 +291,7 @@ Refusal &refusal() {
     return r;
 }
 
-void refuse(const char *text) {
+void refuse(const std::string &text) {
     Refusal &r = refusal();
     r.pending = true;
     r.text = text;
@@ -329,6 +354,7 @@ struct Held {
     bool held = false;
     std::string folder;
     Track track;
+    std::vector<std::uint8_t> native;  // the game's part as loaded
 };
 
 Held &held() {
@@ -371,10 +397,10 @@ Playback &playback() {
     return p;
 }
 
-// The key of the replay object in memory, as of its file: the plaintext is
-// the object from +0x0000 to +0xBDB8 after the save code's 0xE8 bytes
+// The replay object in memory as its file's plaintext: the save code's words,
+// then the object from +0x0000 to +0xBDB8 after the save code's 0xE8 bytes
 // (docs/research/replay-module.md 5).
-std::optional<std::uint64_t> object_key(Guest *g, gaddr replay) {
+std::optional<std::vector<std::uint8_t>> object_plain(Guest *g, gaddr replay) {
     constexpr std::uint32_t kObject = REPLAY_STATE;  // +0x0000..+0xBDB8
     if (!in_ram(g, replay, kObject)) return std::nullopt;
     std::vector<std::uint8_t> plain(kNativeSize, 0u);
@@ -382,7 +408,7 @@ std::optional<std::uint64_t> object_key(Guest *g, gaddr replay) {
     plain[4] = static_cast<std::uint8_t>(kNativeSize & 0xFFu);
     plain[5] = static_cast<std::uint8_t>((kNativeSize >> 8) & 0xFFu);
     std::memcpy(plain.data() + 0xE8u, g_ptr(g, replay, kObject), kObject);
-    return native_key(plain);
+    return plain;
 }
 
 void trace_playback(const Playback &pb) {
@@ -419,10 +445,12 @@ void start_playback(Guest *g, const Recorder &r) {
         if (tracing()) log_line("a replay plays without a track: none was loaded with it");
         return;
     }
-    const auto key = object_key(g, r.replay);
-    if (!key || *key != h.track.key) {
+    const auto plain = object_plain(g, r.replay);
+    // By the inputs alone (native_battle_key says why).
+    const auto key = plain ? native_battle_key(*plain) : std::nullopt;
+    if (!key || key != native_battle_key(h.native)) {
         char line[128];
-        std::snprintf(line, sizeof line, "a replay plays without a track: its key %016llX is not the held track's",
+        std::snprintf(line, sizeof line, "a replay plays without a track: its inputs' key %016llX is not the held track's",
                       static_cast<unsigned long long>(key.value_or(0u)));
         log_line(line);
         return;
@@ -513,6 +541,7 @@ void dead_zone_call(Guest *g, gaddr out, gaddr in) {
         at_start(g);
     else
         recording().fresh = false;
+    note_link(g, r.field, recording().track.rules);
     StickSlot slot{};
     if (in_ram(g, in, 8u) && byte_of(ldf(g, in), slot.x) && byte_of(ldf(g, in + 4u), slot.y)) slot.present = 1u;
     Recording &rec = recording();
@@ -588,6 +617,7 @@ void before_save(const std::string &folder, std::string &file, std::vector<std::
     Track track = rec.track;
     track.frames = *frames;
     track.key = *key;
+    track.identity = mod_text(portablekit::patched::identity(), disc_mod::playing_name());
     for (auto &s : track.sticks)
         if (s.size() > *frames) s.resize(*frames);
     for (auto &c : track.cameras)
@@ -606,8 +636,9 @@ void before_save(const std::string &folder, std::string &file, std::vector<std::
     std::string why;
     if (!rec.started || !bits_match(track, data, why)) {
         const Held &h = held();
-        if (h.held && h.track.key == *key && h.track.frames == *frames) {
+        if (h.held && native_battle_key(data) == native_battle_key(h.native) && h.track.frames == *frames) {
             track = h.track;
+            track.key = *key;  // of the data being saved, which the game may have rewritten a little
             why.clear();
         } else {
             log_line(folder + ": REPLAY.BIN (the port's recording is not this replay's: " +
@@ -645,6 +676,15 @@ bool after_load(const std::string &folder, const std::string &file, std::span<co
     if (!track_on()) return true;
     if (file == "REPLAY.BIN") {
         held() = Held{};
+        // Of a mod it says nothing, but a fighter the disc cannot load keeps
+        // the game loading for good.
+        if (data.size() >= kNativeSize &&
+            !(reason = mod_refusal(Mod{}, portablekit::patched::identity(), modded_fighter(data.first(kNativeSize))))
+                 .empty()) {
+            log_line(folder + ": REPLAY.BIN refused, " + reason);
+            refuse(reason);
+            return false;
+        }
         return true;
     }
     if (file != "PCREPLAY.BIN") return true;
@@ -676,10 +716,17 @@ bool after_load(const std::string &folder, const std::string &file, std::span<co
         refuse(kDamagedText);
         return false;
     }
+    reason = mod_refusal(mod_of(decoded.track.identity), portablekit::patched::identity(), modded_fighter(native));
+    if (!reason.empty()) {
+        log_line(folder + ": PCREPLAY.BIN refused, " + reason);
+        refuse(reason);
+        return false;
+    }
     Held &h = held();
     h.held = true;
     h.folder = folder;
     h.track = decoded.track;
+    h.native.assign(native.begin(), native.end());
     log_line(folder + ": PCREPLAY.BIN loaded, a track of " + std::to_string(h.track.frames) + " frames held for its "
              "playback");
     return true;

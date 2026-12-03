@@ -18,6 +18,8 @@ constexpr std::size_t kCounts = 0xA260u;      // the two record counts
 constexpr std::size_t kFrames = 0xBE94u;      // +0xBDAC, the recorder's clock
 constexpr std::size_t kSide = 0xBE9Cu;        // +0xBDB4, the player's side
 constexpr std::uint32_t kMaxRecords = 5400u;
+constexpr std::size_t kFighterSetup = 0x1060u; // a fighter's set-up, whose first byte is its ID
+constexpr std::uint8_t kLastFighter = 32u;     // the last the game's own disc puts in a battle
 
 constexpr char kMagic[4] = {'P', 'C', 'R', 'T'};
 
@@ -150,7 +152,8 @@ std::vector<std::uint8_t> encode(const Track &track) {
     Writer w;
     for (const char c : kMagic) w.u8(static_cast<std::uint8_t>(c));
     w.u16(kFormatVersion);
-    w.u16(track.rules_version);
+    // Only a track that says more than rules 1 can is of rules 2.
+    w.u16((track.rules.switches & kOwnWalks) != 0u ? std::uint16_t{2u} : track.rules_version);
     w.u32(track.rules.switches);
     w.f32(track.rules.dead_zone);
     w.f32(track.rules.follow_degrees);
@@ -205,6 +208,7 @@ DecodeResult decode(std::span<const std::uint8_t> bytes) {
     r.in = bytes.first(bytes.size() - 4u);
     Track &t = result.track;
     t.rules.switches = r.u32();
+    if (t.rules_version < 2u) t.rules.switches &= ~(kOwnWalks | kAnalogWalk1);
     t.rules.dead_zone = r.f32();
     t.rules.follow_degrees = r.f32();
     t.rules.game_dead_zone = r.f32();
@@ -263,18 +267,36 @@ std::optional<std::uint32_t> native_frames(std::span<const std::uint8_t> native)
     return frames;
 }
 
-std::optional<std::uint64_t> native_key(std::span<const std::uint8_t> native) {
-    if (!is_native(native)) return std::nullopt;
-    Fnv h;
-    h.add(native.subspan(kSetup, kRecords - kSetup));
+namespace {
+
+// The inputs' part of both keys, after whatever of the set-up comes first.
+bool add_inputs(std::span<const std::uint8_t> native, Fnv &h) {
     for (std::size_t f = 0; f < 2u; ++f) {
         const std::uint32_t count = ld32(native, kCounts + 4u * f);
-        if (count > kMaxRecords) return std::nullopt;
+        if (count > kMaxRecords) return false;
         h.add(native.subspan(kRecords + f * kRecordsSize, count * 3u));
     }
     h.add(native.subspan(kCounts, 8u));
     h.add(native.subspan(kFrames, 4u));
     h.add(native.subspan(kSide, 4u));
+    return true;
+}
+
+} // namespace
+
+std::optional<std::uint64_t> native_key(std::span<const std::uint8_t> native) {
+    if (!is_native(native)) return std::nullopt;
+    Fnv h;
+    h.add(native.subspan(kSetup, kRecords - kSetup));
+    if (!add_inputs(native, h)) return std::nullopt;
+    return h.h;
+}
+
+std::optional<std::uint64_t> native_battle_key(std::span<const std::uint8_t> native) {
+    if (!is_native(native)) return std::nullopt;
+    Fnv h;
+    h.add(native.subspan(kSetup, 4u));
+    if (!add_inputs(native, h)) return std::nullopt;
     return h.h;
 }
 
@@ -342,9 +364,85 @@ bool bits_match(const Track &track, std::span<const std::uint8_t> native, std::s
     return true;
 }
 
+bool walks_analog(const Rules &rules, int fighter) {
+    if ((rules.switches & kOwnWalks) == 0u || fighter == 0) return (rules.switches & kAnalogWalk) != 0u;
+    return (rules.switches & kAnalogWalk1) != 0u;
+}
+
+namespace {
+
+constexpr const char *kNoMod = "no mod";
+constexpr const char *kModPrefix = "mod ";
+
+// A mod's name as a message may show it: no control characters, and no
+// more than kModNameLength bytes, cut between characters.
+std::string shown_name(const std::string &name) {
+    std::string out;
+    for (const char c : name) {
+        const auto b = static_cast<unsigned char>(c);
+        if (b >= 0x20u && b != 0x7Fu) out += c;
+    }
+    if (out.size() > kModNameLength) {
+        std::size_t end = kModNameLength;
+        while (end > 0u && (static_cast<unsigned char>(out[end]) & 0xC0u) == 0x80u) --end;
+        out.resize(end);
+    }
+    return out;
+}
+
+} // namespace
+
+std::string mod_text(const std::string &id, const std::string &name) {
+    if (id.empty()) return kNoMod;
+    return std::string(kModPrefix) + id + " " + shown_name(name);
+}
+
+Mod mod_of(const std::string &identity) {
+    Mod mod;
+    if (identity == kNoMod) {
+        mod.known = true;
+        return mod;
+    }
+    const std::string prefix = kModPrefix;
+    if (identity.compare(0, prefix.size(), prefix) != 0) return mod;
+    const std::string rest = identity.substr(prefix.size());
+    const std::size_t space = rest.find(' ');
+    const std::string id = rest.substr(0, space);
+    if (id.empty()) return mod;
+    mod.known = true;
+    mod.id = id;
+    if (space != std::string::npos) mod.name = shown_name(rest.substr(space + 1u));
+    return mod;
+}
+
+bool modded_fighter(std::span<const std::uint8_t> native) {
+    if (!is_native(native)) return false;
+    for (std::size_t f = 0; f < 2u; ++f) {
+        const std::uint8_t id = native[kSetup + 4u + f * kFighterSetup];
+        if (id == 0u || id > kLastFighter) return true;
+    }
+    return false;
+}
+
+std::string mod_refusal(const Mod &track_mod, const std::string &id, bool modded_fighters) {
+    if (!track_mod.known) {
+        if (id.empty() && modded_fighters) return "This replay was made with a disc mod. Turn on that mod to play it.";
+        return {};
+    }
+    if (track_mod.id == id) return {};
+    if (track_mod.id.empty()) return "This replay was made without a disc mod. Turn off the disc mod to play it.";
+    if (track_mod.name.empty()) return "This replay was made with a disc mod. Turn on that mod to play it.";
+    return "This replay was made with the disc mod " + track_mod.name + ". Turn on that mod to play it.";
+}
+
 bool needed(const Track &track, std::string &why) {
-    if ((track.rules.switches & kAnalogWalk) != 0u) {
+    if (const Mod mod = mod_of(track.identity); mod.known && !mod.id.empty()) {
+        why = "fought with the disc mod " + mod.name;
+        return true;
+    }
+    {
         for (int f = 0; f < 2; ++f) {
+            if (!walks_analog(track.rules, f)) continue;
             const auto &slots = track.sticks[static_cast<std::size_t>(f)];
             const std::size_t n = std::min<std::size_t>(slots.size(), track.frames);
             for (std::size_t i = 0; i < n; ++i) {
