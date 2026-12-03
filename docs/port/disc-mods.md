@@ -43,6 +43,9 @@ and music in `ms0-patched/PSP/GAME/ULUS10566`.
 
 While a mod plays, Aerith is unlocked as an assist without her DLC key, as the mod's menus already show her.
 
+A battle replay made with a mod plays only with that mod on; otherwise the game says which mod it was made with. A
+replay made without one plays only with the mod off.
+
 Online, a copy playing a mod meets and fights only players of the same mod, of the same version: on the game's
 server, in a hosted session, and in battles. Play online's count says "with this mod".
 

@@ -8,6 +8,7 @@
 // interpreted. See d012_disc_mod.cpp. MIT licence; see port/README.md.
 
 #include <filesystem>
+#include <string>
 
 namespace portablekit {
 class HleRegistrar;
@@ -18,6 +19,10 @@ namespace d012::disc_mod {
 // The patched disc this start plays (the profile's patched_disc): the image
 // chosen on the Disc mods page while its switch is on; empty for the game's own.
 [[nodiscard]] std::filesystem::path disc_for_this_start();
+
+// The name of the mod this start plays, as the Disc mods page shows it; empty
+// for the game's own disc.
+[[nodiscard]] std::string playing_name();
 
 // Adds the Disc mods page to the settings. Once.
 void install(portablekit::HleRegistrar &hle);

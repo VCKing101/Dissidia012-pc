@@ -477,7 +477,7 @@ Little-endian, after the 48,800 bytes of the native part:
 | rules | 4 × 4 | switches (analog walk, right-stick camera, mouse camera), the radial dead zone, the follow zone's degrees, the game's own dead zone (the pad manager's `+0x258`, 100), which the bits check uses |
 | key | 8 | 3.3 |
 | frames | 4 | the recorder's clock at the save (`+0xBDAC`) |
-| identity | 2 + n | what else must match (3.1's proposal); empty for now |
+| identity | 2 + n | the disc mod the battle was fought with (step 9); empty in 0.9.0 and 0.9.1 |
 | four streams | | the two fighters' sticks, then their cameras; each a length, then its runs |
 | CRC-32 | 4 | of everything from the magic on |
 
@@ -662,15 +662,8 @@ Each is tested before the next. The test data is a copy of `build/port/data-anal
      - Found: a replay saved while the self-test still saves and restores on the battle's ending gets no title or
        detail in its `PARAM.SFO` (the save request ran twice; Quick Battle and versus alike). Saves without the test
        keep them. A test artifact here; whether online rollback reaches the ending is for the online half.
-     - **Online: not offered for now** (the owner, 27 November: "keep it disabled for online as well for now. We
-       can enable it in a future update"). The same skip leaves Save Replay out of a Communication Mode battle's ending
-       (FIELD mode 5), whether the battle runs on the port's link or the game's own exchange; the log says "[replay]
-       no replay to save after an online battle". It is installed whatever `D012_REPLAY_TRACK` and the local versus
-       setting say. Seen in step 8's online test (two copies on this PC): both logged it, and no replay was saved.
-       The online half of this step waits for the update that offers online replays again.
-     - **Online replays, a later update**: drop the online skip, then the online half (both copies' tracks
-       decode the same; whether online rollback reaches the ending, which loses a save's title under the
-       self-test).
+     - **Online: not offered** from 27 November (the owner: "keep it disabled for online as well for now. We can
+       enable it in a future update") to 3 December, when it was turned on again (step 9).
 7. **PPSSPP and the PSP.** On the owner's PPSSPP and on their word, with replays made for the test (not the owner's
    own saves), and a real PSP's replay if the owner has one:
    - A replay made on PPSSPP loads in the port and plays the same fight.
@@ -762,6 +755,43 @@ Each is tested before the next. The test data is a copy of `build/port/data-anal
        search another program was running read the G: drive flat out. With that gone, and at full speed, it ran
        normally.
    - **Not run:** Linux and Android builds; the Steam Deck; two machines.
+
+9. **Online replays and disc mods, 3 December 2026** (branch `replay-mods`). The owner, after players'
+   reports: enable replays online, and where a replay cannot be played because of a mod, say so and name the mod.
+   - **Mods.** The track's `identity` (4.3, empty until now) holds the disc mod the battle was fought with: "no mod", or
+     "mod", the mod's identity (`portablekit::patched::identity()`) and its file's name. A load refuses a replay whose
+     identity is not the one playing, with a message that names the mod ("This replay was made with the disc mod
+     Emendatus11.18.26. Turn on that mod to play it.", or "... made without a disc mod. Turn off the disc mod to play
+     it."). A battle fought with a mod always saves a `PCREPLAY.BIN`, so that it can say which. A file of 0.9.0 or
+     0.9.1 says nothing of mods: it plays as it did, unless no mod is on and it has a fighter the game's own disc
+     cannot load (an ID past 32: Aerith is 33), which kept the game on "Now Loading" for good. A `REPLAY.BIN` with such
+     a fighter is refused the same way. `d012_replay_track.cpp`: `mod_text`, `mod_of`, `modded_fighter`, `mod_refusal`.
+   - **Each player's own analog walk.** An online battle records which of the two fighters walked by the stick
+     (`kOwnWalks`, `kAnalogWalk1`), since each player chooses (`note_link`, while the link runs; a battle on the game's
+     own exchange walks by no stick). Only such a track is rules 2; every other is still rules 1, which 0.9.x plays.
+     0.9.1 refuses a rules 2 file: "This replay was made by a newer version. Update to play it." (V).
+   - **The skip is gone** for Communication Mode battles; local versus keeps it (player 2 would play as the CPU).
+   - **A fix it needed.** A replay recorded on player side 1 (the guest's) has six bytes of the fighters' set-ups
+     swapped as the game loads it (V: file offsets `1026`, `102A`, `102B`, `2086`, `208A`, `208B`), so the key, which
+     hashes the set-up, was not the held track's, and the track was not attached: the replay played eight-way and
+     parted at frame 387. The held track is now matched by the inputs alone (`native_battle_key`: the format word, the
+     records, their counts, the frames and the side), and a re-save takes the key of the data it saves. The file's own
+     key, checked at load, is unchanged, so 0.9.x's files stay valid.
+   - **Seen (V), Windows** (two copies of the branch's build on one PC, a loopback server, `D012_NET_SIM=60,20,1`,
+     `D012_NET_ROLLBACK=7`; copy 1 Analog movement On, copy 2 Off): in a 1-on-1 the winner and the
+     loser are each offered Save Replay; both saved, the other copy waited, and both went back to the set-up together.
+     The two files' tracks are the same but for the key and the CRC, with 70 and 184 slots written more than once, and
+     the files keep their title and detail. Each replay played as the live battle was fought: 6,488 of 6,489 traced
+     walk lines, the odd one a frame after the replay's end (`cmp.py`). A Group Battle (Tournament, one round, two
+     copies, `D012_NET_SIM=40,10,1`) offers it to both too, and both saved (played on Linux, below).
+   - **Seen (V), Linux** (the installer build in WSL): the host's Group Battle and 1-on-1 replays, and the guest's
+     Group Battle replay, all recorded on Windows, play on Linux at the live battle's positions (4,687 of 4,687,
+     6,488 of 6,489 and 4,686 of 4,687; odd lines as above).
+   - **Seen (V), mods** (Windows): a 0.9.0 Emendatus replay with the mod off shows the message and goes back to
+     Creation, and its game part alone as a `REPLAY.BIN` is refused the same way; a replay recorded with Emendatus names it, plays with it as fought (2,052 of 2,053), and is refused with
+     it off; a replay made without a mod is refused with the mod on.
+   - **Not run:** a battle between a Windows and a Linux copy, a battle's watchers (three copies), an online battle
+     that ends on a lost link, the Android build, a Steam Deck.
 
 ## 5. Open questions
 

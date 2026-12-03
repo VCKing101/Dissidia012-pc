@@ -295,8 +295,12 @@ bool walk_stick(Guest *g, gaddr walker, gaddr pad, PadAnalog &analog) {
     const replay::Rules *played = replay::playback_rules(g);
     // Battle fighters walk by the stick as the battle's analog walk says
     // (analog-movement.md section 8): the track's rules in its replay.
-    const bool battle_analog =
-        played != nullptr ? (played->switches & replay::kAnalogWalk) != 0u : battle_walks_analog(g, pad);
+    const bool battle_analog = played != nullptr
+                                   ? replay::walks_analog(*played, walker == g_ld32(g, g_ld32(g, G_BATTLE) +
+                                                                                          BATTLE_FIGHTER1)
+                                                                       ? 1
+                                                                       : 0)
+                                   : battle_walks_analog(g, pad);
     if (!battle_analog && battle_fighter(g, walker)) return g_walk_refusal = "battle", false;
     // Without a track, a saved replay plays its fighters' pads from eight-way
     // bits, each stick rebuilt as 0, 127 or 254 a side (main 0x08872304),

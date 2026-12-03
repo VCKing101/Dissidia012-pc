@@ -808,8 +808,8 @@ Replay after versus too, and the replay played player 2 as the CPU (seen 27 Nove
 On, by setting the item's state (battle `0x08B05040` on the item `*0x08B05258`: 0 offered, 1 shown unavailable); in
 versus that one call is skipped, so the ending is as it is with the row Off. The log says "[replay] no replay to save
 after a versus battle". Checked, with the row On: a versus ending shows no item and square saves nothing; a Quick
-Battle ending still offers Save Replay, with its rewards. Online battles are left out the same way
-(`replay-input-track.md` step 6).
+Battle ending still offers Save Replay, with its rewards. Online battles were left out the same way until 3 December 2026
+(`replay-input-track.md` step 9).
 **Not checked:** whether the battle records (win counts) still change after a versus battle.
 
 **`decomp::call_original`** (harness). An override that only sometimes replaces a function now runs the

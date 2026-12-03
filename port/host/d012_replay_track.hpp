@@ -24,12 +24,17 @@ inline constexpr std::uint32_t kMaxFrames = 5400u * 255u;
 // This layout (4.3), and the walk and camera maths it was recorded with
 // (3.7). A build plays every version up to its own and refuses a newer one.
 inline constexpr std::uint16_t kFormatVersion = 1u;
-inline constexpr std::uint16_t kRulesVersion = 1u;
+inline constexpr std::uint16_t kRulesVersion = 2u;
 
 // Rules::switches.
 inline constexpr std::uint32_t kAnalogWalk = 1u;   // battle fighters walked by the port's stick
 inline constexpr std::uint32_t kStickCamera = 2u;  // the right-stick camera
 inline constexpr std::uint32_t kMouseCamera = 4u;  // the mouse camera
+// Rules 2, an online battle: each player's own choice. kAnalogWalk is then
+// fighter 0's alone, and kAnalogWalk1 fighter 1's. Rules 1 (kAnalogWalk for
+// both) is still written for every other battle, so that older copies play it.
+inline constexpr std::uint32_t kOwnWalks = 8u;
+inline constexpr std::uint32_t kAnalogWalk1 = 16u;
 
 // The rules the battle ran with. A playback uses these, whatever the
 // player's settings are then.
@@ -40,6 +45,9 @@ struct Rules {
     float game_dead_zone = 100.0f;  // the pad manager's (+0x258): where the game's direction bits start
     bool operator==(const Rules &) const = default;
 };
+
+// Whether fighter 0 or 1 is walked by the port's stick under these rules.
+[[nodiscard]] bool walks_analog(const Rules &rules, int fighter);
 
 // One fighter's left stick in a frame: the two bytes the dead-zone routine
 // (main 0x08872138) got from that frame's poll. Not present for a pad with no
@@ -64,11 +72,11 @@ struct CameraSlot {
 };
 
 struct Track {
-    std::uint16_t rules_version = kRulesVersion;
+    std::uint16_t rules_version = 1u;
     Rules rules;
     std::uint64_t key = 0u;     // native_key of the replay it belongs to
     std::uint32_t frames = 0u;  // the recorder's clock at the save (+0xBDAC)
-    std::string identity;       // what else must match (3.1's proposal); empty for now
+    std::string identity;       // the disc mod the battle was fought with (Mod); empty in 0.9.x's files
     // A slot a frame, from frame 0; a shorter stream is padded with slots
     // not present, a longer one is cut at `frames`.
     std::array<std::vector<StickSlot>, 2> sticks;
@@ -79,6 +87,29 @@ struct Track {
 [[nodiscard]] std::vector<std::uint8_t> encode(const Track &track);
 // The CRC-32 (IEEE) that ends it.
 [[nodiscard]] std::uint32_t crc32(std::span<const std::uint8_t> bytes);
+
+// The disc mod a battle was fought with, as a track's identity keeps it: the
+// mod's identity (portablekit::patched::identity()) and its file's name.
+struct Mod {
+    bool known = false;  // false: a track of 0.9.0 or 0.9.1, which says nothing of mods
+    std::string id;      // empty: no mod
+    std::string name;    // for the player
+};
+[[nodiscard]] std::string mod_text(const std::string &id, const std::string &name);
+// The name comes from the file, so it is cut to kModNameLength bytes of UTF-8
+// and its control characters are taken out.
+[[nodiscard]] Mod mod_of(const std::string &identity);
+inline constexpr std::size_t kModNameLength = 60u;
+
+// Whether a fighter of a REPLAY.BIN's plaintext has an ID the game's own disc
+// cannot put in a battle (1 to 32 are its fighters; Aerith, 33, is an assist
+// there and stays loading for good).
+[[nodiscard]] bool modded_fighter(std::span<const std::uint8_t> native);
+
+// What to tell the player when a replay cannot be played with the mod this run
+// plays (`id` empty: none), or empty when it can. `track_mod` is the file's
+// own, and unknown for a replay with none.
+[[nodiscard]] std::string mod_refusal(const Mod &track_mod, const std::string &id, bool modded_fighters);
 
 enum class Decoded { Ok, Broken, Newer };
 struct DecodeResult {
@@ -98,6 +129,11 @@ struct DecodeResult {
 // Camera Edit and Save data leave all of these as they were. None when the
 // counts are out of range.
 [[nodiscard]] std::optional<std::uint64_t> native_key(std::span<const std::uint8_t> native);
+// The same hash without the set-up (0xEC to 0x23D0): the battle's inputs, what
+// tells one replay from another as it plays. A replay recorded on player side 1
+// has the fighters' set-ups swap six bytes as the game loads it, so its set-up
+// as it plays is not the file's.
+[[nodiscard]] std::optional<std::uint64_t> native_battle_key(std::span<const std::uint8_t> native);
 // A fighter's four stick-direction bits each frame, from its records: bit 0
 // up, 1 down, 2 left, 3 right. None when its runs do not add up to the
 // frames recorded.

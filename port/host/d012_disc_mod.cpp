@@ -395,6 +395,13 @@ std::filesystem::path disc_for_this_start() {
     return s.playing;
 }
 
+std::string playing_name() {
+    if (!portablekit::patched::active()) return {};
+    State &s = state();
+    std::lock_guard guard(s.lock);
+    return s.playing.empty() ? std::string() : mod_name(s.playing);
+}
+
 void install(portablekit::HleRegistrar &) {
     static bool installed = false;
     if (installed) return;

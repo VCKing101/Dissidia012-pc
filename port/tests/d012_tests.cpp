@@ -3651,6 +3651,75 @@ void test_replay_track() {
     expect(needed(turned, why) && why.find("frame 20") != std::string::npos,
            "replay track: a camera turned by the stick needs it");
 
+    // An online battle: each player's own analog choice, in rules 2.
+    Track own = t;
+    own.rules.switches = kOwnWalks | kAnalogWalk1;
+    expect(!walks_analog(own.rules, 0) && walks_analog(own.rules, 1), "replay track: fighter 1 alone walks by the stick");
+    expect(!needed(own, why), "replay track: fighter 0's stick needs no track when only fighter 1 walks by it");
+    own.sticks[1].assign(35u, {1u, 255u, 128u});
+    expect(needed(own, why) && why.find("fighter 1") != std::string::npos,
+           "replay track: fighter 1's stick past the dead zone needs it (" + why + ")");
+    own.rules.switches = kOwnWalks | kAnalogWalk;
+    expect(walks_analog(own.rules, 0) && !walks_analog(own.rules, 1), "replay track: fighter 0 alone walks by the stick");
+    expect(walks_analog(analog.rules, 0) && walks_analog(analog.rules, 1),
+           "replay track: without own choices the analog walk is both fighters'");
+    const std::vector<std::uint8_t> own_bytes = encode(own);
+    const DecodeResult own_back = decode(own_bytes);
+    expect(own_back.status == Decoded::Ok && own_back.track.rules_version == 2u && own_back.track.rules == own.rules,
+           "replay track: own choices round trip as rules 2 (" + own_back.reason + ")");
+    expect(bytes[6] == 1u, "replay track: any other track is still rules 1, for 0.9's copies");
+    Track old_bits = t;
+    old_bits.rules.switches = kAnalogWalk | kAnalogWalk1;
+    const DecodeResult old_back = decode(encode(old_bits));
+    expect(old_back.status == Decoded::Ok && old_back.track.rules.switches == kAnalogWalk,
+           "replay track: rules 1 knows no own choices");
+
+    // The disc mod a battle was fought with.
+    const Mod none_on = mod_of(mod_text("", ""));
+    expect(none_on.known && none_on.id.empty(), "replay track: no mod is known as no mod");
+    const Mod emendatus = mod_of(mod_text("58fe9ae5", "Emendatus11.18.26"));
+    expect(emendatus.known && emendatus.id == "58fe9ae5" && emendatus.name == "Emendatus11.18.26",
+           "replay track: a mod's identity and name come back");
+    expect(!mod_of("").known && !mod_of("mod ").known && !mod_of("something else").known,
+           "replay track: an identity of 0.9's copies, or of another kind, says nothing of mods");
+    const Mod spaced = mod_of(mod_text("ab", "My Mod 2"));
+    expect(spaced.name == "My Mod 2", "replay track: a name with spaces comes back");
+    expect(mod_of("mod ab na\nme\x7f").name == "name", "replay track: a name's control characters go");
+    const std::string e_acute = "\xC3\xA9";
+    std::string long_name;
+    for (int i = 0; i < 60; ++i) long_name += e_acute;
+    const std::string cut_name = mod_of("mod ab " + long_name).name;
+    expect(cut_name.size() <= kModNameLength && cut_name.size() % 2u == 0u,
+           "replay track: a long name is cut between characters");
+
+    expect(mod_refusal(emendatus, "58fe9ae5", true).empty(), "replay track: the same mod plays it");
+    expect(mod_refusal(emendatus, "", true).find("Emendatus11.18.26") != std::string::npos,
+           "replay track: no mod on names the mod it needs");
+    expect(mod_refusal(emendatus, "another", false).find("Emendatus11.18.26") != std::string::npos,
+           "replay track: another mod on names the mod it needs");
+    expect(!mod_refusal(none_on, "58fe9ae5", false).empty(), "replay track: a replay made without a mod is not played with one");
+    expect(mod_refusal(none_on, "", false).empty(), "replay track: a replay made without a mod plays without one");
+    expect(mod_refusal(Mod{}, "", false).empty() && mod_refusal(Mod{}, "58fe9ae5", true).empty(),
+           "replay track: 0.9's replays play as they did");
+    expect(!mod_refusal(Mod{}, "", true).empty(), "replay track: 0.9's replay of a fighter the disc lacks is refused");
+
+    std::vector<std::uint8_t> fighters = nat;
+    fighters[0xECu] = 31u;
+    fighters[0xECu + 0x1060u] = 32u;
+    expect(!modded_fighter(fighters), "replay track: 1 to 32 are the game's own fighters");
+    fighters[0xECu] = 33u;
+    expect(modded_fighter(fighters), "replay track: Aerith is not a fighter of the game's own disc");
+    fighters[0xECu] = 31u;
+    fighters[0xECu + 0x1060u] = 0u;
+    expect(modded_fighter(fighters), "replay track: nor is ID 0");
+
+    Track modded = t;
+    modded.identity = mod_text("58fe9ae5", "Emendatus11.18.26");
+    expect(needed(modded, why) && why.find("Emendatus11.18.26") != std::string::npos,
+           "replay track: a battle fought with a mod is kept with the track (" + why + ")");
+    modded.identity = mod_text("", "");
+    expect(!needed(modded, why), "replay track: a battle fought without one is not, on its own");
+
     // A frame whose stick does not give its bits.
     Track off = t;
     off.sticks[0][12] = {1u, 128u, 128u};
@@ -3692,9 +3761,16 @@ void test_replay_track() {
     edited[0xBE98u] = 1u;                 // the flag byte
     edited[0x23D0u + 3u * 3u] = 0x77u;    // fighter 0's unused fourth record
     expect(native_key(edited) == key, "replay track: a camera edit keeps the key");
+    expect(native_battle_key(edited) == native_battle_key(nat), "replay track: and the inputs' key");
+    std::vector<std::uint8_t> swapped = nat;
+    std::swap(swapped[0x1026u], swapped[0x2086u]);
+    swapped[0x102Au] ^= 0x46u;  // what the game does to a side-1 replay's set-up as it loads
+    expect(native_key(swapped) != key && native_battle_key(swapped) == native_battle_key(nat),
+           "replay track: a set-up the game rewrites as it loads changes the key, not the inputs' key");
     std::vector<std::uint8_t> other = nat;
     other[0x23D0u + 2u] = 11u;  // fighter 0's first run, one longer
     expect(native_key(other) != key, "replay track: another battle's records change the key");
+    expect(native_battle_key(other) != native_battle_key(nat), "replay track: and the inputs' key");
     std::vector<std::uint8_t> side = nat;
     replay_test::put32(side, 0xBE9Cu, 1u);
     expect(native_key(side) != key, "replay track: the player's side is in the key");
