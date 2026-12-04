@@ -1,23 +1,34 @@
 # Battle videos
 
-> 4 December 2026. A prototype on Windows: port branch `battle-video` (on main `a1d93654`) with PortableKit patch
-> 0143. Checked on Windows 11 (RX 9070 XT), clang build, USA disc, test data.
+> 4 December 2026. Windows: port branch `battle-video` (on main `a1d93654`) with PortableKit patch 0143; the menu
+> row and Save Video the same day. Checked on Windows 11 (RX 9070 XT), clang build, USA disc, test data.
 
-Every battle can be recorded as it is played and kept as an MP4 when its replay is saved. Square at the battle's end
-saves the game's replay and the video together, the way a console's or a graphics driver's "save what just
-happened" does. A battle whose replay is not saved leaves nothing behind.
+Every battle can be recorded as it is played and kept as an MP4 at its end, the way a console's or a graphics
+driver's "save what just happened" does. Square on the results keeps it: the game's own Save Replay, which then saves
+the replay and the video together, or where the game offers no Save Replay, the port's own Save Video. A battle not
+kept leaves nothing behind.
 
 This is the owner's choice over converting saved replays afterwards. The game's own Convert to AVI hangs in the port
 ([replay-input-track.md](replay-input-track.md)), and it writes the PSP's dated AVI anyway. Converting a saved replay
 to MP4 can reuse the same recorder later (step 8 below).
 
-## Using the prototype
+## Using it
 
-- Set `D012_RECORD_BATTLES=720` before starting the game: `360`, `720`, `1080` or `drawn` (the internal resolution).
-  Unset or `0`: off, and nothing below happens. There is no menu row yet.
-- Options > Save Battle Replays must be On: the game offers Save Replay on square only then.
-- The videos go in the data folder's `videos\`, named after the replay's save folder and the time, for example
-  `ULUS10566Replay05 2026-12-04 20-29-52.mp4`. The recording in progress is `videos\.recording.mp4`.
+- **Video > Record battles**: Off (the default), 720p, 1080p or As drawn (the internal resolution). Kept in
+  `settings.ini` as `game.record_battles` (`off`, `720`, `1080`, `drawn`). A change applies from the next fight.
+  Where no H.264 encoder opens (Linux, the Deck and Android for now) the row is locked, "Not available on this system
+  yet". `D012_RECORD_BATTLES` (below) decides instead, and locks the row.
+- **Video > Open videos folder** opens the data folder's `videos\`.
+- **At the battle's end**, with the results on screen:
+  - Where the game offers Save Replay (Options > Save Battle Replays On), square saves the replay as always, and the
+    video with it. "Video Saved" then shows above the game's own "Replay Saved".
+  - Where it does not, the port draws **Save Video** in the same plate at the same place, bottom left, with the
+    square button's symbol as Controls > Button prompts draws it. Square keeps the video and the plate says "Video
+    Saved" for 2.5 s. That is: Save Battle Replays Off; a local versus battle, where the port withholds the
+    replay; and a replay that filled up, where the game shows its item unavailable and Save Video sits above it.
+  - The plates are the port's own, drawn over the game: they are not in the video.
+- The videos are named after the fighters, the player's first, and the time, for example
+  `Lightning vs Vaan 2026-12-04 23-34-48.mp4`. The recording in progress is `videos\.recording.mp4`.
 
 ## What a video holds
 
@@ -27,7 +38,8 @@ to MP4 can reuse the same recorder later (step 8 below).
   can stay on those for minutes. It stops at whichever comes first:
   - the replay's save screen opening (a save request named `Replay*`; the game's own autosave of its game data does
     not count);
-  - the battle's end menu (phase 6 on);
+  - phase 6 on, which follows a choice in the end menu (Rematch, Return to Battle Setup); the results and the end
+    menu are still phase 4;
   - 15 s after the final blow (the replay's state 3), which covers the final blow, "VICTORY!" and the win quote;
   - the battle being left.
 - **The game's own frame at each flip**, 30 a second, as drawn at the internal resolution and scaled on the GPU.
@@ -65,13 +77,30 @@ Nothing here knows the game. A port says when to start, stop, keep and throw awa
 
 - `port/host/d012_battle_video.{hpp,cpp}`: `poll()` runs from the pad's dead-zone hook (`d012_replay.cpp`, every
   frame, the menus too). It first checks that the battle overlay is loaded (as `d012_discord.cpp` does), then reads
-  FIELD's mode and phase and the replay's state. A replay playing (mode 9) is not recorded.
-- **Keeping it:** `before_save` keeps the video when the replay being saved is the battle just recorded. That is the
+  FIELD's mode and phase and the replay's state. A replay playing (mode 9) is not recorded. The fighters' names come
+  from each side's set-up (`0x09AFB8A0 + side * 0x1060 + 0x1058`, as the Discord status reads them; FIELD `+0x54` is
+  the player's side) when the fight starts.
+- **The results:** the ending, battle `0x08B07324`, runs once as they come up. Nothing calls it directly: it sits in
+  a state table at battle `0x08B0D020`, so an override of it is reached. It sets the Save Replay item's state with
+  Save Battle Replays On (battle `0x08B05040`: 0 offered, 1 shown unavailable; `d012_replay.cpp`'s override of that
+  call tells `game_offer()`), then works out and lists the rewards. After the original, the port offers Save Video
+  unless the item was offered. The results are up in phase 4; the prompt goes when the phase changes, when any save
+  starts (the game's own autosave follows the results) or when the battle is left.
+- **Square:** player 1's buttons from the frame's input record (`d012_input.hpp`, the game's pad read), in `poll()`,
+  which runs before the results act on them. A press in the first 0.3 s of the prompt does not count. The game takes
+  the same press too: on the results it moves the text on, as circle does.
+- **Keeping it:** Save Video, or `before_save` when the replay being saved is the battle just recorded. That is the
   same test that decides `PCREPLAY.BIN`: the recording's sticks give the replay's own bits. So saving an older
   replay later (Collection > Creation, Edit, then Save) never takes the video.
 - **The save screen:** the `sceUtilitySavedataInitStart` wrapper (the one that explains a refused replay) stops the
   recording for a save named `Replay*`.
-- **Throwing it away:** a recording not kept is discarded when the next fight starts, or when the game closes.
+- **Throwing it away:** a recording not kept is discarded when the next fight starts, when the battle is left, or
+  when the game closes.
+- **The plates:** a game overlay (`portablekit::ui::add_game_overlay`), drawn like the game's own item, measured
+  from it at 2x: a plate 19 PSP pixels high from the left edge at y 249, the rims `(84, 113, 180)`, the body
+  `(33, 56, 91)` with a lighter left end, fading out from x 120; the text in the game's font, bold, with its shadow.
+  The square's symbol is the game's own picture, through `d012_dialogs.cpp`'s `draw_symbol()`, which follows
+  Controls > Button prompts.
 
 ## Measured
 
@@ -100,18 +129,23 @@ Vaan on Old Chaos Shrine; the seconds whose frames drew more than 1,500 draws:
 - Pictures look right (orientation, colours, text), and the sound averages −18 dB with the game muted. All three
   were looked at in contact sheets of the files.
 
+The menu row and Save Video (the same build, Quick Battle, Lightning against Vaan):
+
+- The row shows on the Video page under "Battle videos", changes between its four values and writes
+  `game.record_battles`; with `D012_RECORD_BATTLES=720` it is locked and says so.
+- Save Battle Replays Off: Save Video showed bottom left with the win quote, in the game's plate. Square kept
+  `Lightning vs Vaan 2026-12-04 23-34-48.mp4` (22.5 s: the fight to the win quote, without the plate) and showed
+  "Video Saved"; the game moved its results text on and autosaved as usual.
+- Save Battle Replays On: no Save Video; square on the game's Save Replay saved `ULUS10566Replay08` and kept
+  `Lightning vs Vaan 2026-12-04 23-42-34.mp4`, and "Video Saved" showed above the game's "Replay Saved" for 2.5 s.
+- `d012_tests` pass.
+
 ## Plan
 
 In order:
 
-1. **A menu row**, for example Video > Record battles: Off, 720p, 1080p, As drawn. It needs a `settings.ini` key and
-   a button that opens the videos folder.
-2. **Square when the game does not offer it.** The game withholds Save Replay in three cases:
-   - Save Battle Replays is Off, which is the default;
-   - the replay is full (5,401 records of a fighter, or 201 camera events);
-   - a local versus battle, where the port withholds it.
-
-   These battles need the port's own "Save video" prompt at the battle's end.
+1. ~~**A menu row**~~: Video > Record battles and Open videos folder (above).
+2. ~~**Square when the game does not offer it**~~: Save Video (above).
 3. **60 frames a second**, from what is shown with frame interpolation on, as an option. It doubles the encoder's
    work.
 4. **Scaling quality.** One linear blit from a high internal resolution skips pixels, for example scale 8 to 720p.
@@ -137,12 +171,17 @@ In order:
 
 | Variable | Effect |
 | --- | --- |
-| `D012_RECORD_BATTLES=360\|720\|1080\|drawn` | Records battles at that size (any other value: 720); unset or `0`, off |
+| `D012_RECORD_BATTLES=360\|720\|1080\|drawn` | Records battles at that size (any other value: 720); `0`, none; whatever the menu says |
+| `D012_TRACE_BATTLE_VIDEO=1` | Logs each square press `poll()` sees, and whether Save Video was up |
 | `D012_RECORD_TAIL_MS=<ms>` | How long after the final blow the recording may go on (default 15000) |
 | `D012_VIDEO_ENCODER=<FFmpeg encoder>` | Only that encoder, for example `libopenh264` or `h264_mf` |
 
 ## Not checked
 
+- Save Video over a replay that filled up (the game's item shown unavailable), and in a local versus battle: the
+  same code as Save Battle Replays Off, but neither was run. Online battles, where each player keeps their own.
+- Open videos folder was not pressed in the tests (it would open a window on the desktop); it is the function the
+  save rows' folder buttons use.
 - Battles other than Quick Battle 1-on-1: online (rollback runs frames again; the recording takes what was shown),
   Group Battle, Party battles, Story Mode, Arcade.
 - The recording stopping at the save screen. In the test, square came after the 15 s limit had already stopped it.
@@ -151,5 +190,6 @@ In order:
   are skipped and counted).
 - A replay save that fails, for example a full memory stick: the video is kept anyway, because `before_save` runs
   before the write.
-- With `D012_REPLAY_TRACK=0` no video is kept, since `before_save` and the save wrapper do nothing then.
+- With `D012_REPLAY_TRACK=0` the game's Save Replay keeps no video, since `before_save` and the save wrapper do
+  nothing then. Save Video does not depend on it (not run that way).
 - Linux, the Deck, Android, the EU disc.

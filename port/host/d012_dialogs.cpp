@@ -1371,6 +1371,26 @@ void install_sounds(portablekit::HleRegistrar &hle) {
 
 } // namespace
 
+float draw_symbol(Symbol symbol, float left, float top, float height, float alpha) {
+    if (!available() || height <= 0.0f) return 0.0f;
+    const Piece &round = symbol == Symbol::Cross    ? kCross
+                         : symbol == Symbol::Circle ? kCircle
+                         : symbol == Symbol::Square ? kSquare
+                                                    : kTriangle;
+    const Piece &p = face_piece(round);
+    const Texture &t = sheet(p.sheet);
+    if (t.data == nullptr || t.width <= 0 || t.height <= 0) return 0.0f;
+    const float width = static_cast<float>(p.w) * height / static_cast<float>(p.h);
+    const ImVec2 uv0{static_cast<float>(p.x) / static_cast<float>(t.width),
+                     static_cast<float>(p.y) / static_cast<float>(t.height)};
+    const ImVec2 uv1{static_cast<float>(p.x + p.w) / static_cast<float>(t.width),
+                     static_cast<float>(p.y + p.h) / static_cast<float>(t.height)};
+    const int a = static_cast<int>(std::clamp(alpha, 0.0f, 1.0f) * 255.0f + 0.5f);
+    ImGui::GetForegroundDrawList()->AddImage(t.data->GetTexRef(), ImVec2(left, top),
+                                             ImVec2(left + width, top + height), uv0, uv1, rgba(255, 255, 255, a));
+    return width;
+}
+
 void install(portablekit::HleRegistrar &hle) {
     if (portablekit::env("NO_NATIVE_DIALOGS") != nullptr) {
         std::cout << "[dialogs] D012_NO_NATIVE_DIALOGS: the dialogs keep PortableKit's look\n";
@@ -1407,6 +1427,7 @@ void play_queued_sounds(Guest *g) {
 
 void install(portablekit::HleRegistrar &) {}
 void play_queued_sounds(Guest *) {}
+float draw_symbol(Symbol, float, float, float, float) { return 0.0f; }
 
 #endif
 

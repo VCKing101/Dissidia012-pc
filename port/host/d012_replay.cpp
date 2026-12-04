@@ -260,6 +260,8 @@ void run_set_item_state(Guest *g, const decomp::CallState &in, GuestRegs &out) {
     for (int i = 0; i < 4; ++i) regs.f[i] = in.fpr[12 + i];
     decomp::call_original(g, kSetItemState, regs);
     out.v0 = regs.v0;
+    // Battle videos offer their own Save Video where this item is not offered.
+    if (in.gpr[4] == g_ld32(g, kSaveReplayItem)) battle_video::game_offer(in.gpr[5]);
 }
 
 struct InstallNoReplay {

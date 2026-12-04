@@ -255,11 +255,12 @@ disassembler and the new `tools/port/` scripts cover the analysis.
 
 ## Battle videos (4 December 2026)
 
-- [Battle videos](battle-video.md): a Windows prototype (`D012_RECORD_BATTLES=720`) records every battle from the
-  fight's first frame to the win quote, on the GPU's own encoder, and keeps it as an MP4 in the data folder's
-  `videos\` when square saves the replay; otherwise it is thrown away (PortableKit patch 0143). At 720p it cost the
-  render thread 0.35 ms a frame on an RX 9070 XT. The plan for a menu row, a prompt where the game offers no Save
-  Replay, Linux, the Deck and Android is there.
+- [Battle videos](battle-video.md): on Windows, Video > Record battles (Off by default; 720p, 1080p, As drawn)
+  records every battle from the fight's first frame to the win quote, on the GPU's own encoder (PortableKit patch
+  0143). Square on the results keeps it as an MP4 in the data folder's `videos\`, named after the fighters: the
+  game's Save Replay keeps both, and where the game offers none the port draws its own Save Video in the same plate.
+  Otherwise it is thrown away. At 720p it cost the render thread 0.35 ms a frame on an RX 9070 XT. The plan for
+  Linux, the Deck and Android is there.
 
 ## Next steps
 
