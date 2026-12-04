@@ -1,0 +1,1141 @@
+From 73cc0a692833833945a588b37db2562ea511f7f4 Mon Sep 17 00:00:00 2001
+From: VCKing101 <59761021+VCKing101@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 20:40:50 +1030
+Subject: [PATCH] Recording: what the game shows and plays, into an MP4
+
+movie::VideoRecorder records the game's frames and sound into an MP4
+(H.264 and AAC) between a port's start() and stop(), then keeps the file
+under a name (finish) or throws it away (discard): a console's "save what
+just happened", for a port that knows when something worth keeping began.
+
+The renderer records, at each flip, a blit of the flipped target into an
+image of the recording's size and a copy into the frame slot's host-cached
+buffer, and hands that buffer over in begin_frame() after the slot's fence,
+which it waits for anyway: nothing waits for the GPU on the recording's
+account, and frame interpolation's in-between frames and the interface are
+not in it. The audio sink hands over the mix as the device takes it (where
+AUDIO_DUMP takes it), and its pause stops the recording's clock.
+
+Encoding runs on a thread of its own: the first encoder that opens of
+h264_nvenc, h264_amf, h264_qsv, h264_mf, h264_vaapi and libopenh264
+(<prefix>_VIDEO_ENCODER=<name> for one), pictures converted to NV12 or
+4:2:0 there, at the game's own frame rate, timed by the recording's clock;
+a picture is dropped when 128 MB already wait, never the game held. A
+build without FFmpeg's encoders and the MP4 muxer records nothing.
+
+Checked on Windows (RX 9070 XT, clang build, Dissidia 012 USA, test
+data), 720p from an internal 1920x1088, frame interpolation at 60: four
+battles recorded, no picture dropped, video and sound within 70 ms of each
+other; the render thread 3.80 ms a frame against 3.45 without, the GPU
+1.50 ms either way, the game at 30 frames a second throughout. h264_nvenc
+fails to open on the AMD card and h264_amf opens. The recorder compiles
+without FFmpeg too (as portablekit_host_check builds it). Not run: other
+encoders in the game, Linux, Android.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ cmake/PortableKit.cmake       |   1 +
+ host/audio/audio_sink.cpp     |   8 +
+ host/gpu/vulkan_renderer.cpp  | 169 ++++++++
+ host/movie/video_recorder.cpp | 718 ++++++++++++++++++++++++++++++++++
+ host/movie/video_recorder.hpp |  90 +++++
+ 5 files changed, 986 insertions(+)
+ create mode 100644 host/movie/video_recorder.cpp
+ create mode 100644 host/movie/video_recorder.hpp
+
+diff --git a/cmake/PortableKit.cmake b/cmake/PortableKit.cmake
+index 0ce61e2..a034ea7 100644
+--- a/cmake/PortableKit.cmake
++++ b/cmake/PortableKit.cmake
+@@ -31,6 +31,7 @@ set(PORTABLEKIT_HOST_SOURCES
+     host/movie/avc_decoder.cpp
+     host/movie/psmf_demuxer.cpp
+     host/movie/psmf_header.cpp
++    host/movie/video_recorder.cpp
+     host/audio/audio_sink.cpp
+     host/audio/sas_core.cpp
+     host/camera_probe.cpp
+diff --git a/host/audio/audio_sink.cpp b/host/audio/audio_sink.cpp
+index 0638394..b1958e9 100644
+--- a/host/audio/audio_sink.cpp
++++ b/host/audio/audio_sink.cpp
+@@ -1,5 +1,6 @@
+ #include "../profile.hpp"
+ #include "audio/audio_sink.hpp"
++#include "movie/video_recorder.hpp"
+ 
+ #include "settings/settings.hpp"
+ 
+@@ -195,6 +196,11 @@ struct AudioSink::Impl {
+             total_dropped += count;
+         }
+         if (dump.active() && out != nullptr) dump.write(out, count * kChannels);
++        // A recording takes the mix as the device does, at the game's own levels.
++        if (out != nullptr) {
++            movie::VideoRecorder &recorder = movie::VideoRecorder::instance();
++            if (recorder.taking()) recorder.add_sound(out, count);
++        }
+         if (window_frames >= kSampleRate) report();
+     }
+ 
+@@ -331,6 +337,8 @@ bool AudioSink::has_device() const {
+ }
+ 
+ void AudioSink::set_paused(bool paused) {
++    // A recording's clock stops with the game.
++    movie::VideoRecorder::instance().set_paused(paused);
+ #if defined(PORTABLEKIT_HAS_SDL_AUDIO)
+     Impl &impl = *impl_;
+     if (impl.stream == nullptr) return;
+diff --git a/host/gpu/vulkan_renderer.cpp b/host/gpu/vulkan_renderer.cpp
+index b82dbec..5f97237 100644
+--- a/host/gpu/vulkan_renderer.cpp
++++ b/host/gpu/vulkan_renderer.cpp
+@@ -18,6 +18,7 @@
+ #include "fonts/game_font.hpp"
+ #include "fonts/sharp_text.hpp"
+ #include "install/user_data.hpp"
++#include "movie/video_recorder.hpp"
+ 
+ #include "perf/frame_stats.hpp"
+ #include "perf/perf_overlay.hpp"
+@@ -1613,6 +1614,16 @@ struct VulkanRenderer::Impl {
+     // first host-visible coherent type, as before.
+     bool writeback_cached{};
+     bool writeback_coherent{true};
++    // Recording (movie/video_recorder.hpp): the game's frame at each flip is
++    // scaled into `video_image` and copied into the frame slot's `video`
++    // buffer, read once the slot's fence has passed, so nothing waits.
++    VkImage video_image{};
++    VkDeviceMemory video_image_memory{};
++    VkImageView video_image_view{};
++    VkExtent2D video_extent{};
++    bool video_cached{};
++    bool video_coherent{true};
++    bool video_failed{};  // no room for it: not tried again this run
+     void invalidate_writeback(VkDeviceMemory memory) {
+         if (writeback_coherent || memory == VK_NULL_HANDLE) return;
+         VkMappedMemoryRange range{VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE};
+@@ -1654,6 +1665,12 @@ struct VulkanRenderer::Impl {
+         WritebackFrame writeback_recorded{};
+         // A frame the game wrote itself (upload_frame()).
+         Staging movie{};
++        // A recording's picture of this frame (record_video_picture()),
++        // handed to the recorder once the frame's fence has passed.
++        Staging video{};
++        VkExtent2D video_extent{};
++        bool video_pending{};
++        std::int64_t video_moment{};
+         std::uint32_t gpu_timer_pending{};  // queries the frame wrote, read after its fence
+         std::uint32_t region{kNoRegion};    // of the vertex and index buffers
+         // <prefix>_CHECK_GPU_DECODE: the draws the frame checks and the host's
+@@ -1682,6 +1699,12 @@ struct VulkanRenderer::Impl {
+     }
+     // Takes the pixels a slot's frame wrote back, waiting for it if `wait`.
+     void collect_writeback(std::uint32_t from, bool wait);
++    // Recording: records the copy of the flipped frame into the current
++    // frame's commands, and hands a slot's copy over after its fence.
++    void record_video_picture(VkImage source);
++    void collect_video_picture(std::uint32_t slot);
++    bool create_video_buffer(Staging &staging, VkDeviceSize bytes, std::string &error);
++    void destroy_video_capture();
+     // After a slot's fence: compares what its raw vertex shader decoded with
+     // the host's decode (<prefix>_CHECK_GPU_DECODE).
+     void compare_gpu_decode(std::uint32_t from);
+@@ -4971,6 +4994,145 @@ bool VulkanRenderer::Impl::create_upload(std::uint32_t width, std::uint32_t heig
+     return true;
+ }
+ 
++// ---- Recording (movie/video_recorder.hpp) -----------------------------------
++
++bool VulkanRenderer::Impl::create_video_buffer(Staging &staging, VkDeviceSize bytes, std::string &error) {
++    VkBufferCreateInfo buffer_info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
++    buffer_info.size = bytes;
++    buffer_info.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
++    buffer_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
++    if (!check(vkCreateBuffer(device, &buffer_info, nullptr, &staging.buffer), "vkCreateBuffer", error)) return false;
++    VkMemoryRequirements requirements{};
++    vkGetBufferMemoryRequirements(device, staging.buffer, &requirements);
++    // Host cached memory first: the CPU reads every byte of it, and reads from
++    // uncached memory are many times slower.
++    VkPhysicalDeviceMemoryProperties memory_properties{};
++    vkGetPhysicalDeviceMemoryProperties(physical_device, &memory_properties);
++    const VkMemoryPropertyFlags cached = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
++    const VkMemoryPropertyFlags coherent = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
++    std::int32_t chosen = -1;
++    for (const VkMemoryPropertyFlags wanted : {cached | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, cached, coherent}) {
++        for (std::uint32_t i = 0; i < memory_properties.memoryTypeCount && chosen < 0; ++i) {
++            if ((requirements.memoryTypeBits & (1u << i)) != 0u &&
++                (memory_properties.memoryTypes[i].propertyFlags & wanted) == wanted) {
++                chosen = static_cast<std::int32_t>(i);
++                video_cached = (wanted & VK_MEMORY_PROPERTY_HOST_CACHED_BIT) != 0u;
++                video_coherent = (wanted & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) != 0u;
++            }
++        }
++        if (chosen >= 0) break;
++    }
++    if (chosen < 0) {
++        error = "no host-visible memory for the recording's pictures";
++        return false;
++    }
++    VkMemoryAllocateInfo allocate{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
++    allocate.allocationSize = requirements.size;
++    allocate.memoryTypeIndex = static_cast<std::uint32_t>(chosen);
++    if (!check(vkAllocateMemory(device, &allocate, nullptr, &staging.memory), "vkAllocateMemory", error)) return false;
++    vkBindBufferMemory(device, staging.buffer, staging.memory, 0u);
++    return check(vkMapMemory(device, staging.memory, 0u, VK_WHOLE_SIZE, 0u, &staging.mapped), "vkMapMemory", error);
++}
++
++void VulkanRenderer::Impl::destroy_video_capture() {
++    for (FrameSlot &frame : slots) {
++        Staging &video = frame.video;
++        if (video.mapped != nullptr) vkUnmapMemory(device, video.memory);
++        if (video.buffer != VK_NULL_HANDLE) vkDestroyBuffer(device, video.buffer, nullptr);
++        if (video.memory != VK_NULL_HANDLE) vkFreeMemory(device, video.memory, nullptr);
++        video = Staging{};
++        frame.video_pending = false;
++    }
++    if (video_image_view != VK_NULL_HANDLE) vkDestroyImageView(device, video_image_view, nullptr);
++    if (video_image != VK_NULL_HANDLE) vkDestroyImage(device, video_image, nullptr);
++    if (video_image_memory != VK_NULL_HANDLE) vkFreeMemory(device, video_image_memory, nullptr);
++    video_image_view = VK_NULL_HANDLE;
++    video_image = VK_NULL_HANDLE;
++    video_image_memory = VK_NULL_HANDLE;
++    video_extent = {};
++}
++
++void VulkanRenderer::Impl::record_video_picture(VkImage source) {
++    if (video_failed) return;
++    movie::VideoRecorder &recorder = movie::VideoRecorder::instance();
++    const movie::VideoExtent size = recorder.picture_size(target_extent.width, target_extent.height);
++    if (size.width == 0u || size.height == 0u) return;
++    std::string error;
++    if (video_extent.width != size.width || video_extent.height != size.height) {
++        // A new size (the first picture, or the internal resolution changed):
++        // frames in flight may still copy into the old buffers.
++        device_wait_idle();
++        destroy_video_capture();
++        if (!create_image(size.width, size.height, VK_FORMAT_R8G8B8A8_UNORM,
++                          VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, video_image,
++                          video_image_memory, video_image_view, VK_IMAGE_ASPECT_COLOR_BIT, error)) {
++            std::cout << "[video] no room on the GPU for the recording's pictures: " << error << "\n";
++            destroy_video_capture();
++            video_failed = true;
++            return;
++        }
++        video_extent = {size.width, size.height};
++    }
++    FrameSlot &frame = slots[slot];
++    const VkDeviceSize bytes = static_cast<VkDeviceSize>(size.width) * size.height * 4u;
++    if (frame.video.buffer == VK_NULL_HANDLE && !create_video_buffer(frame.video, bytes, error)) {
++        std::cout << "[video] no room for the recording's pictures: " << error << "\n";
++        destroy_video_capture();
++        video_failed = true;
++        return;
++    }
++    VkCommandBuffer commands = command_buffer;
++    transition(commands, source, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
++    transition(commands, video_image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
++    VkImageBlit blit{};
++    blit.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0u, 0u, 1u};
++    blit.srcOffsets[1] = {static_cast<std::int32_t>(target_extent.width),
++                          static_cast<std::int32_t>(target_extent.height), 1};
++    blit.dstSubresource = blit.srcSubresource;
++    blit.dstOffsets[1] = {static_cast<std::int32_t>(size.width), static_cast<std::int32_t>(size.height), 1};
++    vkCmdBlitImage(commands, source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, video_image,
++                   VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1u, &blit, VK_FILTER_LINEAR);
++    transition(commands, source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
++    transition(commands, video_image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
++    VkBufferImageCopy copy{};
++    copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0u, 0u, 1u};
++    copy.imageExtent = {size.width, size.height, 1u};
++    vkCmdCopyImageToBuffer(commands, video_image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, frame.video.buffer, 1u,
++                           &copy);
++    // The copy made visible to the host's read after the fence.
++    VkBufferMemoryBarrier to_host{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
++    to_host.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
++    to_host.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
++    to_host.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
++    to_host.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
++    to_host.buffer = frame.video.buffer;
++    to_host.offset = 0u;
++    to_host.size = VK_WHOLE_SIZE;
++    vkCmdPipelineBarrier(commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0u, 0u, nullptr, 1u,
++                         &to_host, 0u, nullptr);
++    frame.video_pending = true;
++    frame.video_extent = {size.width, size.height};
++    frame.video_moment = recorder.moment();
++}
++
++void VulkanRenderer::Impl::collect_video_picture(std::uint32_t from) {
++    FrameSlot &frame = slots[from];
++    if (!frame.video_pending) return;
++    frame.video_pending = false;
++    if (frame.video.mapped == nullptr) return;
++    if (!video_coherent) {
++        VkMappedMemoryRange range{VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE};
++        range.memory = frame.video.memory;
++        range.offset = 0u;
++        range.size = VK_WHOLE_SIZE;
++        vkInvalidateMappedMemoryRanges(device, 1u, &range);
++    }
++    movie::VideoRecorder::instance().add_picture(static_cast<const std::uint8_t *>(frame.video.mapped),
++                                                 frame.video_extent.width, frame.video_extent.height,
++                                                 static_cast<std::size_t>(frame.video_extent.width) * 4u,
++                                                 frame.video_moment);
++}
++
+ void VulkanRenderer::Impl::begin_pass(std::uint32_t address, std::uint32_t overwritten) {
+     std::string error;
+     Target *target = target_for(address, error);
+@@ -8757,6 +8919,7 @@ void VulkanRenderer::begin_frame() {
+     // With one frame in flight its write-back is taken here, as before;
+     // with more, write_back_frame() takes it.
+     impl.collect_writeback(impl.slot, false);
++    impl.collect_video_picture(impl.slot);
+     impl.report_pipelines(false);
+     impl.apply_texture_pack();
+     impl.apply_texture_dump();
+@@ -11963,6 +12126,9 @@ bool VulkanRenderer::present(std::uint32_t display_address,
+     VkImage source = displayed != impl.targets.end() ? displayed->second.color : VK_NULL_HANDLE;
+     impl.presented_target = displayed != impl.targets.end() ? displayed->first : 0u;
+     if (impl.holding) source = impl.held.color;
++    // Recording: the game's own frame, before interpolation and the interface.
++    if (source != VK_NULL_HANDLE && !impl.holding && movie::VideoRecorder::instance().taking())
++        impl.record_video_picture(source);
+     if (display_address != impl.display_addresses[0]) {
+         impl.display_addresses[1] = impl.display_addresses[0];
+         impl.display_addresses[0] = display_address;
+@@ -12313,6 +12479,9 @@ void VulkanRenderer::shutdown() {
+     }
+     Impl &impl = *impl_;
+     impl.device_wait_idle();
++    // A recording not kept is thrown away; one being kept is finished.
++    movie::VideoRecorder::instance().shutdown();
++    impl.destroy_video_capture();
+     // The interface may still be up when the game quits from its menu.
+     if (impl.ui_ready && ImGui::GetCurrentContext() != nullptr) ImGui_ImplVulkan_Shutdown();
+     impl.ui_ready = false;
+diff --git a/host/movie/video_recorder.cpp b/host/movie/video_recorder.cpp
+new file mode 100644
+index 0000000..c872786
+--- /dev/null
++++ b/host/movie/video_recorder.cpp
+@@ -0,0 +1,718 @@
++#include "movie/video_recorder.hpp"
++
++#include "../profile.hpp"
++
++#include <algorithm>
++#include <atomic>
++#include <chrono>
++#include <cmath>
++#include <condition_variable>
++#include <cstdio>
++#include <cstring>
++#include <deque>
++#include <iostream>
++#include <mutex>
++#include <optional>
++#include <set>
++#include <string>
++#include <system_error>
++#include <thread>
++#include <variant>
++#include <vector>
++
++// The recorder needs libavformat (the MP4 muxer) besides libavcodec, which a
++// build has when it plays host audio files.
++#if defined(PORTABLEKIT_HAS_HOST_AUDIO)
++#define PORTABLEKIT_VIDEO_RECORDING 1
++extern "C" {
++#include <libavcodec/avcodec.h>
++#include <libavformat/avformat.h>
++#include <libavutil/channel_layout.h>
++}
++#endif
++
++namespace portablekit::movie {
++namespace {
++
++using Clock = std::chrono::steady_clock;
++
++constexpr std::uint32_t kSampleRate = 44'100u;
++// Pictures waiting for the encoder, at most; more are dropped.
++constexpr std::size_t kMaxQueuedBytes = 128u * 1024u * 1024u;
++// The temporary file's name in the recording's folder.
++constexpr const char *kTemporaryName = ".recording.mp4";
++
++struct Picture {
++    std::vector<std::uint8_t> rgba;  // tightly packed rows
++    VideoExtent extent;
++    std::int64_t moment{};
++};
++struct Sound {
++    std::vector<std::int16_t> samples;  // interleaved stereo
++};
++struct Start {
++    std::filesystem::path folder;
++    VideoSize size{};
++};
++struct Finish {
++    std::filesystem::path path;
++};
++struct Discard {};
++using Item = std::variant<Picture, Sound, Start, Finish, Discard>;
++
++// The game's frames a second: the time base of a recording's pictures.
++int frame_rate() {
++    const std::uint32_t vblanks = std::max<std::uint32_t>(1u, portablekit::game().frame_vblanks);
++    return static_cast<int>(std::max<std::uint32_t>(1u, 60u / vblanks));
++}
++
++std::uint32_t even(double value) {
++    const auto rounded = static_cast<std::uint32_t>(std::lround(value));
++    return std::max<std::uint32_t>(2u, rounded & ~1u);
++}
++
++void say(const std::string &line) {
++    std::cout << "[video] " << line << std::endl;
++}
++
++#if defined(PORTABLEKIT_VIDEO_RECORDING)
++
++std::string utf8(const std::filesystem::path &path) {
++    const std::u8string text = path.u8string();
++    return {text.begin(), text.end()};
++}
++
++std::string error_text(int code) {
++    char text[AV_ERROR_MAX_STRING_SIZE] = {};
++    av_strerror(code, text, sizeof text);
++    return text;
++}
++
++// The encoders tried, best first: the GPU's own, the system's, software.
++std::vector<std::string> encoder_names() {
++    if (const char *wanted = portablekit::env("VIDEO_ENCODER"); wanted != nullptr && *wanted != '\0')
++        return {wanted};
++    return {"h264_nvenc", "h264_amf", "h264_qsv", "h264_mf", "h264_vaapi", "libopenh264"};
++}
++
++// NV12 when the encoder takes it, else planar 4:2:0.
++AVPixelFormat picture_format(AVCodecContext *context, const AVCodec *codec) {
++    const AVPixelFormat *formats = nullptr;
++#if LIBAVCODEC_VERSION_INT >= AV_VERSION_INT(61, 13, 100)
++    int count = 0;
++    if (avcodec_get_supported_config(context, codec, AV_CODEC_CONFIG_PIX_FORMAT, 0u,
++                                     reinterpret_cast<const void **>(&formats), &count) < 0)
++        formats = nullptr;
++#else
++    (void)context;
++    formats = codec->pix_fmts;
++#endif
++    if (formats == nullptr) return AV_PIX_FMT_YUV420P;  // any
++    bool planar = false;
++    for (const AVPixelFormat *f = formats; *f != AV_PIX_FMT_NONE; ++f) {
++        if (*f == AV_PIX_FMT_NV12) return AV_PIX_FMT_NV12;
++        if (*f == AV_PIX_FMT_YUV420P) planar = true;
++    }
++    return planar ? AV_PIX_FMT_YUV420P : AV_PIX_FMT_NONE;
++}
++
++std::uint8_t clamp8(int value) { return static_cast<std::uint8_t>(std::clamp(value, 0, 255)); }
++
++// RGBA to BT.709 limited-range 4:2:0 (NV12 or planar), each chroma sample
++// from the average of its four pixels. Both sizes are even (picture_size).
++void convert(const Picture &p, AVFrame *frame, bool nv12) {
++    const std::uint32_t width = p.extent.width;
++    const std::size_t stride = static_cast<std::size_t>(width) * 4u;
++    for (std::uint32_t y = 0; y + 1u < p.extent.height; y += 2u) {
++        const std::uint8_t *row0 = p.rgba.data() + y * stride;
++        const std::uint8_t *row1 = row0 + stride;
++        std::uint8_t *luma0 = frame->data[0] + static_cast<std::size_t>(y) * frame->linesize[0];
++        std::uint8_t *luma1 = luma0 + frame->linesize[0];
++        const std::size_t chroma_row = static_cast<std::size_t>(y / 2u);
++        std::uint8_t *uv = frame->data[1] + chroma_row * frame->linesize[1];
++        std::uint8_t *u = uv;
++        std::uint8_t *v = nv12 ? nullptr : frame->data[2] + chroma_row * frame->linesize[2];
++        for (std::uint32_t x = 0; x + 1u < width; x += 2u) {
++            int r = 0, g = 0, b = 0;
++            const std::uint8_t *pixels[4] = {row0 + x * 4u, row0 + (x + 1u) * 4u, row1 + x * 4u,
++                                              row1 + (x + 1u) * 4u};
++            std::uint8_t *lumas[4] = {luma0 + x, luma0 + x + 1u, luma1 + x, luma1 + x + 1u};
++            for (int i = 0; i < 4; ++i) {
++                const int pr = pixels[i][0], pg = pixels[i][1], pb = pixels[i][2];
++                *lumas[i] = clamp8(((47 * pr + 157 * pg + 16 * pb + 128) >> 8) + 16);
++                r += pr;
++                g += pg;
++                b += pb;
++            }
++            r = (r + 2) >> 2;
++            g = (g + 2) >> 2;
++            b = (b + 2) >> 2;
++            const std::uint8_t cb = clamp8(((-26 * r - 86 * g + 112 * b + 128) >> 8) + 128);
++            const std::uint8_t cr = clamp8(((112 * r - 102 * g - 10 * b + 128) >> 8) + 128);
++            if (nv12) {
++                uv[x] = cb;
++                uv[x + 1u] = cr;
++            } else {
++                u[x / 2u] = cb;
++                v[x / 2u] = cr;
++            }
++        }
++    }
++}
++
++#endif
++
++} // namespace
++
++struct VideoRecorder::Impl {
++    mutable std::mutex lock;
++    std::condition_variable wake;
++    std::deque<Item> items;
++    std::size_t queued_bytes{};
++    std::vector<std::vector<std::uint8_t>> spare;  // picture buffers to use again
++    std::thread thread;
++    bool quit{};
++    std::atomic<bool> taking{false};
++    std::atomic<bool> holding{false};
++    std::atomic<std::uint64_t> dropped{0};
++    std::atomic<std::uint8_t> size{static_cast<std::uint8_t>(VideoSize::Medium)};
++    // The recording's clock (under `lock`).
++    Clock::time_point started{};
++    Clock::time_point paused_at{};
++    Clock::duration paused_for{};
++    bool paused{};
++    int availability = -1;  // not asked yet
++
++    // The recording the thread writes (the thread's own).
++    struct Session {
++        std::filesystem::path folder;
++        std::filesystem::path temporary;
++        VideoSize size{};
++        bool opened{};
++        bool failed{};
++        VideoExtent extent{};
++        std::int64_t last_pts = -1;
++        std::int64_t sound_pts{};
++        std::vector<std::int16_t> sound_waiting;
++        std::uint64_t pictures{};
++        std::uint64_t repeats{};
++        std::uint64_t other_size{};
++#if defined(PORTABLEKIT_VIDEO_RECORDING)
++        std::string encoder;
++        bool nv12{};
++        AVFormatContext *format{};
++        AVCodecContext *video{};
++        AVCodecContext *audio{};
++        AVStream *video_stream{};
++        AVStream *audio_stream{};
++        AVFrame *picture{};
++        AVFrame *sound{};
++        AVPacket *packet{};
++#endif
++    };
++    std::optional<Session> session;
++    std::set<std::string> failed_encoders;  // the thread's: not tried again
++
++    void post(Item item) {
++        {
++            const std::lock_guard<std::mutex> guard(lock);
++            items.push_back(std::move(item));
++        }
++        wake.notify_one();
++    }
++    void ensure_thread() {
++        if (thread.joinable()) return;
++        quit = false;
++        thread = std::thread([this] { run(); });
++    }
++
++    void run();
++    void begin(const Start &start);
++    void take(Picture &picture);
++    void take(Sound &sound);
++    void end(const Finish *finish);
++#if defined(PORTABLEKIT_VIDEO_RECORDING)
++    bool open(Session &s, VideoExtent extent);
++    bool drain(Session &s, AVCodecContext *context, AVStream *stream);
++    void encode_sound(Session &s, bool last);
++    static void close(Session &s);
++#endif
++};
++
++void VideoRecorder::Impl::run() {
++    for (;;) {
++        Item item;
++        {
++            std::unique_lock<std::mutex> guard(lock);
++            wake.wait(guard, [&] { return quit || !items.empty(); });
++            if (items.empty()) break;
++            item = std::move(items.front());
++            items.pop_front();
++            if (const Picture *p = std::get_if<Picture>(&item)) queued_bytes -= p->rgba.size();
++        }
++        if (Picture *p = std::get_if<Picture>(&item)) {
++            take(*p);
++            const std::lock_guard<std::mutex> guard(lock);
++            if (spare.size() < 4u) spare.push_back(std::move(p->rgba));
++        } else if (Sound *s = std::get_if<Sound>(&item)) {
++            take(*s);
++        } else if (const Start *s = std::get_if<Start>(&item)) {
++            begin(*s);
++        } else if (const Finish *f = std::get_if<Finish>(&item)) {
++            end(f);
++        } else {
++            end(nullptr);
++        }
++    }
++    if (session) end(nullptr);
++}
++
++void VideoRecorder::Impl::begin(const Start &start) {
++    if (session) end(nullptr);
++    Session s;
++    s.folder = start.folder;
++    s.temporary = start.folder / kTemporaryName;
++    s.size = start.size;
++    std::error_code ec;
++    std::filesystem::create_directories(s.folder, ec);
++    std::filesystem::remove(s.temporary, ec);  // one a crash left
++    session = std::move(s);
++}
++
++void VideoRecorder::Impl::take(Sound &sound) {
++    if (!session || session->failed) return;
++    Session &s = *session;
++    s.sound_waiting.insert(s.sound_waiting.end(), sound.samples.begin(), sound.samples.end());
++#if defined(PORTABLEKIT_VIDEO_RECORDING)
++    if (s.opened) encode_sound(s, false);
++#endif
++    // Before the first picture opens the file, only the last few seconds wait.
++    constexpr std::size_t kMaxWaiting = 10u * kSampleRate * 2u;
++    if (s.sound_waiting.size() > kMaxWaiting) {
++        const std::size_t extra = s.sound_waiting.size() - kMaxWaiting;
++        s.sound_waiting.erase(s.sound_waiting.begin(),
++                              s.sound_waiting.begin() + static_cast<std::ptrdiff_t>(extra & ~std::size_t{1}));
++        s.sound_pts += static_cast<std::int64_t>(extra / 2u);
++    }
++}
++
++void VideoRecorder::Impl::take(Picture &picture) {
++    if (!session || session->failed) return;
++#if defined(PORTABLEKIT_VIDEO_RECORDING)
++    Session &s = *session;
++    if (!s.opened && !open(s, picture.extent)) {
++        s.failed = true;
++        close(s);
++        std::error_code ec;
++        std::filesystem::remove(s.temporary, ec);
++        return;
++    }
++    if (picture.extent.width != s.extent.width || picture.extent.height != s.extent.height) {
++        ++s.other_size;  // the game's resolution changed mid-recording
++        return;
++    }
++    // Its place: the clock's frame, never before the one after the last.
++    const int fps = frame_rate();
++    const std::int64_t at = std::llround(static_cast<double>(picture.moment) * fps / 1e6);
++    if (s.last_pts >= 0 && at <= s.last_pts - 2) {
++        ++s.repeats;  // pictures coming faster than the game's frame rate
++        return;
++    }
++    const std::int64_t pts = s.last_pts < 0 ? at : std::max(s.last_pts + 1, at);
++    if (av_frame_make_writable(s.picture) < 0) return;
++    convert(picture, s.picture, s.nv12);
++    s.picture->pts = pts;
++    s.last_pts = pts;
++    const int sent = avcodec_send_frame(s.video, s.picture);
++    if (sent < 0) {
++        say("the encoder refused a picture: " + error_text(sent));
++        s.failed = true;
++        return;
++    }
++    ++s.pictures;
++    if (!drain(s, s.video, s.video_stream)) s.failed = true;
++#else
++    (void)picture;
++#endif
++}
++
++#if defined(PORTABLEKIT_VIDEO_RECORDING)
++
++bool VideoRecorder::Impl::open(Session &s, VideoExtent extent) {
++    const std::string temporary = utf8(s.temporary);
++    int result = avformat_alloc_output_context2(&s.format, nullptr, "mp4", temporary.c_str());
++    if (result < 0 || s.format == nullptr) {
++        say("this build cannot write MP4 files: " + error_text(result));
++        return false;
++    }
++    const int fps = frame_rate();
++    // About 6.5 bits a pixel a second: 6 Mbit/s at 720p, 13.5 at 1080p.
++    const std::int64_t bit_rate =
++        std::clamp<std::int64_t>(static_cast<std::int64_t>(extent.width) * extent.height * 13 / 2, 1'000'000,
++                                 80'000'000) *
++        fps / 30;
++    for (const std::string &name : encoder_names()) {
++        if (failed_encoders.count(name) != 0u) continue;
++        const AVCodec *codec = avcodec_find_encoder_by_name(name.c_str());
++        if (codec == nullptr) continue;
++        AVCodecContext *context = avcodec_alloc_context3(codec);
++        if (context == nullptr) continue;
++        context->width = static_cast<int>(extent.width);
++        context->height = static_cast<int>(extent.height);
++        context->time_base = AVRational{1, fps};
++        context->framerate = AVRational{fps, 1};
++        context->pix_fmt = picture_format(context, codec);
++        context->bit_rate = bit_rate;
++        context->gop_size = fps * 2;
++        context->max_b_frames = 0;
++        context->color_range = AVCOL_RANGE_MPEG;
++        context->colorspace = AVCOL_SPC_BT709;
++        context->color_primaries = AVCOL_PRI_BT709;
++        context->color_trc = AVCOL_TRC_BT709;
++        if ((s.format->oformat->flags & AVFMT_GLOBALHEADER) != 0) context->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
++        if (context->pix_fmt == AV_PIX_FMT_NONE) {
++            avcodec_free_context(&context);
++            failed_encoders.insert(name);
++            continue;
++        }
++        result = avcodec_open2(context, codec, nullptr);
++        if (result == 0) {
++            s.video = context;
++            s.encoder = name;
++            s.nv12 = context->pix_fmt == AV_PIX_FMT_NV12;
++            break;
++        }
++        say(name + " did not open (" + error_text(result) + "); trying the next");
++        failed_encoders.insert(name);
++        avcodec_free_context(&context);
++    }
++    if (s.video == nullptr) {
++        say("no H.264 encoder opened; nothing is recorded");
++        return false;
++    }
++    s.video_stream = avformat_new_stream(s.format, nullptr);
++    if (s.video_stream == nullptr) return false;
++    s.video_stream->time_base = s.video->time_base;
++    avcodec_parameters_from_context(s.video_stream->codecpar, s.video);
++
++    if (const AVCodec *aac = avcodec_find_encoder_by_name("aac")) {
++        AVCodecContext *context = avcodec_alloc_context3(aac);
++        context->sample_fmt = AV_SAMPLE_FMT_FLTP;
++        context->sample_rate = static_cast<int>(kSampleRate);
++        av_channel_layout_default(&context->ch_layout, 2);
++        context->bit_rate = 192'000;
++        context->time_base = AVRational{1, static_cast<int>(kSampleRate)};
++        if ((s.format->oformat->flags & AVFMT_GLOBALHEADER) != 0) context->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
++        result = avcodec_open2(context, aac, nullptr);
++        if (result == 0) {
++            s.audio = context;
++            s.audio_stream = avformat_new_stream(s.format, nullptr);
++            if (s.audio_stream == nullptr) return false;
++            s.audio_stream->time_base = s.audio->time_base;
++            avcodec_parameters_from_context(s.audio_stream->codecpar, s.audio);
++        } else {
++            say("the AAC encoder did not open (" + error_text(result) + "); recording without sound");
++            avcodec_free_context(&context);
++        }
++    } else {
++        say("no AAC encoder in this build; recording without sound");
++    }
++
++    result = avio_open(&s.format->pb, temporary.c_str(), AVIO_FLAG_WRITE);
++    if (result < 0) {
++        say("cannot write " + temporary + ": " + error_text(result));
++        return false;
++    }
++    result = avformat_write_header(s.format, nullptr);
++    if (result < 0) {
++        say("cannot start the MP4 file: " + error_text(result));
++        return false;
++    }
++    s.picture = av_frame_alloc();
++    s.picture->format = s.video->pix_fmt;
++    s.picture->width = s.video->width;
++    s.picture->height = s.video->height;
++    if (av_frame_get_buffer(s.picture, 0) < 0) return false;
++    if (s.audio != nullptr) {
++        s.sound = av_frame_alloc();
++        s.sound->format = s.audio->sample_fmt;
++        s.sound->sample_rate = s.audio->sample_rate;
++        s.sound->nb_samples = s.audio->frame_size > 0 ? s.audio->frame_size : 1024;
++        av_channel_layout_copy(&s.sound->ch_layout, &s.audio->ch_layout);
++        if (av_frame_get_buffer(s.sound, 0) < 0) return false;
++    }
++    s.packet = av_packet_alloc();
++    s.extent = extent;
++    s.opened = true;
++    char line[160];
++    std::snprintf(line, sizeof line, "recording: %s, %ux%u at %d frames a second, %.1f Mbit/s%s", s.encoder.c_str(),
++                  extent.width, extent.height, fps, static_cast<double>(bit_rate) / 1e6,
++                  s.audio != nullptr ? ", AAC sound" : ", no sound");
++    say(line);
++    encode_sound(s, false);
++    return true;
++}
++
++bool VideoRecorder::Impl::drain(Session &s, AVCodecContext *context, AVStream *stream) {
++    for (;;) {
++        int result = avcodec_receive_packet(context, s.packet);
++        if (result == AVERROR(EAGAIN) || result == AVERROR_EOF) return true;
++        if (result < 0) {
++            say("the encoder failed: " + error_text(result));
++            return false;
++        }
++        av_packet_rescale_ts(s.packet, context->time_base, stream->time_base);
++        s.packet->stream_index = stream->index;
++        result = av_interleaved_write_frame(s.format, s.packet);
++        if (result < 0) {
++            say("cannot write the MP4 file: " + error_text(result));
++            return false;
++        }
++    }
++}
++
++void VideoRecorder::Impl::encode_sound(Session &s, bool last) {
++    if (s.audio == nullptr || s.failed) {
++        if (s.audio == nullptr) s.sound_waiting.clear();
++        return;
++    }
++    const std::size_t frame = static_cast<std::size_t>(s.audio->frame_size > 0 ? s.audio->frame_size : 1024);
++    std::size_t at = 0u;
++    while (s.sound_waiting.size() - at >= frame * 2u || (last && s.sound_waiting.size() > at + 1u)) {
++        const std::size_t count = std::min(frame, (s.sound_waiting.size() - at) / 2u);
++        if (av_frame_make_writable(s.sound) < 0) break;
++        s.sound->nb_samples = static_cast<int>(count);
++        auto *left = reinterpret_cast<float *>(s.sound->data[0]);
++        auto *right = reinterpret_cast<float *>(s.sound->data[1]);
++        for (std::size_t i = 0; i < count; ++i) {
++            left[i] = static_cast<float>(s.sound_waiting[at + 2u * i]) / 32768.0f;
++            right[i] = static_cast<float>(s.sound_waiting[at + 2u * i + 1u]) / 32768.0f;
++        }
++        s.sound->pts = s.sound_pts;
++        s.sound_pts += static_cast<std::int64_t>(count);
++        at += count * 2u;
++        if (avcodec_send_frame(s.audio, s.sound) < 0 || !drain(s, s.audio, s.audio_stream)) {
++            s.failed = true;
++            break;
++        }
++    }
++    s.sound_waiting.erase(s.sound_waiting.begin(), s.sound_waiting.begin() + static_cast<std::ptrdiff_t>(at));
++}
++
++void VideoRecorder::Impl::close(Session &s) {
++    if (s.format != nullptr && s.format->pb != nullptr) avio_closep(&s.format->pb);
++    avformat_free_context(s.format);
++    s.format = nullptr;
++    avcodec_free_context(&s.video);
++    avcodec_free_context(&s.audio);
++    av_frame_free(&s.picture);
++    av_frame_free(&s.sound);
++    av_packet_free(&s.packet);
++}
++
++#endif
++
++void VideoRecorder::Impl::end(const Finish *finish) {
++    if (!session) return;
++    Session &s = *session;
++    const std::uint64_t lost = dropped.exchange(0u);
++    char counts[200];
++    const int fps = frame_rate();
++    std::snprintf(counts, sizeof counts,
++                  "%llu pictures (%.1f s), %llu dropped while the encoder was busy, %llu early, %llu of another size",
++                  static_cast<unsigned long long>(s.pictures), static_cast<double>(s.pictures) / fps,
++                  static_cast<unsigned long long>(lost), static_cast<unsigned long long>(s.repeats),
++                  static_cast<unsigned long long>(s.other_size));
++    std::error_code ec;
++#if defined(PORTABLEKIT_VIDEO_RECORDING)
++    if (finish != nullptr && s.opened && !s.failed) {
++        encode_sound(s, true);
++        bool good = avcodec_send_frame(s.video, nullptr) >= 0 && drain(s, s.video, s.video_stream);
++        if (good && s.audio != nullptr)
++            good = avcodec_send_frame(s.audio, nullptr) >= 0 && drain(s, s.audio, s.audio_stream);
++        const int trailer = av_write_trailer(s.format);
++        close(s);
++        if (good && trailer >= 0) {
++            // A name already taken gets " (2)", " (3)" and so on.
++            std::filesystem::path path = finish->path;
++            std::filesystem::create_directories(path.parent_path(), ec);
++            for (int n = 2; std::filesystem::exists(path, ec) && n < 100; ++n) {
++                const std::string number = " (" + std::to_string(n) + ")";
++                path = finish->path.parent_path() / (finish->path.stem().u8string() +
++                                                     std::u8string(number.begin(), number.end()) +
++                                                     finish->path.extension().u8string());
++            }
++            std::filesystem::rename(s.temporary, path, ec);
++            if (!ec) {
++                say("kept " + utf8(path) + ": " + counts);
++                session.reset();
++                return;
++            }
++            say("cannot name the recording " + utf8(path) + ": " + ec.message());
++        } else {
++            say("the recording could not be finished: " + error_text(trailer));
++        }
++        std::filesystem::remove(s.temporary, ec);
++        session.reset();
++        return;
++    }
++    close(s);
++#endif
++    std::filesystem::remove(s.temporary, ec);
++    say(std::string(finish != nullptr ? "nothing to keep: " : "discarded: ") + counts);
++    session.reset();
++}
++
++VideoRecorder::VideoRecorder() : impl_(std::make_unique<Impl>()) {}
++
++VideoRecorder::~VideoRecorder() { shutdown(); }
++
++VideoRecorder &VideoRecorder::instance() {
++    static VideoRecorder recorder;
++    return recorder;
++}
++
++bool VideoRecorder::available() {
++    Impl &impl = *impl_;
++    if (impl.availability >= 0) return impl.availability != 0;
++#if defined(PORTABLEKIT_VIDEO_RECORDING)
++    bool encoder = false;
++    for (const std::string &name : encoder_names()) encoder = encoder || avcodec_find_encoder_by_name(name.c_str());
++    impl.availability = encoder && av_guess_format("mp4", nullptr, nullptr) != nullptr ? 1 : 0;
++#else
++    impl.availability = 0;
++#endif
++    if (impl.availability == 0) say("this build has no H.264 encoder or no MP4 muxer: nothing is recorded");
++    return impl.availability != 0;
++}
++
++void VideoRecorder::start(const std::filesystem::path &folder, VideoSize size) {
++    if (!available()) return;
++    Impl &impl = *impl_;
++    impl.ensure_thread();
++    {
++        const std::lock_guard<std::mutex> guard(impl.lock);
++        impl.started = Clock::now();
++        impl.paused_for = {};
++        impl.paused = false;
++        impl.size.store(static_cast<std::uint8_t>(size));
++        impl.dropped.store(0u);
++        impl.items.push_back(Start{folder, size});
++    }
++    impl.wake.notify_one();
++    impl.holding.store(true);
++    impl.taking.store(true);
++}
++
++void VideoRecorder::stop() { impl_->taking.store(false); }
++
++bool VideoRecorder::finish(const std::filesystem::path &path) {
++    Impl &impl = *impl_;
++    if (!impl.holding.exchange(false)) return false;
++    impl.taking.store(false);
++    impl.post(Finish{path});
++    return true;
++}
++
++void VideoRecorder::discard() {
++    Impl &impl = *impl_;
++    if (!impl.holding.exchange(false)) return;
++    impl.taking.store(false);
++    impl.post(Discard{});
++}
++
++void VideoRecorder::set_paused(bool paused) {
++    Impl &impl = *impl_;
++    const std::lock_guard<std::mutex> guard(impl.lock);
++    if (paused == impl.paused) return;
++    const Clock::time_point now = Clock::now();
++    if (paused)
++        impl.paused_at = now;
++    else
++        impl.paused_for += now - impl.paused_at;
++    impl.paused = paused;
++}
++
++void VideoRecorder::shutdown() {
++    Impl &impl = *impl_;
++    if (!impl.thread.joinable()) return;
++    impl.taking.store(false);
++    if (impl.holding.exchange(false)) impl.post(Discard{});
++    {
++        const std::lock_guard<std::mutex> guard(impl.lock);
++        impl.quit = true;
++    }
++    impl.wake.notify_one();
++    impl.thread.join();
++}
++
++bool VideoRecorder::taking() const noexcept { return impl_->taking.load(std::memory_order_relaxed); }
++
++bool VideoRecorder::holding() const noexcept { return impl_->holding.load(std::memory_order_relaxed); }
++
++VideoExtent VideoRecorder::picture_size(std::uint32_t width, std::uint32_t height) const {
++    if (width == 0u || height == 0u) return {};
++    const auto size = static_cast<VideoSize>(impl_->size.load());
++    if (size == VideoSize::AsDrawn) return {even(width), even(height)};
++    const double box_width = size == VideoSize::Small ? 640.0 : size == VideoSize::Medium ? 1280.0 : 1920.0;
++    const double box_height = size == VideoSize::Small ? 360.0 : size == VideoSize::Medium ? 720.0 : 1080.0;
++    const double scale = std::min({box_width / width, box_height / height, 1.0});
++    return {even(width * scale), even(height * scale)};
++}
++
++std::int64_t VideoRecorder::moment() const {
++    const Impl &impl = *impl_;
++    const std::lock_guard<std::mutex> guard(impl.lock);
++    const Clock::time_point now = impl.paused ? impl.paused_at : Clock::now();
++    return std::chrono::duration_cast<std::chrono::microseconds>(now - impl.started - impl.paused_for).count();
++}
++
++void VideoRecorder::add_picture(const std::uint8_t *rgba, std::uint32_t width, std::uint32_t height,
++                                std::size_t row_bytes, std::int64_t moment) {
++    Impl &impl = *impl_;
++    if (!taking() || rgba == nullptr || width == 0u || height == 0u) return;
++    const std::size_t bytes = static_cast<std::size_t>(width) * height * 4u;
++    std::vector<std::uint8_t> buffer;
++    {
++        const std::lock_guard<std::mutex> guard(impl.lock);
++        if (impl.queued_bytes + bytes > kMaxQueuedBytes) {
++            ++impl.dropped;
++            return;
++        }
++        if (!impl.spare.empty()) {
++            buffer = std::move(impl.spare.back());
++            impl.spare.pop_back();
++        }
++    }
++    buffer.resize(bytes);
++    const std::size_t packed = static_cast<std::size_t>(width) * 4u;
++    if (row_bytes == packed) {
++        std::memcpy(buffer.data(), rgba, bytes);
++    } else {
++        for (std::uint32_t y = 0; y < height; ++y)
++            std::memcpy(buffer.data() + y * packed, rgba + y * row_bytes, packed);
++    }
++    {
++        const std::lock_guard<std::mutex> guard(impl.lock);
++        impl.queued_bytes += bytes;
++        impl.items.push_back(Picture{std::move(buffer), {width, height}, moment});
++    }
++    impl.wake.notify_one();
++}
++
++void VideoRecorder::add_sound(const std::int16_t *frames, std::size_t count) {
++    Impl &impl = *impl_;
++    if (!taking() || frames == nullptr || count == 0u) return;
++    {
++        const std::lock_guard<std::mutex> guard(impl.lock);
++        Sound *sound = impl.items.empty() ? nullptr : std::get_if<Sound>(&impl.items.back());
++        if (sound == nullptr || sound->samples.size() > kSampleRate) {
++            impl.items.push_back(Sound{});
++            sound = &std::get<Sound>(impl.items.back());
++        }
++        sound->samples.insert(sound->samples.end(), frames, frames + count * 2u);
++    }
++    impl.wake.notify_one();
++}
++
++} // namespace portablekit::movie
+diff --git a/host/movie/video_recorder.hpp b/host/movie/video_recorder.hpp
+new file mode 100644
+index 0000000..ef4d089
+--- /dev/null
++++ b/host/movie/video_recorder.hpp
+@@ -0,0 +1,90 @@
++#pragma once
++
++// Recording what the game shows and plays into an MP4 (H.264 and AAC), the
++// way a console's or a graphics driver's "save what just happened" does: a
++// port starts a recording when something worth keeping begins, stops it when
++// that ends, and then either keeps the file under a name or throws it away.
++//
++// The renderer hands it the game's own frame at each flip, scaled on the GPU
++// to the recording's size and read back once the frame's fence has passed
++// (never interpolated frames, never the interface drawn over the game). The
++// audio sink hands it the mixed sound as the device takes it, at the game's
++// own levels whatever the volume setting is. Neither waits for it: the
++// encoding runs on a thread of its own, and when it falls behind a picture
++// is dropped, never the game slowed.
++//
++// The encoder is the first of the GPU's own (NVIDIA, AMD, Intel), then the
++// system's (Media Foundation on Windows), then OpenH264 that FFmpeg opens;
++// <prefix>_VIDEO_ENCODER=<FFmpeg encoder name> asks for one. A build without
++// FFmpeg's encoders and MP4 muxer records nothing (available() is false).
++//
++// The clock: a picture's time is the recording's clock when it was taken,
++// which stops while the game is paused (set_paused); the sound's is its
++// sample count. Both run at real time, so they stay together.
++
++#include <cstddef>
++#include <cstdint>
++#include <filesystem>
++#include <memory>
++
++namespace portablekit::movie {
++
++// How large a recording's pictures are: fitted into 640x360, 1280x720 or
++// 1920x1080, keeping the game's shape and never larger than drawn, or as the
++// game draws them.
++enum class VideoSize : std::uint8_t { Small, Medium, Large, AsDrawn };
++
++struct VideoExtent {
++    std::uint32_t width{};
++    std::uint32_t height{};
++};
++
++class VideoRecorder {
++public:
++    static VideoRecorder &instance();
++
++    // Whether this build has an H.264 encoder that opens and the MP4 muxer
++    // (asked once; the first call may take a moment).
++    [[nodiscard]] bool available();
++
++    // Starts a recording, written in `folder` under a name of its own until
++    // finish() names it or discard() removes it. A recording neither finished
++    // nor discarded is discarded first.
++    void start(const std::filesystem::path &folder, VideoSize size);
++    // No more pictures or sound go in; the file waits for finish() or
++    // discard().
++    void stop();
++    // Keeps the recording as `path` (written on the recorder's thread; the
++    // log says when it is done). False when there is no recording to keep.
++    bool finish(const std::filesystem::path &path);
++    // Throws the recording away.
++    void discard();
++    // The game is paused (its menu): the recording's clock stops meanwhile.
++    void set_paused(bool paused);
++    // Ends the recorder's thread; a recording not finished is discarded.
++    void shutdown();
++
++    // Whether pictures and sound are wanted now. Cheap.
++    [[nodiscard]] bool taking() const noexcept;
++    // Whether a recording waits for finish() or discard().
++    [[nodiscard]] bool holding() const noexcept;
++    // The size a picture of width x height is scaled to (even numbers).
++    [[nodiscard]] VideoExtent picture_size(std::uint32_t width, std::uint32_t height) const;
++    // The recording's clock now, for add_picture(), in microseconds.
++    [[nodiscard]] std::int64_t moment() const;
++    // A picture: RGBA bytes, rows of `row_bytes` (the alpha is not used),
++    // taken at `moment`.
++    void add_picture(const std::uint8_t *rgba, std::uint32_t width, std::uint32_t height, std::size_t row_bytes,
++                     std::int64_t moment);
++    // Sound: `count` stereo frames at 44100 Hz, as the device takes them.
++    void add_sound(const std::int16_t *frames, std::size_t count);
++
++    struct Impl;
++
++private:
++    VideoRecorder();
++    ~VideoRecorder();
++    std::unique_ptr<Impl> impl_;
++};
++
++} // namespace portablekit::movie
+-- 
+2.53.0.windows.1
+
