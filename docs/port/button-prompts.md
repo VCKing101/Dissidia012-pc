@@ -67,6 +67,36 @@ none (on a phone without a controller, the PSP's: it is played on the screen). M
 switch. The port's dialogs answer Enter and Esc on the keyboard, so in this style their hints read "Enter: OK"
 and "Esc: Back"; the keyboard screen's keys come from the same sheet.
 
+## Prompts over texture pack
+
+> 7 December 2026, PortableKit patch 0144.
+
+A texture pack can have its own image of the nine sheets: an HD pack draws the PSP's symbols again, and some packs
+draw a controller's. The Controls page's **Prompts over texture pack**, under Button prompts, draws the port's
+symbols instead (`input.prompts_over_pack`); it is on by default. The rest of those nine pictures is then the game's
+own, scaled up, not the pack's; every other texture is still the pack's. Turned off, the pack's image is drawn, as
+for any other texture.
+
+It changes nothing while the prompts are the PSP's (Button prompts on PSP, or Automatic with no controller): the
+pack's image of the PSP's symbols is drawn then. The pack's images are still looked up, so the setting shows at once
+both ways. The port's message, save and keyboard screens draw their hints from the disc's own sheet, with or without
+a pack.
+
+Tested on Windows with the clang build and the USA disc, a local pack holding all nine sheets at four times their
+size with red and blue swapped, and the main menu's hints (triangle Customization, square Mognet) and MANUAL START
+badge:
+
+- Off with Button prompts on Xbox: the pack's swapped PSP symbols.
+- On with Xbox: Y Customization, X Mognet and the Menu icon on the badge, the same as with no pack.
+- On with PSP: the pack's symbols.
+- No setting saved, with Xbox: the same picture as On, to the pixel.
+- The row turned on and off in the menu: the main menu's hints changed when the game was resumed, both ways, and
+  `settings.ini` kept the choice.
+- PortableKit's tests (all but ad hoc) and the port's tests pass.
+
+Not tested: a real texture pack (an HD pack, D012FFRT's controller sets), the other eight sheets on screen, Linux,
+Android, the Steam Deck, the European disc.
+
 ## Where the symbols are
 
 The game draws its prompts from textures in its menu and battle files, not from its font: a Quick Battle route
@@ -104,8 +134,9 @@ port draws it again at four times its size:
    PlayStation shapes in the PS4's, Nintendo letters light grey.
 
 The bigger picture is drawn with the same texture coordinates, as a texture pack's image is. A texture pack's own
-image for one of these textures is drawn instead. When the setting, the gamepad in use, the Confirm button or the
-Texture filter changes, the renderer drops its cached textures and they are drawn again. The port's dialogs draw
+image for one of these textures is drawn instead only when **Prompts over texture pack** is off (above). When the
+setting, the gamepad in use, the Confirm button or the Texture filter changes, the renderer drops its cached textures
+and they are drawn again. The port's dialogs draw
 their hints from the same sheet (`00000000c1a4601a0f4147e8` is the dialogs' "button symbols" picture, fingerprint
 `0x1D66DFA8877D95E2`), drawn by the same code.
 
@@ -116,8 +147,11 @@ Nothing of the game's is in the port but where its symbols sit.
 - `D012_BUTTON_PROMPTS=auto|psp|xbox|playstation|nintendo|keyboard`: the setting for this run (`input.button_prompts` in
   `settings.ini`).
 - `D012_SWAP_TRIGGERS=1`: Swap shoulders and triggers on for this run (`input.swap_triggers` in `settings.ini`).
+- `D012_PROMPTS_OVER_PACK=0`: Prompts over texture pack off for this run, so a pack's image of the sheets is drawn
+  (`input.prompts_over_pack` in `settings.ini`, on by default); `=1` on.
 - `D012_NO_TEXTURE_EDITS=1`: the game's own symbols whatever the setting.
 - Each change of style is logged: `[render] button prompts: xbox` (`xbox, L and R on the triggers` with the swap).
+- So is each change of Prompts over texture pack: `[render] button prompts over the texture pack: on`.
 
 ## Tested
 

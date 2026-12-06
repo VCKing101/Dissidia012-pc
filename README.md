@@ -60,7 +60,8 @@ Get **one file** from the [latest release](https://github.com/VCKing101/Dissidia
   diagonals from a modern stick. In battle it can be turned off on the menu's Controls page, **Analog movement in
   battle** ([notes](docs/port/analog-movement.md)).
 - **Button prompts for your controller**: the game's PSP buttons shown as Xbox, PlayStation or Nintendo buttons,
-  following the controller in use (menu's Controls page, **Button prompts**).
+  following the controller in use (menu's Controls page, **Button prompts**). **Prompts over texture pack** shows
+  them even where a texture pack has its own.
 - **L and R on the triggers**: the PSP's L and R on LT/RT (L2/R2) instead of LB/RB (L1/R1), and the prompts to
   match (menu's Controls page, **Swap shoulders and triggers**).
 - **Choose each player's controller**: player 1 and player 2 each on a controller of your choice or on the keyboard

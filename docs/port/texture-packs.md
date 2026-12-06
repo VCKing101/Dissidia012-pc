@@ -85,6 +85,9 @@ Not supported yet:
   most of the distinct textures in a battle), so their keys change with the text; Sharp text draws them at the
   internal resolution instead ([sharp-text.md](sharp-text.md)). Render targets and screen copies
   (glow, the EX Burst background) are never looked up.
+- **Button prompts:** while Button prompts shows a controller's buttons or the keyboard's keys, the nine sheets of
+  button symbols are drawn by the port, not from the pack. Turn off **Prompts over texture pack** on the Controls
+  page (on by default) to see the pack's images of them ([button-prompts.md](button-prompts.md)).
 - **Same texture, different places:** the game often loads one texture at different addresses in different scenes.
   Packs with `ignoreAddress = true` (what the dump writes) match it everywhere.
 
