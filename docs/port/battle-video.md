@@ -140,6 +140,23 @@ The menu row and Save Video (the same build, Quick Battle, Lightning against Vaa
   `Lightning vs Vaan 2026-12-04 23-42-34.mp4`, and "Video Saved" showed above the game's "Replay Saved" for 2.5 s.
 - `d012_tests` pass.
 
+Online (6 December; two copies of the branch's build on this PC through `dissidia012-server --loopback`,
+`D012_NET_SIM=40,10,1`, Communications Mode's Online Lobby, 1-on-1, Lightning against Vaan, Save Battle Replays On
+in both saves):
+
+- Each copy recorded its own side and named it with its own fighter first: `Lightning vs Vaan` on one,
+  `Vaan vs Lightning` on the other, the same time on both.
+- **Lockstep** (2 frames of input delay): square on each copy's Save Replay saved `ULUS10566Replay14` and kept a
+  video on each (184.4 s and 184.0 s; sound within 0.1 s). One ends on VICTORY and the win quote, the other on
+  DEFEATED.
+- **Rollback** (`D012_NET_ROLLBACK=7`): the same, `ULUS10566Replay15` and two videos of 111.8 s and 111.5 s. The
+  copies went back 40 and 56 times (up to 4 frames at once) and stayed in step; no picture was dropped and the
+  videos look as the fight did.
+- **The results move on by themselves online**, a few seconds after they come up, to keep both players together.
+  In the first battle square came too late on both copies: they were already past the end menu, and the
+  recordings were thrown away as for any battle left unkept.
+- Both copies closed normally after the battles, with no crash.
+
 ## Plan
 
 In order:
@@ -179,7 +196,8 @@ In order:
 ## Not checked
 
 - Save Video over a replay that filled up (the game's item shown unavailable), and in a local versus battle: the
-  same code as Save Battle Replays Off, but neither was run. Online battles, where each player keeps their own.
+  same code as Save Battle Replays Off, but neither was run. Save Video online (Save Battle Replays Off there).
+- Online through the public server, Group Battle, and a Windows copy against a Linux or Deck copy.
 - Open videos folder was not pressed in the tests (it would open a window on the desktop); it is the function the
   save rows' folder buttons use.
 - Battles other than Quick Battle 1-on-1: online (rollback runs frames again; the recording takes what was shown),
