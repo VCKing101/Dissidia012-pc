@@ -1,4 +1,4 @@
-From 73cc0a692833833945a588b37db2562ea511f7f4 Mon Sep 17 00:00:00 2001
+From f29727ba5346251d470a563e450d080d56e62cf3 Mon Sep 17 00:00:00 2001
 From: VCKing101 <59761021+VCKing101@users.noreply.github.com>
 Date: Fri, 4 Dec 2026 20:40:50 +1030
 Subject: [PATCH] Recording: what the game shows and plays, into an MP4
@@ -37,9 +37,9 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  cmake/PortableKit.cmake       |   1 +
  host/audio/audio_sink.cpp     |   8 +
  host/gpu/vulkan_renderer.cpp  | 169 ++++++++
- host/movie/video_recorder.cpp | 718 ++++++++++++++++++++++++++++++++++
+ host/movie/video_recorder.cpp | 721 ++++++++++++++++++++++++++++++++++
  host/movie/video_recorder.hpp |  90 +++++
- 5 files changed, 986 insertions(+)
+ 5 files changed, 989 insertions(+)
  create mode 100644 host/movie/video_recorder.cpp
  create mode 100644 host/movie/video_recorder.hpp
 
@@ -318,10 +318,10 @@ index b82dbec..5f97237 100644
      impl.ui_ready = false;
 diff --git a/host/movie/video_recorder.cpp b/host/movie/video_recorder.cpp
 new file mode 100644
-index 0000000..c872786
+index 0000000..5688959
 --- /dev/null
 +++ b/host/movie/video_recorder.cpp
-@@ -0,0 +1,718 @@
+@@ -0,0 +1,721 @@
 +#include "movie/video_recorder.hpp"
 +
 +#include "../profile.hpp"
@@ -891,9 +891,12 @@ index 0000000..c872786
 +
 +VideoRecorder::~VideoRecorder() { shutdown(); }
 +
++// Never destroyed: the renderer and the audio sink may be torn down by exit
++// handlers after a function-local static would be, and they still call it
++// (the renderer's shutdown() calls shutdown(), which ends the thread).
 +VideoRecorder &VideoRecorder::instance() {
-+    static VideoRecorder recorder;
-+    return recorder;
++    static VideoRecorder *const recorder = new VideoRecorder();
++    return *recorder;
 +}
 +
 +bool VideoRecorder::available() {
