@@ -23,6 +23,7 @@
 #include "d012_exchange_limit_rules.hpp"
 #include "d012_jecht_timing_rules.hpp"
 #include "d012_json.hpp"
+#include "d012_labyrinth_rules.hpp"
 #include "d012_manikin_rules.hpp"
 #include "d012_mod_manifest.hpp"
 #include "d012_no_window_rules.hpp"
@@ -3892,6 +3893,104 @@ void test_exchange_limit() {
     }
 }
 
+// A saved Labyrinth run (d012_labyrinth_rules.cpp): the file, its checks,
+// the inventory merge and the entry screen's lines.
+const char *labyrinth_name(int id) {
+    switch (id) {
+    case 28: return "Yuna";
+    case 31: return "Lightning";
+    case 24: return "Kain";
+    default: return nullptr;
+    }
+}
+
+void test_labyrinth_rules() {
+    namespace lr = d012::labyrinth_rules;
+    lr::Run run;
+    run.game = "ULUS10566";
+    run.slot = "GameData09";
+    run.section_check = 0x0123456789ABCDEFull;
+    run.entry_param = 31u;
+    run.sub_state = 6u;
+    run.floor_resource = 0x6Au;
+    run.party_slots = {31, 28, 0, 0, 0};
+    run.board.assign(lr::kBoardSize, 0u);
+    run.board[0x84] = 14u; // medals won
+    run.board[0x88] = 2u;  // and spent
+    run.inventory.assign(lr::kInventorySize, 0u);
+    run.inventory[2] = 5u;  // the first piece of equipment, found in the run
+    run.summary.cloister_text = 160u;
+    run.summary.floor_number = 2u;
+    run.summary.floor_index = 1u;
+    run.summary.party = {28, 31, 0, 0, 0};
+    run.summary.assists = {24, 0, 0, 0, 0};
+    run.summary.medals = 0u;  // decode reads them from the board
+    run.summary.points = 35u;
+
+    const std::vector<std::uint8_t> bytes = lr::encode(run);
+    std::string error;
+    const std::optional<lr::Run> back = lr::decode(bytes, error);
+    expect(back.has_value(), "labyrinth: a run decodes (" + error + ")");
+    if (back) {
+        expect(back->game == "ULUS10566" && back->slot == "GameData09" && back->section_check == run.section_check,
+               "labyrinth: the save it belongs to comes back");
+        expect(back->entry_param == 31u && back->sub_state == 6u && back->floor_resource == 0x6Au &&
+                   back->party_slots == run.party_slots,
+               "labyrinth: the mode block and the party records come back");
+        expect(back->board == run.board && back->inventory == run.inventory, "labyrinth: the board and the inventory come back");
+        expect(back->summary.party == run.summary.party && back->summary.assists == run.summary.assists &&
+                   back->summary.medals == 12u && back->summary.points == 35u && back->summary.floor_number == 2u,
+               "labyrinth: the summary comes back, the medals from the board");
+    }
+    run.summary.medals = 12u;
+
+    std::vector<std::uint8_t> damaged = bytes;
+    damaged[40] ^= 0x01u;
+    expect(!lr::decode(damaged, error) && error == "the file is damaged", "labyrinth: a changed byte is refused");
+    std::vector<std::uint8_t> cut(bytes.begin(), bytes.begin() + 100);
+    expect(!lr::decode(cut, error), "labyrinth: a cut file is refused");
+    expect(!lr::decode(std::vector<std::uint8_t>{'n', 'o', 'p', 'e'}, error), "labyrinth: another file is refused");
+    lr::Run short_board = run;
+    short_board.board.resize(16u);
+    expect(!lr::decode(lr::encode(short_board), error), "labyrinth: a board of another size is refused");
+
+    // The merge: counts, summonstones' uses and flags, and gil from the run;
+    // everything else (an item's flags, the other blocks) as the save is now.
+    std::vector<std::uint8_t> current(lr::kInventorySize, 0u), found(lr::kInventorySize, 0u);
+    current[0] = 0x01u;  // the item's ID and flags stay the save's
+    current[3] = 0x0Au;
+    found[3] = 0x02u;
+    found[2] = 7u;
+    found[4u * lr::kEquipmentCount + 2u] = 3u;  // the first accessory
+    found[lr::kSummonOffset + 1u] = 10u;
+    found[lr::kSummonOffset + 2u] = 9u;  // recharge: the save's
+    found[lr::kSummonOffset + 3u] = 2u;
+    found[lr::kGilOffset] = 0x10u;
+    found[lr::kGilOffset + 1u] = 0x27u;
+    current[lr::kGilOffset + 4u] = 0x55u;
+    found[lr::kGilOffset + 4u] = 0x66u;
+    const std::vector<std::uint8_t> merged = lr::merge_inventory(current, found);
+    expect(merged[0] == 0x01u && merged[3] == 0x0Au && merged[2] == 7u, "labyrinth: an item's count is the run's, its flags the save's");
+    expect(merged[4u * lr::kEquipmentCount + 2u] == 3u, "labyrinth: accessories' counts are the run's");
+    expect(merged[lr::kSummonOffset + 1u] == 10u && merged[lr::kSummonOffset + 3u] == 2u &&
+               merged[lr::kSummonOffset + 2u] == 0u,
+           "labyrinth: a summonstone's uses and flags are the run's, the rest the save's");
+    expect(merged[lr::kGilOffset] == 0x10u && merged[lr::kGilOffset + 1u] == 0x27u && merged[lr::kGilOffset + 4u] == 0x55u,
+           "labyrinth: the gil is the run's, what follows it the save's");
+
+    expect(lr::location(run.summary) == "Cloister of Beginnings 2F", "labyrinth: the location reads as the game's");
+    lr::Summary unknown = run.summary;
+    unknown.cloister_text = 1u;
+    expect(lr::location(unknown).empty(), "labyrinth: an unknown floor name gives no location");
+    expect(lr::details(run.summary, &labyrinth_name) ==
+               "Cloister of Beginnings 2F\nParty: Yuna, Lightning\nAssists: Kain\nMedals: 12",
+           "labyrinth: the entry screen's lines (" + lr::details(run.summary, &labyrinth_name) + ")");
+    lr::Summary empty = run.summary;
+    empty.assists = {};
+    expect(lr::details(empty, &labyrinth_name).find("Assists: None") != std::string::npos,
+           "labyrinth: no assists reads None");
+}
+
 int main(int argc, char **argv) {
     if (argc == 2 && std::string(argv[1]) == "--print-cases") {
         test_shared_cases(true);
@@ -3942,6 +4041,7 @@ int main(int argc, char **argv) {
     test_original_moves_looks();
     test_manikin_look();
     test_replay_track();
+    test_labyrinth_rules();
     if (g_failures == 0) std::cout << "all passed\n";
     return g_failures == 0 ? 0 : 1;
 }
