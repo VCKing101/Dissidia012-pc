@@ -107,6 +107,7 @@ portablekit_add_game(D012Native ${d012_corpus}
             "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_decomp_pad.cpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_replay.cpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_replay_track.cpp"
+            "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_battle_video.cpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_bgm_playlist.cpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_bloom.cpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_camera.cpp"

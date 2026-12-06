@@ -2,6 +2,7 @@
 // profile's hooks. MIT licence; see port/README.md.
 
 #include "d012_android_import.hpp"
+#include "d012_battle_video.hpp"
 #include "d012_bgm_playlist.hpp"
 #include "d012_bloom.hpp"
 #include "d012_camera.hpp"
@@ -180,6 +181,8 @@ void register_extra_hle(portablekit::HleRegistrar &hle) {
     discord::install(hle);
     // Jecht timing (d012_jecht_timing.cpp): reads the pad the game read, so after the other wrappers.
     jecht_timing::install(hle);
+    // Battle videos (d012_battle_video.cpp): the Video page's rows, and Save Video over the results.
+    battle_video::install(hle);
     dialogs::install(hle);
     // A refused replay's message, over the save utility's status
     // (d012_replay.cpp; not with D012_REPLAY_TRACK=0).

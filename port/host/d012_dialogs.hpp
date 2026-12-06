@@ -20,4 +20,13 @@ void install(portablekit::HleRegistrar &hle);
 // game screen, which the game does not poll).
 void play_queued_sounds(Guest *g);
 
+// The game's symbol of a PSP face button as the game's own prompts draw it
+// now (Controls > Button prompts: an Xbox pad's X for square, say), on
+// ImGui's foreground draw list: its top left at (left, top) in window
+// coordinates, `height` high, at `alpha`. For a prompt of the port's own
+// beside the game's. Inside an ImGui frame only. Returns the width drawn, or
+// 0 when the game's pictures could not be read (nothing is drawn).
+enum class Symbol { Cross, Circle, Square, Triangle };
+float draw_symbol(Symbol symbol, float left, float top, float height, float alpha);
+
 } // namespace d012::dialogs

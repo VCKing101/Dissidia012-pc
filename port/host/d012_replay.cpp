@@ -9,6 +9,7 @@
 // slots again, and nothing goes into save states.
 #include "d012_replay.hpp"
 
+#include "d012_battle_video.hpp"
 #include "d012_camera.hpp"
 #include "d012_comm_battle.hpp"
 #include "d012_decomp_pad.hpp"
@@ -259,6 +260,8 @@ void run_set_item_state(Guest *g, const decomp::CallState &in, GuestRegs &out) {
     for (int i = 0; i < 4; ++i) regs.f[i] = in.fpr[12 + i];
     decomp::call_original(g, kSetItemState, regs);
     out.v0 = regs.v0;
+    // Battle videos offer their own Save Video where this item is not offered.
+    if (in.gpr[4] == g_ld32(g, kSaveReplayItem)) battle_video::game_offer(in.gpr[5]);
 }
 
 struct InstallNoReplay {
@@ -523,6 +526,7 @@ bool track_on() {
 }
 
 void dead_zone_call(Guest *g, gaddr out, gaddr in) {
+    battle_video::poll(g);
     if (!track_on()) return;
     Recorder r;
     if (playing_battle(g, r)) {
@@ -634,7 +638,10 @@ void before_save(const std::string &folder, std::string &file, std::vector<std::
     // bits on every frame. Otherwise the track loaded with a PCREPLAY.BIN is,
     // when the key is its own: Edit, then Save data, of that replay.
     std::string why;
-    if (!rec.started || !bits_match(track, data, why)) {
+    const bool this_battle = rec.started && bits_match(track, data, why);
+    // The battle just recorded: its video, if one was recorded, is kept too.
+    if (this_battle) battle_video::replay_saved(folder);
+    if (!this_battle) {
         const Held &h = held();
         if (h.held && native_battle_key(data) == native_battle_key(h.native) && h.track.frames == *frames) {
             track = h.track;
@@ -758,6 +765,9 @@ void install(portablekit::HleRegistrar &hle) {
         return;
     }
     hle.bind("sceUtility", kInitStart, [init](psprecomp::Runtime &rt, psprecomp::AllegrexContext &ctx) {
+        // A battle video ends where the replay's save screen begins: the
+        // request's saveName (+0x4C, char[20]).
+        battle_video::save_starting(rt.memory().read_c_string(ctx.gpr[4] + 0x4Cu, 20u));
         Refusal &r = refusal();
         if (!r.open) r.pending = false;
         init(rt, ctx);
