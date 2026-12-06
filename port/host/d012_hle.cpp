@@ -16,6 +16,7 @@
 #include "d012_hle.hpp"
 #include "d012_input.hpp"
 #include "d012_jecht_timing.hpp"
+#include "d012_labyrinth.hpp"
 #include "d012_math_check.hpp"
 #include "d012_model_memory.hpp"
 #include "d012_mod_abilities.hpp"
@@ -187,6 +188,9 @@ void register_extra_hle(portablekit::HleRegistrar &hle) {
     // A mod's abilities kept out of the save file (d012_mod_abilities.cpp):
     // after the dialogs, so it wraps their save utility polls.
     mod_abilities::install_saves(hle);
+    // Labyrinth runs saved and continued (d012_labyrinth.cpp): Cancel on its
+    // entry screen goes back to Battle Mode at the next vblank wait.
+    labyrinth::install(hle);
 }
 
 void patch_loaded_image(psprecomp::Runtime &runtime, const psprecomp::Elf32Image &elf) {

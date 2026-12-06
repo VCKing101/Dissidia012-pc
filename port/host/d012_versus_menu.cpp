@@ -59,6 +59,7 @@
 // MIT licence; see port/README.md.
 
 #include "d012_decomp_harness.hpp"
+#include "d012_labyrinth.hpp"
 #include "d012_lobby_status.hpp"
 #include "d012_versus.hpp"
 
@@ -426,6 +427,8 @@ void run_free_parts(Guest *g, const decomp::CallState &in, GuestRegs &) {
     const gaddr parts = in.gpr[5], table = in.gpr[6];
     if (table == kPartsMade && menu_resident(g) && state().menu != 0u && parts == state().menu + kStateParts)
         free_row_parts(g, parts);
+    // The Labyrinth's dialog: its "Save run and exit" row (d012_labyrinth.cpp).
+    labyrinth::dialog_parts_released(g, parts, table);
     for (gaddr p = table;; p += 4u) {
         const std::uint32_t id = ld16(g, p);
         if (id == 0xFFFFu) break;
@@ -502,6 +505,8 @@ void run_cursor(Guest *g, const decomp::CallState &in, GuestRegs &) {
         last = static_cast<std::int32_t>(s.row + 1u);
         point_at_row(g);
     }
+    // The Labyrinth's tent question: its "Save run and exit" row (d012_labyrinth.cpp).
+    last = static_cast<std::int32_t>(labyrinth::dialog_last_row(g, cursor, in.gpr[31], static_cast<std::uint32_t>(last)));
     g_st32(g, cursor, 8u);
     g_st32(g, cursor + 4u, in.gpr[5]);
     g_st32(g, cursor + 8u, in.gpr[6]);
@@ -666,7 +671,8 @@ void run_part_attach(Guest *g, const decomp::CallState &in, GuestRegs &) {
 
 // main 0x088D4BF4 (sound) -> the voice, or 0.
 void run_sound(Guest *g, const decomp::CallState &in, GuestRegs &out) {
-    std::uint32_t sound = in.gpr[4];
+    // The Labyrinth's "Save run and exit" chosen (d012_labyrinth.cpp).
+    std::uint32_t sound = labyrinth::dialog_sound(g, in.gpr[31], in.gpr[4]);
     static const bool trace = std::getenv("D012_TRACE_VERSUS_MENU") != nullptr;
     if (trace) std::printf("[versus-menu] menu sound %u from 0x%08X\n", sound, in.gpr[31]);
     const State &s = state();

@@ -191,6 +191,12 @@ disassembler and the new `tools/port/` scripts cover the analysis.
   also holds smooth shapes, and is left to the setting. Verified on Windows after Return to Battle Setup; the EXP
   multiplier and Chocobo Down scenes, Linux and the Deck were not seen.
 
+## Saving a Labyrinth run (6 December 2026)
+
+- [Labyrinth save](labyrinth-save.md): "Save run and exit" on the tent question and a continue screen in Battle
+  Mode; what a run is (the board block, the mode block, the save's Labyrinth section), how the game's own start and
+  end of a run are reused, and how the fourth row is grafted onto the Labyrinth's dialog.
+
 ## Closing the game from the title screen (6 November 2026)
 
 - [Title quit](title-quit.md): circle on the title screen's menu asks "Close the game?"; how the port tells the title

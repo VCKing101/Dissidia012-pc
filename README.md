@@ -79,6 +79,9 @@ Get **one file** from the [latest release](https://github.com/VCKing101/Dissidia
   ([notes](docs/port/manikin-look.md)).
 - **Cheats** on the menu's Cheats page: gil, KP, PP, AP, items, 10 Skills, battle cheats, Jecht timing, and PPSSPP cheat files
   ([below](#cheats)).
+- **Save a Labyrinth run**: when you leave the Labyrinth, choose **Save run and exit**. The next time you choose
+  Labyrinth you can continue the run where you left it, discard it and start a new one, or go back. A saved run is
+  continued once ([notes](docs/port/labyrinth-save.md)).
 
 ### Music and mods
 
