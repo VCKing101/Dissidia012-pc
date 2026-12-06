@@ -49,6 +49,7 @@
 #include "d012_input.hpp"
 #include "d012_rollback.hpp"
 #include "d012_sync.hpp"
+#include "d012_training.hpp"
 #include "d012_versus_rules.hpp"
 
 #include "hle/hle_common.hpp"
@@ -1036,7 +1037,7 @@ GuestRegs arguments(const decomp::CallState &in) {
 }
 
 void run_give_rewards(Guest *g, const decomp::CallState &in, GuestRegs &) {
-    if (active()) return;
+    if (active() || training::active()) return;
     GuestRegs regs = arguments(in);
     decomp::call_original(g, kGiveRewards, regs);
 }
@@ -1045,11 +1046,12 @@ void run_give_rewards(Guest *g, const decomp::CallState &in, GuestRegs &) {
 // it (battle 0x08B1CF0C and 0x08B1D314 on the list *0x08B1D820) and shows it
 // (battle 0x08B1D544): the ending waits for it before the save and the menu.
 void run_list_rewards(Guest *g, const decomp::CallState &in, GuestRegs &) {
-    if (active()) {
+    if (active() || training::active()) {
         static bool told = false;
         if (!told) {
             told = true;
-            std::cout << "[versus] no rewards for a versus battle" << std::endl;
+            std::cout << (active() ? "[versus] no rewards for a versus battle" : "[training] no rewards for a Training battle")
+                      << std::endl;
         }
         const gaddr list = g_ld32(g, 0x08B1D820u);
         const std::uint32_t kind = g_call1(g, 0x088908F0u, in.gpr[4]);
@@ -1087,7 +1089,7 @@ void run_build_cpu_side(Guest *g, const decomp::CallState &in, GuestRegs &) {
                     in.gpr[31]);
     decomp::call_original(g, kBuildCpuSide, regs);
     const std::uint32_t side = in.gpr[4];
-    if (!active() || side != 1u) return;
+    if (!(active() || training::active()) || side != 1u) return;
     const gaddr setup = kSideSetups + side * kSideSetupSize;
     std::uint8_t controller[6];
     for (std::uint32_t i = 0; i < 6u; ++i) controller[i] = g_ld8(g, setup + kSideController + i);
@@ -1104,7 +1106,7 @@ void run_build_cpu_side(Guest *g, const decomp::CallState &in, GuestRegs &) {
     g_st8(g, entry + 0x79u, g_ld8(g, setup + kRecordCostume));
     for (const std::uint32_t field : {0x88u, 0x8Au, 0x8Cu}) g_st16(g, entry + field, 0xFFFFu);
     g_st8(g, entry + 0x7Fu, 0xFFu);
-    std::cout << "[versus] player 2's " << character << " from player 1's save: level "
+    std::cout << (active() ? "[versus] player 2's " : "[training] the opponent's ") << character << " from player 1's save: level "
               << static_cast<int>(g_ld8(g, setup + 1u)) << ", set " << static_cast<int>(g_ld8s(g, setup + 0x773u))
               << ", costume " << static_cast<int>(g_ld8s(g, setup + kRecordCostume)) << "; controller "
               << g_ld16s(g, setup + kSideController) << " " << g_ld16s(g, setup + kSideController + 2u) << " "
@@ -1409,7 +1411,8 @@ void customize_header_draw() {
 
 struct Install {
     Install() {
-        if (!enabled()) return;
+        // The rewards and the opponent's build are Training's too.
+        if (!enabled() && !training::enabled()) return;
         static const decomp::Override overrides[] = {
             {kSetAiMode, "versus_set_ai_mode", decomp::Module::BattleOverlay, decomp::Returns::Integer,
              &run_set_ai_mode, true, nullptr, &check_set_ai_mode},
@@ -1563,6 +1566,15 @@ void read_pads(const portablekit::HleFunction &previous, psprecomp::Runtime &rt,
     State &s = state();
     psprecomp::GuestMemory &memory = rt.memory();
     const bool battle = battle_resident(memory);
+    if (!enabled()) {
+        // Local versus off and Training on: only Training's save guard.
+        previous(rt, ctx);
+        if (training::active())
+            guard_save(memory, battle);
+        else
+            save_before().clear();
+        return;
+    }
     // Player 2's gamepad is looked for while versus is on, and on the
     // start menu so that the row knows whether there is one; otherwise a
     // second gamepad stays a spare for player 1. (The renderer exists by
@@ -1598,7 +1610,12 @@ void read_pads(const portablekit::HleFunction &previous, psprecomp::Runtime &rt,
         }
     }
     if (!active()) {
-        save_before().clear();
+        // A Training battle's save is guarded as a versus battle's is
+        // (docs/port/training-mode.md 7.3 step 1).
+        if (training::active())
+            guard_save(memory, battle);
+        else
+            save_before().clear();
         s.connected = s.pad.connected;
         s.picking = false;
         s.fighting = false;
@@ -1782,21 +1799,25 @@ void read_pads(const portablekit::HleFunction &previous, psprecomp::Runtime &rt,
 
 void install(portablekit::HleRegistrar &hle) {
     static bool installed = false;
-    if (installed || !enabled()) return;
+    if (installed || !(enabled() || training::enabled())) return;
     installed = true;
     const portablekit::HleFunction previous = hle.bound_function("sceCtrl", kSceCtrlReadBufferPositive);
     if (!previous) {
         std::cerr << "[versus] sceCtrlReadBufferPositive is not bound; player 2 has no pad\n";
         return;
     }
-    std::cout << "[versus] local versus built in" << (forced() ? ", on in every Quick Battle (D012_LOCAL_VERSUS=1)" : "")
-              << ": a second gamepad is player 2's in versus" << std::endl;
+    if (enabled())
+        std::cout << "[versus] local versus built in"
+                  << (forced() ? ", on in every Quick Battle (D012_LOCAL_VERSUS=1)" : "")
+                  << ": a second gamepad is player 2's in versus" << std::endl;
+    else
+        std::cout << "[versus] local versus off: only Training's save guard" << std::endl;
 #if defined(PORTABLEKIT_HAS_RENDERER)
     portablekit::ui::add_game_overlay(&hud_visible, &hud_draw);
     portablekit::ui::add_game_overlay(&notice_visible, &notice_draw);
     portablekit::ui::add_game_overlay(&pick_header_visible, &pick_header_draw);
     portablekit::ui::add_game_overlay(&customize_header_visible, &customize_header_draw);
-    portablekit::ui::add_menu_rows(&menu_rows);
+    if (enabled()) portablekit::ui::add_menu_rows(&menu_rows);
 #endif
     if (const portablekit::HleFunction saving = hle.bound_function("sceUtility", kSavedataInitStart); saving) {
         hle.bind("sceUtility", kSavedataInitStart, [saving](psprecomp::Runtime &rt, psprecomp::AllegrexContext &ctx) {

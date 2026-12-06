@@ -28,6 +28,7 @@
 // MIT licence; see port/README.md.
 
 #include "d012_decomp_harness.hpp"
+#include "d012_training.hpp"
 #include "d012_versus.hpp"
 #include "snapshot.hpp"
 
@@ -1316,6 +1317,9 @@ void run_winner_decision(Guest *g, const decomp::CallState &in, GuestRegs &) {
     const gaddr field = g_ld32(g, kBattleManager);
     const gaddr p1 = field != 0u ? g_ld32(g, field + 0x38u) : 0u;
     const gaddr p2 = field != 0u ? g_ld32(g, field + 0x3Cu) : 0u;
+    // A knockout in a Training battle starts the fight again instead
+    // (d012_training.cpp); a forfeit ends it.
+    if ((in.gpr[6] & 0xFFu) == 0u && training::knockout()) return;
     bool lend = false;
     if (versus::active() && !s.player2_won && p1 != 0u && p2 != 0u && fighter_hp(g, p1) <= 0 &&
         fighter_hp(g, p2) > 0) {

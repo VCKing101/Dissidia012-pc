@@ -1,5 +1,6 @@
 // Local versus: the Battle Mode rows "Player vs Player (1-on-1)" and "Player
-// vs Player (Party)" (docs/port/local-versus.md, sections 4, 7.6 and 0.2).
+// vs Player (Party)" (docs/port/local-versus.md, sections 4, 7.6 and 0.2), and
+// the Training row (docs/port/training-mode.md, section 7.3 step 1).
 //
 // The start menu (menu overlay) builds Battle Mode from tables in the
 // overlay's data, through the submenu table at menu 0x089E7530 (0x18 bytes
@@ -22,10 +23,13 @@
 // the cursor is on, and a hide of it is the help of the other versus row.
 // (The game's rows types beyond 19 are its own, enabled or not by the save.)
 //
-// The menu's frame has five row slots (4 to 0). With the game's three rows the
-// two versus rows take slots 1 and 0; with four (Labyrinth) the 1-on-1 row
-// takes slot 0 and the Party row is put one row below it, its place carried
-// on from slots 1 and 0, as is the hand pointer while it is on that row.
+// The menu's frame has five row slots (4 to 0). The port's rows (the two
+// versus rows while local versus is on, then Training while it is on) take
+// the slots after the game's own rows; the rest go below slot 0, one row
+// apart, their places carried on from slots 1 and 0, as is the hand pointer
+// while it is on one of them. With the game's three rows: 1-on-1 in slot 1,
+// Party in slot 0, Training one row below; with four (Labyrinth): 1-on-1 in
+// slot 0, Party one row below, Training two.
 //
 // Every hook here is a main function the menu calls, told apart by its
 // caller. They were made when the harness took overrides in the main module
@@ -51,7 +55,8 @@
 //     when there are four game rows;
 //   - main 0x088D4BF4 (a menu sound), from Battle Mode's handler: a row
 //     chosen; Quick Battle (1-on-1) or Quick Battle (Party) with versus on, or
-//     "Connect a second controller";
+//     "Connect a second controller"; or Quick Battle (1-on-1) with Training
+//     on;
 //   - main 0x088D3CF0, 0x088D3F00, 0x088D44EC and 0x088D428C, handed the
 //     battle setup's tables: in versus, the setup without the CPU rows (see
 //     "the battle setup" below).
@@ -61,13 +66,17 @@
 #include "d012_decomp_harness.hpp"
 #include "d012_labyrinth.hpp"
 #include "d012_lobby_status.hpp"
+#include "d012_training.hpp"
 #include "d012_versus.hpp"
+#include "d012_versus_rules.hpp"
 
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
+#include <tuple>
+#include <utility>
 
 namespace d012::versus_menu {
 namespace {
@@ -126,17 +135,8 @@ constexpr std::uint32_t kSoundRefused = 4u, kSoundChosen = 1u;
 // shown and hidden with the first text of Battle Mode's own table, and placed
 // on their parts as the rows' texts table is (place_row_labels). Both rows'
 // help is kept apart too, and put on the help line through those words.
-constexpr std::uint32_t kPartLabel = 71u, kPartBar = 72u;
-constexpr std::uint32_t kPartyPartLabel = 73u, kPartyPartBar = 74u;
-constexpr std::uint32_t kRowPrivate = 0x08800A80u;
-constexpr std::uint32_t kPrivateHelp = 0u, kPrivatePartyLabel = 1u, kPrivatePartyBarLit = 2u, kPrivatePartyHelp = 3u;
-constexpr std::uint32_t kPrivateLabel = 4u, kPrivateBarLit = 5u;
-constexpr std::uint32_t kPrivateCount = 6u;
-// The labels and the parts they go on, with the locator.
-constexpr std::uint32_t kRowLabels[4][3] = {{kPrivateLabel, kPartLabel, 0u},
-                                            {kPrivateBarLit, kPartBar, 1u},
-                                            {kPrivatePartyLabel, kPartyPartLabel, 0u},
-                                            {kPrivatePartyBarLit, kPartyPartBar, 1u}};
+constexpr std::uint32_t kRowPrivate = 0x08800A80u;  // 9 words; the setup's texts table is at 0x08800B00
+constexpr std::uint32_t kPrivateCount = 9u;
 constexpr std::uint32_t kPartFree = 0x088DA060u;  // (part)
 constexpr std::uint32_t kLayoutFree = 0x088DAB44u;  // (layout), with its parts
 constexpr std::uint32_t kTextFree = 0x0887BA5Cu;  // (text)
@@ -148,29 +148,57 @@ constexpr std::uint32_t kHandFollows = 0x089E1EB4u;  // and the frame's re-layou
 constexpr std::uint32_t kLocator = 0x088DA0A8u;  // (part, slot, &matrix 0x40, &colour)
 constexpr std::uint32_t kPartMatrix = 0x088D9B84u;  // (part, &matrix)
 constexpr std::uint32_t kPartColour = 0x088D9AF4u;  // (part, &colour)
-// Below the EBOOT (the split view's task and cursor are lower down).
-constexpr std::uint32_t kRowParts = 0x08800800u;
+// Below the EBOOT (the split view's task and cursor are lower down). The rows'
+// parts and rows tables have room for 32 and 16 entries.
 constexpr std::uint32_t kRowTexts = 0x08800880u;
-constexpr std::uint32_t kRowRows = 0x08800920u;
-constexpr std::uint32_t kLabelString = 0x08800960u;
-constexpr std::uint32_t kHelpString = 0x088009C0u;
-constexpr std::uint32_t kPartyLabelString = 0x08801000u;
-constexpr std::uint32_t kPartyHelpString = 0x08801080u;
+constexpr std::uint32_t kRowParts = 0x08801500u;
+constexpr std::uint32_t kRowRows = 0x08801600u;
 
-const char kLabel[] = "Player vs Player (1-on-1)";
-const char kHelp[] = "Fight a friend on a second controller, on a split screen.";
-const char kPartyLabel[] = "Player vs Player (Party)";
-const char kPartyHelp[] = "Party battles against a friend on a second controller, on a split screen.";
+// The port's rows: their parts, in ids the start menu leaves free (its parts
+// end at 70); their texts, in the private words (label, the label's copy for
+// the lit bar, help); and their strings, in UTF-16.
+enum class Kind { Versus, VersusParty, Training };
+struct PortRow {
+    Kind kind;
+    std::uint32_t label_part, bar_part;
+    std::uint32_t label_text, lit_text, help_text;
+    gaddr label_string, help_string;
+    const char *label, *help;
+};
+constexpr PortRow kPortRows[] = {
+    {Kind::Versus, 71u, 72u, 4u, 5u, 0u, 0x08800960u, 0x088009C0u, "Player vs Player (1-on-1)",
+     "Fight a friend on a second controller, on a split screen."},
+    {Kind::VersusParty, 73u, 74u, 1u, 2u, 3u, 0x08801000u, 0x08801080u, "Player vs Player (Party)",
+     "Party battles against a friend on a second controller, on a split screen."},
+    {Kind::Training, 75u, 76u, 6u, 7u, 8u, 0x08801400u, 0x08801440u, "Training",
+     "Practise your moves against an opponent, in a battle that never ends."},
+};
+constexpr std::uint32_t kPortRowCount = sizeof kPortRows / sizeof kPortRows[0];
 
 struct State {
     gaddr menu = 0;   // the start menu's state the rows were made for
     bool four = false;  // Battle Mode has four rows of its own
-    std::uint32_t row = 0;  // the 1-on-1 row's index; the Party row's is one more
+    std::uint32_t row = 0;  // the first port row's index in Battle Mode
+    std::uint32_t count = 0;  // port rows shown, in kPortRows order
+    std::uint32_t shown[kPortRowCount] = {};  // their kPortRows indices
 };
 
 State &state() {
     static State s;
     return s;
+}
+
+// Where the i-th shown port row goes: a slot of the frame, or `below` rows
+// under slot 0 (slot 0 then).
+using Place = versus_rules::RowPlace;
+
+Place place_of(const State &s, std::uint32_t i) { return versus_rules::port_row_place(s.four, i); }
+
+// The port row at Battle Mode's row `row`, or none.
+const PortRow *port_row_at(const State &s, std::uint32_t row, std::uint32_t *index = nullptr) {
+    if (row < s.row || row >= s.row + s.count) return nullptr;
+    if (index != nullptr) *index = row - s.row;
+    return &kPortRows[s.shown[row - s.row]];
 }
 
 std::uint32_t ld16(Guest *g, gaddr a) { return static_cast<std::uint16_t>(g_ld16s(g, a)); }
@@ -234,11 +262,11 @@ void copy_table(Guest *g, gaddr copy, gaddr game, End end, const std::uint16_t (
     g_st32(g, copy + 8u * n + 4u, 0xFFFFFFFFu);
 }
 
-// A part attached one row below the frame's slot 0, as main 0x088D3AE8
+// A part attached `below` rows under the frame's slot 0, as main 0x088D3AE8
 // attaches to a slot: the parent's locator matrix and colour handed to the
-// part, the matrix carried on from slots 1 and 0 (slot 0's, plus the step
-// from slot 1 to slot 0).
-void attach_below_slot0(Guest *g, gaddr parts, std::uint32_t parent, std::uint32_t child) {
+// part, the matrix carried on from slots 1 and 0 (slot 0's, plus `below`
+// times the step from slot 1 to slot 0).
+void attach_below_slot0(Guest *g, gaddr parts, std::uint32_t parent, std::uint32_t child, std::uint32_t below = 1u) {
     const gaddr frame = g_ld32(g, parts + 4u * parent), part = g_ld32(g, parts + 4u * child);
     if (frame == 0u || part == 0u) return;
     const gaddr buffer = g_push(g, 0xA0u);
@@ -247,7 +275,7 @@ void attach_below_slot0(Guest *g, gaddr parts, std::uint32_t parent, std::uint32
     g_call4(g, kLocator, frame, 1u, slot1, spare);
     for (std::uint32_t i = 0; i < 16u; ++i) {
         const float a = ldf(g, slot0 + 4u * i), b = ldf(g, slot1 + 4u * i);
-        g_stf(g, slot0 + 4u * i, a + (a - b));
+        g_stf(g, slot0 + 4u * i, a + static_cast<float>(below) * (a - b));
     }
     g_call2(g, kPartMatrix, part, slot0);
     g_call2(g, kPartColour, part, colour);
@@ -262,31 +290,31 @@ void make_row(Guest *g, gaddr menu) {
     const gaddr parts = menu + kStateParts;
     s.four = g_ld32(g, kSubmenuParts) == kGameParts4;
     s.row = s.four ? 4u : 3u;
-    // The slots under the game's last row: 1 and 0 with three rows; with
-    // four, 0 and the place below it (attach_below_slot0).
-    const std::uint32_t slot = s.four ? 0u : 1u;
-    const std::uint32_t party_slot = 0u;
-    const gaddr layout = g_ld32(g, menu + kStateLayouts + 9u * 4u);
-    const std::uint32_t looks[4][3] = {{kPartLabel, 0x12u, 0u}, {kPartBar, 0x11u, 0u}, {kPartyPartLabel, 0x12u, 1u},
-                                       {kPartyPartBar, 0x11u, 1u}};
-    for (const auto &[id, look, party] : looks) {
-        const gaddr part = g_call1(g, kPartClone, layout);
-        g_st32(g, parts + 4u * id, part);
-        if (part == 0u) return;
-        g_call3(g, kPartAnimate, part, look, 1u);
-        if (party != 0u && s.four)
-            attach_below_slot0(g, parts, kParent, id);
-        else
-            g_call4(g, kPartAttach, parts, kParent, party != 0u ? party_slot : slot, id);
-        g_call1(g, kPartHide, part);
-        g_st32(g, part + 0x30u, 0u);
-        g_st32(g, part + 0x34u, 0u);
-        g_st32(g, part + 0x38u, 0u);
+    s.count = 0u;
+    for (std::uint32_t i = 0; i < kPortRowCount; ++i) {
+        const bool on = kPortRows[i].kind == Kind::Training ? training::enabled() : versus::enabled();
+        if (on) s.shown[s.count++] = i;
     }
-    write_utf16(g, kLabelString, kLabel);
-    write_utf16(g, kHelpString, kHelp);
-    write_utf16(g, kPartyLabelString, kPartyLabel);
-    write_utf16(g, kPartyHelpString, kPartyHelp);
+    if (s.count == 0u) return;
+    const gaddr layout = g_ld32(g, menu + kStateLayouts + 9u * 4u);
+    for (std::uint32_t i = 0; i < s.count; ++i) {
+        const PortRow &r = kPortRows[s.shown[i]];
+        const Place at = place_of(s, i);
+        for (const auto &[id, look] : {std::pair{r.label_part, 0x12u}, std::pair{r.bar_part, 0x11u}}) {
+            const gaddr part = g_call1(g, kPartClone, layout);
+            g_st32(g, parts + 4u * id, part);
+            if (part == 0u) return;
+            g_call3(g, kPartAnimate, part, look, 1u);
+            if (at.below != 0u)
+                attach_below_slot0(g, parts, kParent, id, at.below);
+            else
+                g_call4(g, kPartAttach, parts, kParent, at.slot, id);
+            g_call1(g, kPartHide, part);
+            g_st32(g, part + 0x30u, 0u);
+            g_st32(g, part + 0x34u, 0u);
+            g_st32(g, part + 0x38u, 0u);
+        }
+    }
     // A label and its copy for the lit bar.
     const auto label_pair = [&](gaddr string, gaddr where, std::uint32_t label_id, std::uint32_t lit_id) {
         const std::uint32_t label = text_from_string(g, string);
@@ -298,42 +326,56 @@ void make_row(Guest *g, gaddr menu) {
         }
         g_st32(g, where + 4u * lit_id, copy);
     };
-    label_pair(kLabelString, kRowPrivate, kPrivateLabel, kPrivateBarLit);
-    label_pair(kPartyLabelString, kRowPrivate, kPrivatePartyLabel, kPrivatePartyBarLit);
-    for (const auto &[id, part, locator] : kRowLabels) {
-        const gaddr text = g_ld32(g, kRowPrivate + 4u * id);
-        if (text == 0u) continue;
-        g_call8(g, kTextAttach, parts, kRowPrivate, id, 9u, part, locator, 0u, 0u);
-        // Attaching shows a text; the submenu shows the menu's own.
-        g_st32(g, text + 0x10u, g_ld32(g, text + 0x10u) & ~0x400u);
-    }
-    // Putting a text on a part shows it; the help line shows a row's help
-    // only while the row is chosen.
-    const std::uint32_t helps[2][2] = {{kHelpString, kPrivateHelp}, {kPartyHelpString, kPrivatePartyHelp}};
-    for (const auto &[string, id] : helps) {
-        const std::uint32_t help = text_from_string(g, string);
-        g_st32(g, kRowPrivate + 4u * id, help);
+    for (std::uint32_t i = 0; i < s.count; ++i) {
+        const PortRow &r = kPortRows[s.shown[i]];
+        write_utf16(g, r.label_string, r.label);
+        write_utf16(g, r.help_string, r.help);
+        label_pair(r.label_string, kRowPrivate, r.label_text, r.lit_text);
+        for (const auto &[id, part, locator] :
+             {std::tuple{r.label_text, r.label_part, 0u}, std::tuple{r.lit_text, r.bar_part, 1u}}) {
+            const gaddr text = g_ld32(g, kRowPrivate + 4u * id);
+            if (text == 0u) continue;
+            g_call8(g, kTextAttach, parts, kRowPrivate, id, 9u, part, locator, 0u, 0u);
+            // Attaching shows a text; the submenu shows the menu's own.
+            g_st32(g, text + 0x10u, g_ld32(g, text + 0x10u) & ~0x400u);
+        }
+        // Putting a text on a part shows it; the help line shows a row's help
+        // only while the row is chosen.
+        const std::uint32_t help = text_from_string(g, r.help_string);
+        g_st32(g, kRowPrivate + 4u * r.help_text, help);
         if (help == 0u) continue;
-        g_call8(g, kTextAttach, parts, kRowPrivate, id, kHelpFlags, kHelpPart, 0u, 0u, 0u);
+        g_call8(g, kTextAttach, parts, kRowPrivate, r.help_text, kHelpFlags, kHelpPart, 0u, 0u, 0u);
         g_st32(g, help + 0x10u, g_ld32(g, help + 0x10u) & ~0x400u);
     }
 
     const auto u16 = [](std::uint32_t v) { return static_cast<std::uint16_t>(v); };
-    const std::uint16_t row_parts[4][4] = {{u16(kPartLabel), 0x12u, u16(kParent), u16(slot)},
-                                           {u16(kPartBar), 0x11u, u16(kParent), u16(slot)},
-                                           {u16(kPartyPartLabel), 0x12u, u16(kParent), u16(party_slot)},
-                                           {u16(kPartyPartBar), 0x11u, u16(kParent), u16(party_slot)}};
-    copy_table(g, kRowParts, g_ld32(g, kSubmenuParts), [&](gaddr p) { return ld16(g, p) == 0xFFFFu; }, row_parts, 4u);
+    std::uint16_t row_parts[2u * kPortRowCount][4];
+    std::uint16_t rows[kPortRowCount][4];
+    for (std::uint32_t i = 0; i < s.count; ++i) {
+        const PortRow &r = kPortRows[s.shown[i]];
+        const std::uint16_t slot = u16(place_of(s, i).slot);
+        const std::uint16_t label[4] = {u16(r.label_part), 0x12u, u16(kParent), slot};
+        const std::uint16_t bar[4] = {u16(r.bar_part), 0x11u, u16(kParent), slot};
+        const std::uint16_t row[4] = {u16(r.label_part), u16(r.bar_part), slot, u16(kRowType)};
+        std::memcpy(row_parts[2u * i], label, sizeof label);
+        std::memcpy(row_parts[2u * i + 1u], bar, sizeof bar);
+        std::memcpy(rows[i], row, sizeof row);
+    }
+    copy_table(g, kRowParts, g_ld32(g, kSubmenuParts), [&](gaddr p) { return ld16(g, p) == 0xFFFFu; }, row_parts,
+               2u * s.count);
     // Battle Mode's own texts: the rows' labels are not in the menu's array.
     copy_table(g, kRowTexts, kGameTexts, [&](gaddr p) { return ld16(g, p + 4u) == 0xFFFFu; }, nullptr, 0u);
-    const std::uint16_t rows[2][4] = {{u16(kPartLabel), u16(kPartBar), u16(slot), u16(kRowType)},
-                                      {u16(kPartyPartLabel), u16(kPartyPartBar), u16(party_slot), u16(kRowType)}};
-    copy_table(g, kRowRows, kGameRows, [&](gaddr p) { return ld16(g, p + 6u) == 0xFFFFu; }, rows, 2u, s.row);
+    copy_table(g, kRowRows, kGameRows, [&](gaddr p) { return ld16(g, p + 6u) == 0xFFFFu; }, rows, s.count, s.row);
     s.menu = menu;
-    std::cout << "[versus] Battle Mode rows made (" << (s.four ? "after four rows" : "after three rows") << "), texts 0x"
-              << std::hex << g_ld32(g, kRowPrivate + 4u * kPrivateLabel) << " 0x" << g_ld32(g, kRowPrivate + 4u * kPrivatePartyLabel)
-              << " 0x" << g_ld32(g, kRowPrivate + 4u * kPrivateHelp) << " 0x"
-              << g_ld32(g, kRowPrivate + 4u * kPrivatePartyHelp) << std::dec << std::endl;
+    std::cout << "[versus] Battle Mode rows made (" << s.count << " after " << (s.four ? "four" : "three")
+              << " rows):";
+    for (std::uint32_t i = 0; i < s.count; ++i) {
+        const PortRow &r = kPortRows[s.shown[i]];
+        const Place at = place_of(s, i);
+        std::cout << " \"" << r.label << "\" " << (at.below != 0u ? "below slot 0 by " : "slot ")
+                  << (at.below != 0u ? at.below : at.slot);
+    }
+    std::cout << std::endl;
 }
 
 // Battle Mode on the rows' tables (while the start menu lasts).
@@ -346,10 +388,12 @@ void point_at_row(Guest *g) {
 // The rows' parts released, as the menu releases its own when it ends (menu
 // 0x089E17F8); their texts afterwards (free_row_texts).
 void free_row_parts(Guest *g, gaddr parts) {
-    for (const std::uint32_t id : {kPartLabel, kPartBar, kPartyPartLabel, kPartyPartBar}) {
-        const gaddr part = g_ld32(g, parts + 4u * id);
-        if (part != 0u) g_call1(g, kPartFree, part);
-        g_st32(g, parts + 4u * id, 0u);
+    for (const PortRow &r : kPortRows) {
+        for (const std::uint32_t id : {r.label_part, r.bar_part}) {
+            const gaddr part = g_ld32(g, parts + 4u * id);
+            if (part != 0u) g_call1(g, kPartFree, part);
+            g_st32(g, parts + 4u * id, 0u);
+        }
     }
 }
 
@@ -387,7 +431,8 @@ void run_make_parts(Guest *g, const decomp::CallState &in, GuestRegs &) {
         }
         state().menu = 0u;
         versus::set_chosen(false);
-        versus::note_start_menu();
+        training::set_chosen(false);
+        if (versus::enabled()) versus::note_start_menu();
     }
     for (gaddr p = table;; p += 4u) {
         const std::uint32_t id = ld16(g, p);
@@ -501,8 +546,8 @@ void run_cursor(Guest *g, const decomp::CallState &in, GuestRegs &) {
     const State &s = state();
     if (s.menu != 0u && cursor == s.menu + kStateCursor &&
         (from(in, kMainRows, kMainRowsEnd) || from(in, kSubmenuBack, kSubmenuBackEnd)) && menu_resident(g) &&
-        g_ld32(g, s.menu + kStateMainRow) == kBattleModeSubmenu) {
-        last = static_cast<std::int32_t>(s.row + 1u);
+        g_ld32(g, s.menu + kStateMainRow) == kBattleModeSubmenu && s.count != 0u) {
+        last = static_cast<std::int32_t>(s.row + s.count - 1u);
         point_at_row(g);
     }
     // The Labyrinth's tent question: its "Save run and exit" row (d012_labyrinth.cpp).
@@ -517,7 +562,8 @@ void run_cursor(Guest *g, const decomp::CallState &in, GuestRegs &) {
     g_st32(g, cursor + 28u, 0u);
     g_st32(g, cursor + 40u, 0u);
     g_call1(g, kCursorClamp, cursor);
-    if (versus::active() && from(in, kSetupStart, kSetupStart + kSetupStartSize)) show_player2_level(g, cursor);
+    if ((versus::active() || training::active()) && from(in, kSetupStart, kSetupStart + kSetupStartSize))
+        show_player2_level(g, cursor);
 }
 
 // A row's highlight, as menu 0x089E56F8 lights a row and puts it out.
@@ -549,18 +595,17 @@ bool swap_row_help(Guest *g, const decomp::CallState &in, gaddr text, bool shown
     const std::uint32_t row = g_ld32(g, s.menu + kStateRow);
     if (shown) swap_shown = ours && in_battle_mode(g) ? static_cast<std::int64_t>(row) : -1;
     if (!ours) return false;
-    const struct {
-        std::uint32_t row, help, bar;
-    } rows[2] = {{s.row, kPrivateHelp, kPartBar}, {s.row + 1u, kPrivatePartyHelp, kPartyPartBar}};
-    for (const auto &r : rows) {
-        if (shown ? swap_shown != static_cast<std::int64_t>(r.row) : swap_shown == static_cast<std::int64_t>(r.row)) continue;
-        const gaddr help = g_ld32(g, kRowPrivate + 4u * r.help);
+    for (std::uint32_t i = 0; i < s.count; ++i) {
+        const PortRow &r = kPortRows[s.shown[i]];
+        const std::uint32_t at = s.row + i;
+        if (shown ? swap_shown != static_cast<std::int64_t>(at) : swap_shown == static_cast<std::int64_t>(at)) continue;
+        const gaddr help = g_ld32(g, kRowPrivate + 4u * r.help_text);
         if (help != 0u) {
             const std::uint32_t flags = g_ld32(g, help + 0x10u);
             g_st32(g, help + 0x10u, shown ? flags | 0x400u : flags & ~0x400u);
         }
-        light_row(g, r.bar, shown);
-        if (trace) std::printf("[versus-menu] row %u's help %s (cursor on row %u)\n", r.row, shown ? "shown" : "hidden", row);
+        light_row(g, r.bar_part, shown);
+        if (trace) std::printf("[versus-menu] row %u's help %s (cursor on row %u)\n", at, shown ? "shown" : "hidden", row);
     }
     if (!shown) swap_shown = -1;
     return true;
@@ -574,14 +619,17 @@ void row_labels_follow(Guest *g, gaddr text, bool shown) {
     if (g_ld32(g, kSubmenuTexts) != kRowTexts) return;
     if (text != g_ld32(g, s.menu + kStateTexts + 4u * ld16(g, kRowTexts))) return;
     static const bool trace = std::getenv("D012_TRACE_VERSUS_MENU") != nullptr;
-    for (const auto &[id, part, locator] : kRowLabels) {
-        const gaddr label = g_ld32(g, kRowPrivate + 4u * id);
-        if (label == 0u) continue;
-        const std::uint32_t flags = g_ld32(g, label + 0x10u);
-        g_st32(g, label + 0x10u, shown ? flags | 0x400u : flags & ~0x400u);
-        if (trace)
-            std::printf("[versus-menu] row label %u %s (text 0x%08X flags 0x%08X -> 0x%08X)\n", id,
-                        shown ? "shown" : "hidden", label, flags, g_ld32(g, label + 0x10u));
+    for (std::uint32_t i = 0; i < s.count; ++i) {
+        const PortRow &r = kPortRows[s.shown[i]];
+        for (const std::uint32_t id : {r.label_text, r.lit_text}) {
+            const gaddr label = g_ld32(g, kRowPrivate + 4u * id);
+            if (label == 0u) continue;
+            const std::uint32_t flags = g_ld32(g, label + 0x10u);
+            g_st32(g, label + 0x10u, shown ? flags | 0x400u : flags & ~0x400u);
+            if (trace)
+                std::printf("[versus-menu] row label %u %s (text 0x%08X flags 0x%08X -> 0x%08X)\n", id,
+                            shown ? "shown" : "hidden", label, flags, g_ld32(g, label + 0x10u));
+        }
     }
 }
 
@@ -652,18 +700,24 @@ void run_text_hide(Guest *g, const decomp::CallState &in, GuestRegs &) {
 }
 
 // main 0x088D3AE8 (parts, parent, slot, child): a part attached to its
-// parent's slot. From the hand pointer's placement (menu 0x089E2AEC) on the
-// Party row when Battle Mode has four rows of its own, below slot 0 instead;
-// the same from the re-layout every frame (menu 0x089E1E5C), which attaches
-// the hand again from the slot 0x089E2AEC kept.
+// parent's slot. From the hand pointer's placement (menu 0x089E2AEC) on a
+// port row below slot 0, below slot 0 by as many rows instead; the same from
+// the re-layout every frame (menu 0x089E1E5C), which attaches the hand again
+// from the slot 0x089E2AEC kept.
 void run_part_attach(Guest *g, const decomp::CallState &in, GuestRegs &) {
     const gaddr parts = in.gpr[4];
     const std::uint32_t parent = in.gpr[5], slot = in.gpr[6], child = in.gpr[7];
     const State &s = state();
-    if ((in.gpr[31] == kHandPlaced || in.gpr[31] == kHandFollows) && child == kHandPart && slot == 0u && s.four && in_battle_mode(g) &&
-        parts == s.menu + kStateParts && g_ld32(g, s.menu + kStateRow) == s.row + 1u) {
-        attach_below_slot0(g, parts, parent, child);
-        return;
+    if ((in.gpr[31] == kHandPlaced || in.gpr[31] == kHandFollows) && child == kHandPart && slot == 0u &&
+        s.menu != 0u && in_battle_mode(g) && parts == s.menu + kStateParts) {
+        std::uint32_t index = 0;
+        if (port_row_at(s, g_ld32(g, s.menu + kStateRow), &index) != nullptr) {
+            const Place at = place_of(s, index);
+            if (at.below != 0u) {
+                attach_below_slot0(g, parts, parent, child, at.below);
+                return;
+            }
+        }
     }
     GuestRegs regs = arguments_of(in);
     decomp::call_original(g, kPartAttach, regs);
@@ -677,13 +731,20 @@ void run_sound(Guest *g, const decomp::CallState &in, GuestRegs &out) {
     if (trace) std::printf("[versus-menu] menu sound %u from 0x%08X\n", sound, in.gpr[31]);
     const State &s = state();
     const std::uint32_t row = s.menu != 0u ? g_ld32(g, s.menu + kStateRow) : 0xFFFFFFFFu;
-    if (sound == kSoundRefused && from(in, kBattleMode, kBattleModeEnd) && in_battle_mode(g) &&
-        (row == s.row || row == s.row + 1u)) {
-        const bool party = row == s.row + 1u;
-        if (versus::second_pad_connected()) {
-            // Quick Battle (1-on-1) or (Party), as their own rows leave for them.
-            g_st32(g, kDestination, party ? kQuickBattleParty : kQuickBattle);
+    const PortRow *chosen = s.menu != 0u ? port_row_at(s, row) : nullptr;
+    if (sound == kSoundRefused && from(in, kBattleMode, kBattleModeEnd) && in_battle_mode(g) && chosen != nullptr) {
+        if (chosen->kind == Kind::Training) {
+            // Quick Battle (1-on-1), as its own row leaves for it.
+            g_st32(g, kDestination, kQuickBattle);
             g_st32(g, s.menu + kStateMode, 4u);
+            versus::set_chosen(false);
+            training::set_chosen(true);
+            sound = kSoundChosen;
+        } else if (versus::second_pad_connected()) {
+            // Quick Battle (1-on-1) or (Party), as their own rows leave for them.
+            g_st32(g, kDestination, chosen->kind == Kind::VersusParty ? kQuickBattleParty : kQuickBattle);
+            g_st32(g, s.menu + kStateMode, 4u);
+            training::set_chosen(false);
             versus::set_chosen(true);
             sound = kSoundChosen;
         } else {
@@ -730,8 +791,12 @@ void put_entry(Guest *g, gaddr at, std::uint16_t part, std::uint16_t animation, 
     g_st32(g, at + 4u, parent | static_cast<std::uint32_t>(locator) << 16u);
 }
 
+// In Training the setup takes the same rows (the opponent is built from player
+// 1's save there too, so the CPU rows would mean nothing) but keeps Quick
+// Battle's name plates, with the red "CPU" badge.
 std::uint32_t setup_table(Guest *g, std::uint32_t table) {
-    if (!versus::active()) return table;
+    if (!versus::active() && !training::active()) return table;
+    if (table == kSetupStartAttach && !versus::active()) return table;
     switch (table) {
     case 0x08AA83E0u: {
         static const std::uint16_t head[][4] = {{4, 5, 0, 9}, {5, 0, 4, 6}, {7, 6, 4, 6},
@@ -802,13 +867,18 @@ GuestRegs arguments(const decomp::CallState &in) {
     return regs;
 }
 
-// The rows' parts table attached (main 0x088D3CF0 and 0x088D3F00): with four
-// game rows, the Party row's parts below slot 0 again.
+// The rows' parts table attached (main 0x088D3CF0 and 0x088D3F00): the port
+// rows that go below slot 0, there again.
 void party_row_parts_below(Guest *g, gaddr parts, gaddr table) {
     const State &s = state();
-    if (table != kRowParts || !s.four || s.menu == 0u || parts != s.menu + kStateParts || !menu_resident(g)) return;
-    attach_below_slot0(g, parts, kParent, kPartyPartLabel);
-    attach_below_slot0(g, parts, kParent, kPartyPartBar);
+    if (table != kRowParts || s.menu == 0u || parts != s.menu + kStateParts || !menu_resident(g)) return;
+    for (std::uint32_t i = 0; i < s.count; ++i) {
+        const Place at = place_of(s, i);
+        if (at.below == 0u) continue;
+        const PortRow &r = kPortRows[s.shown[i]];
+        attach_below_slot0(g, parts, kParent, r.label_part, at.below);
+        attach_below_slot0(g, parts, kParent, r.bar_part, at.below);
+    }
 }
 
 // The rows' texts table placed (main 0x088D44EC): the rows' labels, which the
@@ -819,9 +889,13 @@ constexpr std::uint32_t kPlaceText = 0x088D4584u;  // (parts, part, locator, tex
 void place_row_labels(Guest *g, gaddr parts, gaddr table) {
     const State &s = state();
     if (table != kRowTexts || s.menu == 0u || parts != s.menu + kStateParts || !menu_resident(g)) return;
-    for (const auto &[id, part, locator] : kRowLabels) {
-        const gaddr text = g_ld32(g, kRowPrivate + 4u * id);
-        if (text != 0u && g_ld32(g, parts + 4u * part) != 0u) g_call4(g, kPlaceText, parts, part, locator, text);
+    for (std::uint32_t i = 0; i < s.count; ++i) {
+        const PortRow &r = kPortRows[s.shown[i]];
+        for (const auto &[id, part, locator] :
+             {std::tuple{r.label_text, r.label_part, 0u}, std::tuple{r.lit_text, r.bar_part, 1u}}) {
+            const gaddr text = g_ld32(g, kRowPrivate + 4u * id);
+            if (text != 0u && g_ld32(g, parts + 4u * part) != 0u) g_call4(g, kPlaceText, parts, part, locator, text);
+        }
     }
 }
 
@@ -883,13 +957,14 @@ void run_setup_attach(Guest *g, const decomp::CallState &in, GuestRegs &) {
     decomp::call_original(g, 0x088D3CF0u, regs);
     party_row_parts_below(g, in.gpr[5], in.gpr[6]);
     party_dialog_without_cpu_rows(g, in.gpr[5], in.gpr[6]);
-    if (in.gpr[6] == kSetupStartAttach && versus::active()) {
+    if (in.gpr[6] == kSetupStartAttach && (versus::active() || training::active())) {
         // The setup's state is the parts' owner: parts at +0x10.
         const gaddr setup = in.gpr[5] - 0x10u;
         if (g_ld32(g, setup + 0x71Cu) == 0x08AA8790u) {
             g_st32(g, setup + 0x71Cu, 0x08AA87A8u);
             g_st8(g, setup + 0x720u, 4u);
-            std::cout << "[versus] battle setup without the CPU rows" << std::endl;
+            std::cout << (versus::active() ? "[versus]" : "[training]") << " battle setup without the CPU rows"
+                      << std::endl;
         }
     }
 }
@@ -918,7 +993,7 @@ void run_setup_place_texts(Guest *g, const decomp::CallState &in, GuestRegs &) {
 
 struct Install {
     Install() {
-        if (!versus::enabled()) return;
+        if (!versus::enabled() && !training::enabled()) return;
         using decomp::Module;
         using decomp::Returns;
         static const decomp::Override overrides[] = {

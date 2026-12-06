@@ -1198,6 +1198,18 @@ void test_versus_rules() {
            "the wait out of it, to the setup or back to player 1's party, is player 1's");
     expect(rules::room_pad(17, 0, none) == Pad::Player1 && rules::room_pad(29, 0, none) == Pad::Player1,
            "player 1's party and the party setup are player 1's");
+    // Battle Mode's port rows: the frame's free slots, then below slot 0.
+    {
+        const auto at = [](bool four, std::uint32_t i, std::uint32_t slot, std::uint32_t below) {
+            const rules::RowPlace p = rules::port_row_place(four, i);
+            return p.slot == slot && p.below == below;
+        };
+        expect(at(false, 0, 1, 0) && at(false, 1, 0, 0) && at(false, 2, 0, 1),
+               "with three game rows: 1-on-1 in slot 1, Party in slot 0, Training one row below");
+        expect(at(true, 0, 0, 0) && at(true, 1, 0, 1) && at(true, 2, 0, 2),
+               "with four: 1-on-1 in slot 0, Party one row below, Training two");
+        expect(at(false, 0, 1, 0), "Training alone (local versus off) takes slot 1 after three game rows");
+    }
     // Which cells Customize takes, as player 1's pick decides.
     expect(rules::customizable(13, 13) && rules::customizable(31, 31), "Cloud and Lightning can be customised");
     expect(!rules::customizable(rules::kChaos, rules::kChaos) &&

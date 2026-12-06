@@ -36,6 +36,7 @@
 
 #include "d012_battle_relay.hpp"
 #include "d012_online.hpp"
+#include "d012_training.hpp"
 #include "d012_versus.hpp"
 
 #include "adhoc/session.hpp"
@@ -223,7 +224,8 @@ void room_list_frame(Guest *g, gaddr parts, gaddr texts) {
     }
 }
 
-// main 0x088D44EC, when local versus does not take it.
+// main 0x088D44EC, when the Battle Mode rows do not take it (d012_versus_menu.cpp:
+// with local versus or Training on).
 void run_place_texts(Guest *g, const decomp::CallState &in, GuestRegs &) {
     GuestRegs regs{};
     for (int i = 0; i < 8; ++i) regs.a[i] = in.gpr[4 + i];
@@ -234,7 +236,7 @@ void run_place_texts(Guest *g, const decomp::CallState &in, GuestRegs &) {
 
 struct Install {
     Install() {
-        if (off() || versus::enabled()) return;
+        if (off() || versus::enabled() || training::enabled()) return;
         static const decomp::Override overrides[] = {
             {kPlaceTexts, "lobby_status_place_texts", decomp::Module::Main, decomp::Returns::Nothing, &run_place_texts},
         };

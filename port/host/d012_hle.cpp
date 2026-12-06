@@ -18,6 +18,7 @@
 #include "d012_input.hpp"
 #include "d012_jecht_timing.hpp"
 #include "d012_labyrinth.hpp"
+#include "d012_training.hpp"
 #include "d012_math_check.hpp"
 #include "d012_model_memory.hpp"
 #include "d012_mod_abilities.hpp"
@@ -184,6 +185,8 @@ void register_extra_hle(portablekit::HleRegistrar &hle) {
     jecht_timing::install(hle);
     // Battle videos (d012_battle_video.cpp): the Video page's rows, and Save Video over the results.
     battle_video::install(hle);
+    // Training mode (d012_training.cpp): for now its traces, after the other pad wrappers.
+    training::install(hle);
     dialogs::install(hle);
     // A refused replay's message, over the save utility's status
     // (d012_replay.cpp; not with D012_REPLAY_TRACK=0).

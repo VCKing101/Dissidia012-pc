@@ -1,0 +1,410 @@
+# Training mode: the feature set
+
+Status: feature set settled with the owner, 6 December 2026 (section 6). Sections 1-6 say **what** Training
+does; section 7 plans how the first release (R1) is built.
+
+Players have asked for a training mode many times. Dissidia 012 has none. Dissidia NT shipped without one, and
+reviews and forum threads asked for it ("No training mode?", "Any training mode where AI stands still?"). Players
+of both games practise today with workarounds: cheats for endless HP and EX, or a CPU set to stand still.
+
+## 1. What other games do
+
+The research covered traditional fighters (Street Fighter 6, Tekken 8, Guilty Gear -Strive-, Mortal Kombat 1,
+Fatal Fury: City of the Wolves) and 3D arena games (Dissidia NT, Smash Bros. Ultimate, Dragon Ball Sparking!
+Zero, Gundam Extreme Vs., Naruto Storm 4, Pokkén). The sources are in section 8. Most come from community wikis
+and guides. SNK's Fatal Fury manual and the Strive and MK1 patch notes are official. The arena games are poorly
+documented, so their rows are short.
+
+| Game | Opponent | Recording | Gauges | On screen | Reset | Learning | Stands out |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Street Fighter 6 | stand, crouch, jump; guard all, after first hit, random; reversals after block, hit or wake-up; force counter hits | 8 slots, random, loop, countdown | Drive and Super | input history with frame counts, damage, **frame meter**, **timing bar** for the next input | centre or a corner by direction + reset; save and load state | move list, preset drills, combo trials | Function button for shortcuts; the frame meter |
+| Tekken 8 | 11 actions incl. approach and block variants; **actions after hit or block** with weighted random picks; wake-up, tech, counter-hit; CPU levels | 8 slots, 30 s, weighted random | health presets, auto-recover, Heat | command history with frames, frame info, attack info | default, current, wall, swap sides; **one saved state** (R3 save, L3 load) | move list, **punishment training**, combo challenges, sample combos | Punishment training; weighted reactions |
+| Guilty Gear -Strive- | counter-attack settings after wake-up, block or hit; character states | 5 slots, delay, random | R.I.S.C., Tension, health | input history with frames, damage, frame data (since 2025) | touchpad | **combo recipe** (record a combo, pin it on screen) | Frame data came late and players had complained |
+| Mortal Kombat 1 | block type, recovery, reversals, breaker | random playback | health, super meter | frame data, damage, block type | reset | move list | **Replay takeover**: control either fighter from any point of a saved replay |
+| Fatal Fury: CotW | dummy, player or CPU (levels 1-5); stand, crouch, jump; guard count, "1 hit > guard" | 5 slots, countdown, loop, random | health, meters, each with a recovery setting | attack data, input history, virtual pad | centre, left, right by direction + reset | | **Reversals by situation** (down, guard, damage), each with its own slot |
+| Smash Ultimate | stand, walk, jump, evade, run, attack, CPU level, controller | none | damage %, fixed damage | last damage, combo count, combo damage | reset to spawn | move list | **Speed 1/4 to 1.5×, frame advance**; trajectory guide; fixed camera |
+| Dragon Ball Sparking! Zero | CPU actions (rush chains, lift strikes) or strategies (e.g. guard and gauge recovery), with a strength level; switch control to the CPU's side | | infinite life | | | separate tutorial | Settings change live and apply when the menu closes |
+| Gundam Extreme Vs. | CPU STOP, EASY to EXTREME; STOP gets up at once | | infinite timer and gauge (by Free Battle rules) | | | | Practice built from Free Battle rules, not a mode |
+| Dissidia NT | Sparring: remove teammates, set the AI to stationary | none | none found | none found | none found | none | No real training mode; reviewers asked for one and a move list |
+
+**Every modern training mode has:** a dummy that stands, blocks (all, after first hit, random) and reacts;
+recording with 5 to 8 slots and random playback; health and meter settings; an input display; a damage readout;
+frame data; a reset that can pick the start position; a move list; shortcut buttons for reset and recording.
+
+**Loved, but only in one or two games:** Tekken 8's punishment training and weighted reactions; SF6's frame meter,
+timing bar and function button; MK1's replay takeover; Fatal Fury's reversals by situation; Strive's pinned
+combo recipe; Smash's slow motion and frame advance; one-button save and load of a whole situation.
+
+**What arena games need on top:** a reset that sets distance, height and facing, not only left or right; a
+distance readout; dummy movement (approach, run away, circle), not only stances; start positions near a wall
+or in the air; chases and wall rushes made to happen on demand; slow motion, because timings are harder to see in
+3D.
+
+## 2. What Dissidia adds
+
+Gauges and situations that no surveyed game covers:
+
+- **Brave and HP**: setting either fighter's Brave is how players practise Brave Breaks (opponent low) and HP
+  attack damage (player high).
+- **Stage Brave**, the amount a Brave Break gives.
+- **EX gauge, EX Mode, EX Burst and EX Revenge** (R + Square while being hit).
+- **Assist gauge** (two levels; it drains when idle), Assist Lock, and calling the assist while being hit to
+  break a combo.
+- **Chases, wall rushes and clashes**: situations a player wants to repeat, and the opponent's answers to them.
+- **Builds**: level, equipment and abilities change damage and moves, so Training has to say whose build is used.
+
+## 3. Proposed feature set
+
+R1 = first release, R2 = second, Later = after that. R1 covers what the owner asked for (an opponent that does not
+move, the moves in the pause menu, the opponent's CPU on and off, an input display) plus the basics every game
+above has.
+
+### 3.1 Getting in
+
+| Feature | What | When |
+| --- | --- | --- |
+| Training row | A **Training** row in Battle Mode, next to Player vs Player. Pick your character, the opponent, the stage, then play | R1 |
+| Endless battle | No time limit; the battle never ends with a win or loss; no EXP, AP, gil, PP or records; nothing in the story changes | R1 |
+| Builds | **Your saved builds** (level, equipment and abilities from the save), chosen the way Player vs Player chooses them | R1 |
+| Fixed builds | The same level and no equipment for both fighters | Later |
+| Change fighters | Back to the character and stage pickers from the pause menu, without leaving Training | R1 |
+
+### 3.2 The pause menu
+
+Start opens the Training menu in place of the game's pause. It has these pages: **Opponent**, **Gauges**,
+**Display**, **Recording**, **Position**, **Move list**, **Change fighters** and **Exit Training**. The battle
+stays visible behind it. Every page has **Restore defaults**. Settings are kept between runs. This is the order
+most of the games above use.
+
+### 3.3 Opponent
+
+| Feature | Choices | From | When |
+| --- | --- | --- | --- |
+| Control | **Dummy** / **CPU** / **Controller 2** / **Recording** | Fatal Fury, Smash, Tekken | R1 (Recording R2) |
+| CPU | The game's own CPU strength and behaviour rows (e.g. Tactician), as in Quick Battle | Gundam, Sparking! Zero | R1 |
+| Stance | Stand / Jump again on landing | all | R1 |
+| Defence | None / Block / Dodge / Block after first hit / Dodge after first hit / Random | SF6, Tekken, Fatal Fury | R1 |
+| Movement | Still / Approach / Run away / Circle you / Random | Smash, Tekken (stand and approach) | R2 |
+| After blocking or being hit | Nothing / a chosen Bravery attack / HP attack / dodge / jump away / a recording slot; several picks with weights | Tekken 8, Fatal Fury | R2 |
+| Recovering after a knock-away | Late / Early / Random | all (wake-up, tech) | R2 |
+| In a chase | Nothing / Block / Dodge / Attack (clash) / Random | Dissidia | R2 |
+| EX Revenge | Off / Uses it when hit with a full EX gauge | Dissidia | R2 |
+| Assist | Off / Calls it like the CPU / Breaks your combo with it when it can | Dissidia | R2 |
+| EX Mode | Never / When the gauge is full / Always in EX Mode | SF6 and Strive character states | R2 |
+
+### 3.4 Gauges
+
+Each row is set for you and the opponent separately.
+
+| Feature | Choices | When |
+| --- | --- | --- |
+| HP | Normal / Refill / Infinite / A set maximum | R1 |
+| Brave | Normal / Set value (0 to 9,999) and refill | R1 |
+| EX gauge | Normal / Full / Empty / Refill | R1 |
+| Assist gauge | Normal / Level 1 / Full / Empty / Does not drain | R1 |
+| Refill timing | Right away / When the combo ends / Only on reset | R1 |
+| Stage Brave | Normal / Set value | R2 |
+| EX Mode time | Normal / Does not run out | R2 |
+| Summons | Off / A chosen summonstone / Recharges at once | Later |
+| Character gauges | e.g. Lightning's paradigm, Vaan's weapon | Later |
+
+With HP on Normal, a KO resets both fighters (section 3.6) instead of ending Training.
+
+### 3.5 On screen
+
+| Feature | What | From | When |
+| --- | --- | --- | --- |
+| Input display | The last 16 or so inputs, newest on top, each with how long it was held; button icons follow the Button prompts setting; the stick shown as an arrow. You, the opponent or both; left or right side | all | R1 |
+| Damage info | Last hit's Brave; combo hits and total Brave; last HP attack's damage; Brave Break; wall rush; best combo; EX and Assist gained | all | R1 |
+| Opponent state | What the dummy is doing: blocking, dodging, hit, knocked away, in a chase, EX Mode | Tekken in-battle status | R2 |
+| Distance | Distance between the fighters and the height difference | Smash grid, arena games | R2 |
+| Attack data | Last attack's name, how long until it hits, how long it lasts, when you can act again, whether it hit or was blocked, and who can act first after it, by how much (in milliseconds) | Tekken, Strive, MK1, SF6 | R2 |
+| Frame meter | A bar of both fighters' startup, active and recovery, frame by frame | SF6 | Later |
+| Timing lines | The Jecht timing lines for other characters' timed follow-ups and for EX Burst inputs | SF6 timing bar | Later |
+| Hit areas | The attacks' and fighters' hit shapes in 3D | SF6, 2XKO | Later |
+
+### 3.6 Reset and positions
+
+| Feature | What | From | When |
+| --- | --- | --- | --- |
+| Reset | One shortcut: both fighters to the chosen start, gauges set again, any chase or EX Mode ended | all | R1 |
+| Start position | The stage's start / Swap sides | all | R1 |
+| More start positions | Middle / Near a wall / In the air / Close, mid or far apart | Tekken (wall), arena games | R2 |
+| Save and load situation | Save the whole battle as it is with one shortcut, load it with another; reset can go to it | Tekken status record, SF6 | R2 |
+| Game speed | 100% / 75% / 50% / 25%, and frame advance while paused | Smash | R2 |
+
+### 3.7 Recording
+
+| Feature | What | From | When |
+| --- | --- | --- | --- |
+| Record | A shortcut gives you the opponent, counts down, and records up to 20 s | SF6, Fatal Fury | R2 |
+| Slots | 5 slots, each on or off for playback | Strive, Fatal Fury | R2 |
+| Playback | Once / Loop / Random from the slots that are on, with weights | Tekken, SF6 | R2 |
+| Start | Right away / After the dummy blocks / After it is hit / After it recovers / In a chase | Fatal Fury reversals | R2 |
+| Where it plays from | Where the dummy is now / The place it was recorded from | arena games | R2 |
+| Keep recordings | Saved to disk per character; files that can be shared | | Later |
+| Replay takeover | Play a saved replay and take control of either fighter at any moment | MK1 | Later |
+
+### 3.8 Learning
+
+| Feature | What | From | When |
+| --- | --- | --- | --- |
+| Move list | Your character's Bravery and HP attacks on the ground and in the air, with their commands; equipped ones marked; EX Mode and EX Burst. The game's own names and descriptions. A page for the opponent's moves too | all | R1 |
+| Punishment training | The dummy does its moves one by one; you block or dodge, then punish; each is marked hit or missed | Tekken 8 | Later |
+| Combo trials | Set combos per character, checked as you do them; files the community can write | SF6, Tekken, Pokkén | Later |
+| Pinned combo | Record a combo you did and keep it on screen | Strive | Later |
+
+### 3.9 Shortcuts and the rest
+
+| Feature | What | When |
+| --- | --- | --- |
+| Shortcut button | **Select**. Press it to reset. Hold it and press a face button for the rest: Record, Play, Save situation, Load situation, Take the opponent. In Training, Select no longer recentres the camera; R3 still does. On keys too | R1 (Reset), R2 (the rest) |
+| Controller 2 | A second player controls the opponent, through the same set-up as Player vs Player | R1 |
+| Music | The game's music choice for the battle | R1 |
+
+## 4. Releases
+
+**R1, the one the owner asked for:** the Training row, an endless battle, saved builds; the pause menu; the opponent as
+Dummy, CPU or Controller 2, with stance and defence; the gauges; the input display and damage info; reset and swap
+sides with a shortcut; the move list.
+
+**R2, the arena layer:** dummy movement and reactions (chases, EX Revenge, assist); recording and playback; more
+start positions; save and load situation; game speed and frame advance; distance, opponent state and attack data.
+
+**Later:** frame meter, timing lines for other characters, hit areas, punishment training, combo trials, replay
+takeover, kept recordings, summons and character gauges, Fixed builds.
+
+## 5. Left out
+
+- Training online with another player.
+- Party battles (more than one opponent) in Training.
+- Story Mode Skills.
+
+## 6. Decisions (the owner, 6 December 2026)
+
+1. **Where it lives:** a Training row in Battle Mode.
+2. **Builds:** saved builds for now, chosen the same way Player vs Player chooses them. Fixed builds moved to Later.
+3. **Times on screen:** milliseconds, as the Jecht timing lines use.
+4. **The shortcut button:** Select. In Training it no longer recentres the camera; R3 does that alone.
+5. **The R1 list:** as written in section 4.
+
+## 7. Building R1
+
+Addresses come from the port code on main and from the decomp branch (`claude/game-decompile-speedup-bbc65d`,
+c64b9cdb: `docs/research/fighter-control.md` and `src/battle`). A **lead** is a fact nobody has checked in a running
+game yet.
+
+### 7.1 Shape
+
+- A new module, `port/host/d012_training.cpp` and `.hpp`, bound in `d012_hle.cpp` next to versus. Choices that need
+  no game memory go in `d012_training_rules.hpp`, with tests in `port/tests/d012_tests.cpp`, as the other `*_rules`
+  files do. They are the input history, combo counting, gauge rules, the dummy's defence and reading the settings.
+- Training is Quick Battle 1-on-1 with a port flag, the way Player vs Player is (`versus::active()`,
+  `d012_versus.cpp:1523`). It has its own flag, `training::active()`. The versus code it shares (builds, rewards,
+  records) checks either flag.
+- The work happens once per game pad read, in the `sceCtrlReadBufferPositive` wrapper, as the Jecht timing lines do
+  (`d012_jecht_timing.cpp:782-799`). It reads the battle, applies the settings and picks the dummy's buttons. The
+  drawing reads a copy taken under a lock.
+- Settings are kept in settings.ini under `training.*`. They are read, changed and written back the way
+  `game.versus_fov` is (`d012_versus.cpp:1450-1470`).
+- Training's own state stays in host memory, outside the rollback snapshot. A reset then undoes neither the
+  settings nor the input history.
+
+### 7.2 First: checks in a running game
+
+Several facts are leads. A trace switch, `D012_TRACE_TRAINING`, logs them in a Quick Battle so they are settled
+before the features that need them. Runs go through `tools/port/pk_ctest.cmd`, and every capture is looked at.
+
+| Check | Needed for | Leads |
+| --- | --- | --- |
+| Position and facing fields | Swap sides; distance (R2) | `+0x80` position, `+0x90` facing (decomp `fighter-control.md`, `moveset-format.md:56-58`); the port's trace reads `+0x30..+0x38` (`d012_versus.cpp:436-460`) |
+| Gauge fields | Gauges | status block `*(fighter+0x52C)`: `+0x08` damage, `+0x0C` max HP, `+0x14` Brave (integer), `+0x18` EX (float, 0 to 10,000), `+0x1C` Assist (float; 5,000 a level is a lead) |
+| How being hit, guarding, knocked away, downed and in a chase show | Defence, combo count, refill when the combo ends | state kind at `*(fighter+0x3A4)` (1 knocked, 0x15 downed or rising, 0x13 guard break); `+0x193` bits (downed, guarding, airborne); the game's guard test battle 0x08B2F44C; hit records at `+0x5D8` with a mask at `+0x6D8`; motion id `+0x540` (port code) or `+0x180` (decomp) |
+| Does holding R keep a guard up? | Block: hold R, or press R as an attack comes | `perfect_guard_window` event; AI guard window battle 0x08A6C568 |
+| Reset by snapshot, with the picture and sound on | Reset | `online-next.md` tested it headless only. Check the picture, what the music does, Windows and the Deck |
+| How a battle is left from the game's own pause, and where it returns to | Exit Training, Change fighters | the pause opens at battle 0x08B20458 |
+| The time limit field | Endless battle | not found; the Rules row sets it |
+| Where the AI keeps strength and behaviour during a battle | CPU strength in the Training menu | slot `+0xF36` / `+0xF38` are read at set-up; AI mode 2 forces strength 15 inside 0x08A64078 |
+| Where the Customize screen gets its command text (e.g. Up + Circle) | Move list | slot-to-command mapping at battle 0x08B3526C, not decoded |
+| Six rows in Battle Mode | Training row | frame part 0x16 has five row slots; Party already sits below slot 0 when Labyrinth is open |
+
+#### What the checks found (6 December)
+
+The checks ran in two Player vs Player battles: Jecht (Lv100) against Lightning (Lv5) held by an idle controller 2,
+the build at main a1d93654 plus the trace module (`port/host/d012_training.cpp`, `D012_TRACE_TRAINING`,
+`D012_TRAINING_RESET_TEST` and `D012_TRAINING_CMD`). Runs, logs and shots are in `build/port/training/a1` and `a2`.
+The game reads the pad once a frame (60 a second), so "frames" below are reads.
+
+| Check | Found |
+| --- | --- |
+| Position and facing | `+0x80` is the position. `+0x30` holds the same coordinates and follows a write to `+0x80` on the next frame. `+0x90` is a unit facing vector, and `+0x9C` the yaw that matches it. A position write sticks, and the game carries on from there: gravity, falls and facing all go on as usual |
+| Swap sides | Exchanging `+0x80..+0x88` and `+0x90..+0x9C` swaps the fighters. Each camera follows its own fighter, and the game turns both to face each other again |
+| Gauges | `+0x08` damage and `+0x0C` max HP, as known. `+0x14` is two shorts: `+0x14` the current Brave, `+0x16` the base Brave (156 / 156 for Lightning; a hit took `+0x14` to 109 and left `+0x16`). `+0x18` is the EX gauge, 0 to 10,000: a write of 10,000 filled it on the HUD, with "Enter EX Mode" in the guide. `+0x1C` (Assist) went back to 0 on the next frame. This battle had no assist chosen; check it again with one |
+| Stage Brave | A 0x40-byte object on the heap holds the start value twice and then the current value (`0x338, 0x338, 0x8C2`: 824 at the start, 2,242 now). The HUD keeps a copy at HUD `+0x2B0` (HUD = FIELD `+0x7A4`). Nothing in RAM points at the object, so its owner is still to find (R2). A fall into the void moved Brave into Stage Brave (Jecht lost 1,404, and Stage Brave gained 1,404). The rule sets also have an **Initial Stage Bravery** setting (below) |
+| Hit, knocked away, falling | Shown by the motion id at `+0x180`, not by the state record. 1 idle, 1110 the battle intro's pose, 100 jump, 101 falling, 102 landing, 470 guard, 500 a first hit's reaction, 700 then 701 knocked away, 10000 and up the attacks. The state kind `*(+0x3A4)` stays 0 during a 500 reaction, and is 2 at the start of a knock, 1 while knocked or falling, and 21 (0x15) while guarding. `+0x540` stayed -1 for both fighters, and the "hit mask" at `+0x6D8` stayed 0. A hit also shows as a drop in `+0x14` |
+| Does holding R keep a guard up? | **No.** A press of R starts a guard (state 21, motion 470) that ends on its own after 34 frames (about 570 ms), even with R still held. Pressing R on controller 2, 4 frames after Jecht's attack, guarded the same way. So the dummy's Block presses R as each attack comes, as step 3 planned for the timed case |
+| Reset by snapshot | Works with the picture on. The save took 17 ms and the load 1.7 ms. After a load, Brave, Stage Brave, EX and positions were back at their start values (4,560 / 1,000 / 3,387 back to 7,003 / 156 / 824). The HUD, cameras and split screen were right, and the battle went on normally. **The sound was not heard**: whether the music jumps back is for the owner's ears. Phase 0 already counts on the Opponent Info screen, where both motions read -1. Training saves on the first frame where both fighters leave the intro's pose (1110) for idle (1) |
+| Leaving a battle | The game's pause has **Return to Game**, **Retry** and **Forfeit**. Forfeit asks "Forfeit this battle?", then shows the loss and the game's own menu, **Return to Battle Setup** or **Rematch**. In a Player vs Player battle, Return to Battle Setup goes straight back to the set-up screen with no rewards. From there, Back goes to the pickers and then to Battle Mode. Change fighters and Exit Training can take this path |
+| Time limit | **There is none.** The set-up screen's Rules row picks a rule set: None, Official, Official (Skill), ... BRV-Centric. Viewing a set (LB) lists its battle rules, ending with EX Revenge Duration, with no time limit. Judgment stayed None. An endless battle only has to stop KOs |
+| CPU strength and behaviour | From the decomp branch: battle 0x08B2F274(fighter, behaviour, strength) sets both on the AI (it calls 0x08A64134 and 0x08A64100). Not yet tried in a battle |
+| Command text | Not found in the recovered code (battle 0x08B3526C has no source). A menu loader of a "command list" file is a lead (menu 0x08AD103C, 0x28-byte entries) |
+| Six rows in Battle Mode | With three game rows the menu shows five: Quick Battle (1-on-1), Quick Battle (Party), Arcade Mode, Player vs Player (1-on-1), Player vs Player (Party). There is room on the screen below the last row for a sixth and a seventh. Training is drawn below slot 0, as Party already is when Labyrinth is open |
+
+**Rule sets, a lead for R2.** The game's rule sets carry: Initial Stage Bravery, Stage Bravery Recovery Time, Banish Trap
+and Warp Damage, Critical Hit Rate and Damage, EX Core Appearance Rate and Absorption, EX Force Absorption, EX Mode
+Duration, Wall Rush Damage, Bravery Bonus, Stage Bravery (on/off), Assist Break Rate, EX Break Rate, Assist Gauge
+Charge (Attack, Hit), Assist Lock Duration, Assist Gauge Depletion Rate, EX Damage from Assist Attack and EX Revenge
+Duration. Several R2 gauge rows (Stage Brave, EX Mode time, Assist drain) could be a rule set that Training writes,
+rather than writes every frame.
+
+### 7.3 Steps
+
+1. **Training row and an endless battle.** Built, 6 December (runs `build/port/training/t1` to `t6`).
+   - **The row.** `d012_versus_menu.cpp` now keeps a list of port rows (`kPortRows`: Player vs Player (1-on-1),
+     Player vs Player (Party), Training), each with its parts (Training: 75 and 76), its texts (private words 6 to 8
+     at 0x08800A80) and its strings (Training's at 0x08801400 and 0x08801440). The rows shown take the frame's free
+     slots, then go below slot 0 one row apart (`versus_rules::port_row_place`, tested in `d012_tests`): with three
+     game rows Training is one row below slot 0, with four (Labyrinth) two. The row tables moved to 0x08801500 and
+     0x08801600, which have room for 32 and 16 entries. Choosing Training writes Quick Battle destination 2 and sets
+     `training::set_chosen(true)`; it needs no second controller. Checked: the row, its highlight, the hand pointer
+     and the help line with three and four game rows, and the cursor back on Training after a battle.
+   - **The switch.** settings.ini's `game.training` (on when missing; `D012_TRAINING` for a run). With local versus
+     off Training is the only port row, in slot 1. The menu hooks, the rewards and build overrides and the save
+     guard now install when either mode is on; the lobby's own hook of main 0x088D44EC stands down then, as it does
+     for local versus (two hooks of one function stopped the game in run t4).
+   - **The pickers** are Quick Battle's own: your character, then the opponent ("CPU Select", on controller 1).
+     The set-up screen takes Player vs Player's rows (Stage, Rules, Judgment) but keeps the red "CPU" badge: the
+     opponent's level and equipment come from your save, so the CPU rows would mean nothing there. The CPU's strength
+     and behaviour go on the Training menu's Opponent page instead (battle 0x08B2F274, 7.2).
+   - **Builds, rewards, records, replays:** as Player vs Player (`run_build_cpu_side`, `run_give_rewards`,
+     `run_list_rewards`, `guard_save`, `no_replay_reason`). Checked: "the opponent's 31 from player 1's save: level 5",
+     "no rewards for a Training battle", and the save's changed bytes put back after a forfeit.
+   - **Endless: a knockout starts the fight again.** The hit that knocks a fighter out decides it there and then:
+     both fighters stop (fighter `+0x380` gets bit 1) and a frame later the battle update asks the winner decision
+     (battle 0x08B09D88). Giving the HP back at the next pad read was too late (run t1: the battle still ended), and
+     skipping only the winner decision left both fighters standing still for good (t2). So a snapshot of the battle
+     is saved as the fight starts (the first read where both fighters leave the intro's pose, motion 1110, for
+     another; 13 to 19 ms), and the winner decision of a knockout in Training loads it instead (1.5 to 1.7 ms). A
+     forfeit still ends the battle. The split view's override of the winner decision asks Training first; with
+     local versus off Training overrides it itself. Checked: two knockouts of player 1 and one of the opponent, each
+     back to the fight's start with the fight going on; a rematch saves a new snapshot. This is the plan's "HP on
+     Normal" (3.4); Infinite and Refill (step 4) need the damage stopped before the hit decides the knockout.
+2. **The Training menu.**
+   - Start in a Training battle is removed from both pads' input before the game sees it, the way `pause_reads`
+     changes buttons, so the game's pause does not open.
+   - The port opens its Training menu as a modal over the frozen battle. `ui::wait_over_game` and the `Paused` scope
+     (PortableKit patches 0109-0110) stop guest code, sound and interpolation.
+   - Its pages are Opponent, Gauges, Display, Position, Move list, Change fighters and Exit Training, each with
+     Restore defaults. Change fighters and Exit Training leave the way the game's own Forfeit does, through "Return
+     to Battle Setup" (7.2). If the port's menu rows cannot be used inside the modal, a PortableKit patch adds that.
+   - The Esc menu stays as it is.
+3. **The opponent.**
+   - **Dummy:** AI mode 1 through battle 0x08B2F2E4, and an idle pad fed to raw pad 1 each read (`feed_raw_pad1`,
+     `d012_versus.cpp:410-421`). The "Jump again on landing" stance presses Cross when the dummy lands.
+   - **CPU:** AI mode 0 through the same call. The battle's intro and outro (0x08B0DF38 / 0x08B0E04C) hand mode-1
+     fighters to the CPU and back, so Training sets the mode after the intro.
+   - **Controller 2:** AI mode 1, with pad 2 fed to raw pad 1, the Player vs Player path. The option is greyed out,
+     with a note, when no second controller is set in Controls.
+   - **Defence:** block is R and dodge is R + Cross pressed within 2 frames of each other.
+     - Holding R does not keep a guard up (7.2): a press guards for 34 frames. So the dummy presses R as each of
+       your attacks starts (the attack record at `+0x101C`, or your motion reaching 10000 and up) within reach.
+       Pressing R through controller 2's feed guarded in the check.
+     - If that does not hold up, the fallback drives the CPU's own guard choice (battle 0x08A6C568) with its other
+       actions turned off.
+     - Defence is the riskiest R1 item.
+4. **Gauges.**
+   - They are written every pad read into the status block (not on the 77 ms cheat timer).
+     - **HP:** Infinite holds damage at 0, Refill puts it back at the chosen time, and Set maximum writes `+0x0C`.
+     - **Brave, EX and Assist:** Brave is the short at `+0x14` (the short at `+0x16` is the base Brave), EX the
+       float at `+0x18` (0 to 10,000), and Assist the float at `+0x1C`. "Does not drain" holds the Assist value.
+   - "When the combo ends" means the fighter who was hit has been out of its hit motions (500 and up, below
+     1000, at `+0x180`) for a moment (7.2).
+   - With HP on Normal, a fighter at 0 HP sets off a Reset. Battle cheats that write the same gauges are ignored in
+     Training.
+5. **Reset and Swap sides.**
+   - Training saves a snapshot at the first fighting frame: the first frame where both fighters leave the intro's
+     pose (motion 1110) for idle (1). Phase 0 alone is too early: it already counts on the Opponent Info screen. The rollback driver in `d012_rollback.cpp:59-108` shows how to save a snapshot after a
+     dispatch.
+   - Reset loads that snapshot and writes the gauges again.
+   - Swap sides exchanges the fighters' positions and facings after the load (7.2). The lead is the game's own
+     placement function at battle 0x08A58510.
+   - **Select:** Training removes physical Select from player 1's input in a wrapper that the camera's wrapper wraps.
+     The camera still adds Select for R3 (`d012_camera.cpp:741-761`), so R3 still recentres. A tap of Select resets,
+     and so does Backspace on the keyboard.
+6. **On screen.** Overlays are drawn through `ui::add_game_overlay` with ImGui draw lists in the game picture's
+   coordinates, as the Jecht lines are.
+   - **Input display, your column:** read from `input::current().player1`.
+   - **Input display, the opponent's column:** the pad Training feeds it as a Dummy, or pad 2 as Controller 2. The
+     CPU uses no pad, so this column stays empty while the opponent is the CPU.
+   - **Each line of the input display:**
+     - A new line starts on every change of input.
+     - The stick is shown as an 8-way arrow.
+     - The time held is in milliseconds from the game clock.
+     - Button pictures follow the Button prompts setting. They come from the game's icon sheet, as the port's dialogs
+       use it (`d012_dialogs.cpp:492`), or are drawn as the Jecht boxed letters (`d012_jecht_timing.cpp:622-645`).
+   - **Damage info:** worked out from changes in the status blocks at each read:
+     - Brave dealt and HP damage.
+     - The current combo's hits and total: a hit is a drop in the target's Brave or HP while its motion is a hit
+       reaction (7.2).
+     - Brave Break, when the opponent's Brave falls to 0.
+     - The best combo, and EX and Assist gained.
+     - Wall rushes are shown once a reliable sign of one is found.
+7. **The move list.**
+   - A reader for the ability table `system.bin/ablt`: 790 records of 0x28 bytes, with `+0x0C` the command id,
+     `+0x18` Bravery or HP, and `+0x19` ground or air.
+   - Names come from `main_lang.bin` and help texts from `text/EN/mess_pk_customize_ability_0.bin`. The text's
+     colour codes become plain colours.
+   - The equipped set is read from the slot block (`0x09AFB8A0 + side*0x1060 + 0x10 + block[0x773]*0xC6`, 12 main
+     slots).
+   - The commands come from 7.2. Until then, the list groups moves by ground or air, and Bravery or HP.
+   - There is a tab for each fighter. Moves added by mods (such as Bartz's OG set) appear as long as the mod extends
+     `ablt`.
+8. **Platforms and release.**
+   - Windows, Linux (the Deck) and Android. On Android, Start and Select must be on the touch layer.
+   - Deck tests go to the test install only, and only when the owner asks.
+   - A short player page in the port docs.
+
+### 7.4 Risks
+
+- **Defence timing** (step 3) may need the CPU-guard fallback.
+- **Reset by snapshot** works with the picture on (7.2). Nobody has listened to it yet: a load may take the music
+  back to where the snapshot was saved, unless sound is left out of the load.
+- **Six or seven rows** fit on the Battle Mode screen; the work is drawing Training below slot 0, as Party is.
+- **The snapshot's memory:** one copy is about 34 MiB, which is fine on the PC and the Deck. On Android it needs a
+  check.
+
+## 8. Sources
+
+Traditional fighters:
+
+- SF6: https://clip.dor.gg/en/blog/street-fighter-6-training-mode ,
+  https://happindie.pages.dev/posts/how-to-use-training-mode-to-improve-in-street-fighter-6 ,
+  https://www.eventhubs.com/news/2023/sep/21/quality-life-improvements-coming-street-fighter-6s-training-mode/ ,
+  https://www.eventhubs.com/news/2024/jun/21/sf6-bison-update-training/ ,
+  https://tcrf.net/Street_Fighter_6/Revisional_Differences/2026_Version_Update_Patches
+- Tekken 8: https://wavu.wiki/t/Training_mode ,
+  https://www.thegamer.com/tekken-8-training-mode-practice-tips-tricks-guide/ ,
+  https://steamcommunity.com/app/1778820/discussions/0/4843149028232718379
+- Guilty Gear -Strive-: https://www.guiltygear.com/ggst/en/upd-img/2472 (official, Ver. 1.46),
+  https://www.thegamer.com/guilty-gear-strive-tips-training-mode/
+- Mortal Kombat 1: https://www.mortalkombat.com/en-us/patch-notes (official),
+  https://kotaku.com/mortal-kombat-1-replay-takeover-how-to-use-explained-1851708774
+- Fatal Fury: City of the Wolves: https://www.snk-corp.co.jp/webmanual/fatalfury-cotw/training/?lang=en-US
+  (official manual)
+
+Arena games:
+
+- Dissidia NT: https://kotaku.com/dissidia-final-fantasy-nt-is-pretty-bad-at-telling-play-1822665463 ,
+  https://gamefaqs.gamespot.com/boards/210982-dissidia-final-fantasy-nt/76276875 ,
+  https://gamefaqs.gamespot.com/boards/259519-dissidia-final-fantasy-nt-free-edition/77274657
+- Smash Ultimate: https://www.ssbwiki.com/Training_Mode
+- Dragon Ball Sparking! Zero: https://mirtheon.pages.dev/posts/complete-training-guide-for-dragon-ball-sparking-zero ,
+  https://steamcommunity.com/app/1790600/discussions/0/4702412991285481775
+- Gundam Extreme Vs.: https://dengekionline.com/articles/76827/ (Extreme Vs. 2, arcade),
+  https://gamefaqs.gamespot.com/boards/731138-kidou-senshi-gundam-extreme-vs-full-boost/68551557
+- Pokkén Tournament DX: https://serebii.net/pokkendx/modes.shtml
+- Dissidia 012 assists: https://siliconera.com/see-dissidia-012duodecims-assist-system-in-action
+- Dissidia 012 cheats players use: https://almarsguides.com/retro/walkthroughs/psp/games/dissidia012finalfantasy/cwcheat/usa/
+
+Not found: Dissidia NT's sparring options in detail, Gundam Maxiboost ON's and Naruto Storm 4's practice menus,
+and anything from the Dissidia community's own Discord or forums.
