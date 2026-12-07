@@ -177,6 +177,9 @@ struct State {
     // left of the camera's recentre Training presses after a swap.
     bool select_held = false;
     unsigned recentre_reads = 0;
+    // Buttons held through a new start of the fight, kept from the game until
+    // they are let go: player 1's, and Controller 2's.
+    std::uint32_t held_through[2] = {0u, 0u};
     // The reset test.
     std::shared_ptr<const portablekit::snapshot::State> saved;
     bool want_save = false;
@@ -1326,6 +1329,8 @@ void feed_opponent(psprecomp::GuestMemory &m, State &t, std::uint32_t one, std::
         const input::Pad &p2 = input::current().player2;
         if (p2.connected) {
             buttons = p2.buttons & ~(kStart | kSelect);
+            t.held_through[1] &= buttons;
+            buttons &= ~t.held_through[1];
             lx = p2.lx;
             ly = p2.ly;
         }
@@ -2102,6 +2107,20 @@ void update(psprecomp::GuestMemory &m, std::uint32_t buffer, std::uint32_t count
     t.last_buttons = buttons;
     if ((buttons & (kCross | kCircle)) == 0u) t.pause_held = false;
     if (active() && ram(one) && ram(two) && ram(buffer)) {
+        // A new start of the fight loads the game's own record of the buttons
+        // held then (none), so a button still held from the press that
+        // started it again (Cross on Retry) would count as a new press: a
+        // jump at the fight's first read (run s5). Held buttons are taken out
+        // of player 1's samples until they are let go.
+        if (t.held_through[0] != 0u) {
+            std::uint32_t now = 0u;
+            for (std::uint32_t i = 0; i < count; ++i) now |= m.load32(buffer + i * kSample + 4u);
+            t.held_through[0] &= now;
+            for (std::uint32_t i = 0; i < count; ++i) {
+                const std::uint32_t at = buffer + i * kSample + 4u;
+                m.store32(at, m.load32(at) & ~t.held_through[0]);
+            }
+        }
         take_select(m, t, buffer, count, field, phase);
         if (t.recentre_reads != 0u) {
             --t.recentre_reads;
@@ -2113,6 +2132,7 @@ void update(psprecomp::GuestMemory &m, std::uint32_t buffer, std::uint32_t count
     } else {
         t.select_held = false;
         t.recentre_reads = 0u;
+        t.held_through[0] = t.held_through[1] = 0u;
     }
     commands(m, t, one, two);
     watch_start(m, t, one, two, phase);
@@ -2211,7 +2231,10 @@ void after_dispatch(psprecomp::Runtime &rt) {
         t.quiet_reads = 0u;
         t.assist_held[0] = t.assist_held[1] = -1.0f;
         display_reset();
-        if (load) t.max_written[0] = t.max_written[1] = true;
+        if (load) {
+            t.max_written[0] = t.max_written[1] = true;
+            t.held_through[0] = t.held_through[1] = kShownButtons;
+        }
         const bool swapped = settings().start == Start::Swapped && t.start != nullptr;
         if (swapped) {
             swap_sides(rt.memory());

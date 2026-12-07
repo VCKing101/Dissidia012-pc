@@ -446,6 +446,12 @@ rather than writes every frame.
      function (battle 0x08A58510) was not needed.
    - **Restore defaults** on the Opponent page now sets back the opponent's five rows only (not Start, not the
      gauges).
+   - **Buttons held through a restart.** Loading the snapshot also loads the game's record of the buttons held
+     then (none), so a button still held from the press that started the fight again counted as a new press:
+     Cross from confirming Retry made the fighter jump at the fight's first reads (the owner, 7 December; runs s5
+     and s6 show it too, motion 100 right after each Retry). After a load, the buttons (Triangle, Circle, Cross,
+     Square, L, R) are taken out of player 1's samples, and Controller 2's pad, until each is let go. Checked
+     (s12): Retry with a tap and with Cross held a second, no jump; a later press of Cross jumped.
    - Checked: Select after moving put both fighters back with the gauges (s5); Select with the pause open did
      nothing (s5); Start: Normal and Swapped with their help on the Top page (s5); Select and Retry with Swapped
      exchanged the positions (s5: P1 from -20.1 to 19.1 on x; s6 on another stage), the camera behind Jecht after
