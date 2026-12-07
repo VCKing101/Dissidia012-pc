@@ -405,7 +405,7 @@ rather than writes every frame.
      is shut; a later page makes them again. And a list filled again took the back button still held from the
      press that filled it as a new press (run g1: one press went two pages back); until Cross and Circle are let
      go, a press is not taken and the list is filled again instead (logged with D012_TRACE_TRAINING).
-   - **Texts only for the pause's list.** Training's labels and help (ids 0x80 to 0xF5) are made only for a label
+   - **Texts only for the pause's list.** Training's labels and help (ids 0x80 to 0xF7 since step 5) are made only for a label
      whose descriptor is one of the pause list's rows (row +8) or a help one of its rows has, as other lists while
      Training is chosen could ask for the same ids. A page row's help is its id + 0x20 (0xA0 to 0xB2); a
      setting's help has an id for each value (Opponent 0xC0, Stance 0xC3, Defence 0xC5, CPU strength 0xCB, CPU
@@ -423,18 +423,36 @@ rather than writes every frame.
      it needs a PortableKit change). An HP hit in Training still shows the game's "Received EXP" line; whether
      that EXP reaches the save is still to check (Training gives no rewards, and the save guard puts back what a
      battle changed, step 1).
-   - **Rows left on the Top page: one.** Display (step 6), the move list (7) and a Position page (5) need more:
-     a later step has to group rows (for example Change fighters and Exit Training under one Leave row).
-5. **Reset and Swap sides.**
-   - Training saves a snapshot at the first fighting frame: the first frame where both fighters leave the intro's
-     pose (motion 1110) for idle (1). Phase 0 alone is too early: it already counts on the Opponent Info screen. The rollback driver in `d012_rollback.cpp:59-108` shows how to save a snapshot after a
-     dispatch.
-   - Reset loads that snapshot and writes the gauges again.
-   - Swap sides exchanges the fighters' positions and facings after the load (7.2). The lead is the game's own
-     placement function at battle 0x08A58510.
-   - **Select:** Training removes physical Select from player 1's input in a wrapper that the camera's wrapper wraps.
-     The camera still adds Select for R3 (`d012_camera.cpp:741-761`), so R3 still recentres. A tap of Select resets,
-     and so does Backspace on the keyboard.
+   - **Rows left on the Top page: one.** Step 5 takes it (Start); the display (step 6) and the move list (7) need
+     rows that a later step has to make room for (for example Change fighters and Exit Training under one Leave
+     row).
+5. **Reset and Swap sides.** Built 7 December (runs s5 to s8).
+   - **Reset is Retry.** The fight's snapshot (saved at the first fighting frame, step 1) loaded and the gauges set
+     again, as Retry in the pause and a knockout already did. Retry's help now reads "Start the fight again. Select
+     does the same."
+   - **Select.** A press of Select in a Training fight does what Retry does, with the pause shut and the fight on
+     (phase 0, the snapshot saved, not leaving); Backspace is Select on the keyboard. With the pause open it does
+     nothing (logged "Select: not now"). The pause's list (FIELD `+0x230`) has its state at `+0x10`: 0 shut, 3
+     opening, 4 open, 5 closing (run s5). Training takes Select out of player 1's samples in a Training fight, so
+     it no longer recentres the camera. R3 still does: the camera's wrapper adds Select for it before Training's
+     read sees the samples (Training is installed after the camera, `d012_hle.cpp`), and Training leaves Select in
+     while R3 is held. The "Defeat with Select" cheat reads the game's pad, so it should not fire in Training
+     either (not checked).
+   - **Start** (the Top page's seventh row, after Retry): **Normal** or **Swapped**, kept in settings.ini as
+     `training.start` (help ids 0xF6, 0xF7). Swapped puts each fighter in the other's place at each start of the
+     fight, the first included: after the snapshot is saved or loaded, the fighters' positions (`+0x80..+0x88`)
+     and facings (`+0x90..+0x9C`) are exchanged, and the game turns both to face each other (7.2). The camera
+     follows its fighter there but stays off to one side (run s7: a swap alone left Jecht at the screen's edge),
+     so Training then presses the game's recentre, Select, for four reads, as R3 does. The game's own placement
+     function (battle 0x08A58510) was not needed.
+   - **Restore defaults** on the Opponent page now sets back the opponent's five rows only (not Start, not the
+     gauges).
+   - Checked: Select after moving put both fighters back with the gauges (s5); Select with the pause open did
+     nothing (s5); Start: Normal and Swapped with their help on the Top page (s5); Select and Retry with Swapped
+     exchanged the positions (s5: P1 from -20.1 to 19.1 on x; s6 on another stage), the camera behind Jecht after
+     it (s6, s7); a Training battle's first fight with Swapped already in settings.ini started swapped, the camera
+     behind Jecht (s8); R3 still recentred (s5, "[camera] R3: recentre"); the unit tests. Not checked: a knockout
+     with Swapped (the same code as Select and Retry), Linux, the Deck, Android.
 6. **On screen.** Overlays are drawn through `ui::add_game_overlay` with ImGui draw lists in the game picture's
    coordinates, as the Jecht lines are.
    - **Input display, your column:** read from `input::current().player1`.

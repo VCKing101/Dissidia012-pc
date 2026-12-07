@@ -45,6 +45,7 @@
 #include "d012_input.hpp"
 #include "d012_versus.hpp"
 #include "hle/hle_common.hpp"
+#include "portablekit/hle_extension.hpp"
 #include "install/user_data.hpp"
 #include "snapshot.hpp"
 #include "psprecomp/runtime.hpp"
@@ -75,6 +76,7 @@ namespace d012::training {
 namespace {
 
 using Clock = std::chrono::steady_clock;
+namespace ext = portablekit::hle_extension;
 
 constexpr std::uint32_t kSceCtrlReadBufferPositive = 0x1F803938u;
 // FIELD: the battle manager; +0x38 player 1's fighter, +0x3C player 2's,
@@ -165,6 +167,10 @@ struct State {
     std::string last;               // the last traced line without positions
     std::uint64_t last_print = 0;
     std::uint32_t last_buttons = 0;
+    // Select held at the last read, for a press of it (Reset), and reads
+    // left of the camera's recentre Training presses after a swap.
+    bool select_held = false;
+    unsigned recentre_reads = 0;
     // The reset test.
     std::shared_ptr<const portablekit::snapshot::State> saved;
     bool want_save = false;
@@ -417,6 +423,8 @@ enum class CpuType { Random, Tactician, Valiant, Survivor, Cautious, Calm, Extre
 // The gauges, for each fighter (3.4).
 enum class Hp { Normal, Refill, Infinite };
 enum class Refill { RightAway, ComboEnds, OnReset };
+// Where the fighters start (3.6).
+enum class Start { Normal, Swapped };
 
 struct Gauges {
     Hp hp = Hp::Normal;
@@ -436,6 +444,7 @@ struct Settings {
     Strength strength = Strength::Average;
     CpuType type = CpuType::Random;
     Gauges gauges[2];  // yours, the opponent's
+    Start start = Start::Normal;
 };
 
 constexpr const char *kControlNames[] = {"Dummy", "CPU", "Controller 2"};
@@ -510,6 +519,10 @@ constexpr const char *kRefillKeys[] = {"right_away", "combo_ends", "on_reset"};
 constexpr const char *kRefillHelps[] = {"The gauges are set again at once.",
                                         "The gauges are set again once a combo ends.",
                                         "The gauges are set only when the fight starts again."};
+constexpr const char *kStartNames[] = {"Normal", "Swapped"};
+constexpr const char *kStartKeys[] = {"normal", "swapped"};
+constexpr const char *kStartHelps[] = {"The fighters start where the stage puts them.",
+                                       "The fighters start in each other's places."};
 
 // ---- Training's rows in the pause, on pages ------------------------------------
 //
@@ -526,10 +539,10 @@ constexpr std::int32_t kRowControl = 0x83, kRowStance = 0x84, kRowDefence = 0x85
 constexpr std::int32_t kRowDefaults = 0x88, kRowBack = 0x89;
 constexpr std::int32_t kRowGauges = 0x8A, kRowYourGauges = 0x8B, kRowTheirGauges = 0x8C;
 constexpr std::int32_t kRowHp = 0x8D, kRowMaxHp = 0x8E, kRowBravery = 0x8F, kRowEx = 0x90, kRowAssist = 0x91;
-constexpr std::int32_t kRowRefill = 0x92;
-constexpr std::int32_t kFirstRow = 0x80, kLastRow = 0x92;
+constexpr std::int32_t kRowRefill = 0x92, kRowStart = 0x93;
+constexpr std::int32_t kFirstRow = 0x80, kLastRow = 0x93;
 constexpr std::int32_t kHelpRetry = 0x9F;
-constexpr std::int32_t kHelpOf = 0x20;  // a page row's help is its id + 0x20 (0xA0 to 0xB2)
+constexpr std::int32_t kHelpOf = 0x20;  // a page row's help is its id + 0x20 (0xA0 to 0xB3)
 
 // A setting's row. Its help has an id for each value (from `help`, all past
 // the rows' own), as the help line asks again only when the id changes. A
@@ -564,9 +577,10 @@ constexpr Option kOptions[] = {
     D012_OPTION(kRowEx, "EX gauge", "ex", Ex, 0xEB, true),
     D012_OPTION(kRowAssist, "Assist gauge", "assist", Assist, 0xEE, true),
     D012_OPTION(kRowRefill, "Refill", "refill", Refill, 0xF3, true),
+    D012_OPTION(kRowStart, "Start", "training.start", Start, 0xF6, false),
 };
 #undef D012_OPTION
-constexpr std::int32_t kLastHelp = 0xF5;
+constexpr std::int32_t kLastHelp = 0xF7;
 constexpr const char *kGaugeKeys[] = {"training.gauges.you.", "training.gauges.opponent."};
 
 const Option *option_of_row(std::int32_t row) {
@@ -596,6 +610,7 @@ int value_of(const Settings &s, std::int32_t row, int side) {
     case kRowEx: return g.ex;
     case kRowAssist: return g.assist;
     case kRowRefill: return static_cast<int>(g.refill);
+    case kRowStart: return static_cast<int>(s.start);
     default: return 0;
     }
 }
@@ -614,6 +629,7 @@ void set_value(Settings &s, std::int32_t row, int side, int v) {
     case kRowEx: g.ex = v; break;
     case kRowAssist: g.assist = v; break;
     case kRowRefill: g.refill = static_cast<Refill>(v); break;
+    case kRowStart: s.start = static_cast<Start>(v); break;
     default: break;
     }
 }
@@ -657,7 +673,7 @@ void save_settings() {
 
 // The pages: their rows (seven at most, as the list takes), the page Back
 // goes to, and the row it lands on there.
-constexpr std::int32_t kTopRows[] = {kRowOpponent, kRowGauges, kRowChange, kRowExit};
+constexpr std::int32_t kTopRows[] = {kRowStart, kRowOpponent, kRowGauges, kRowChange, kRowExit};
 constexpr std::int32_t kOpponentRows[] = {kRowControl, kRowStance,   kRowDefence, kRowStrength,
                                           kRowType,    kRowDefaults, kRowBack};
 constexpr std::int32_t kGaugesRows[] = {kRowYourGauges, kRowTheirGauges, kRowDefaults, kRowBack};
@@ -701,7 +717,7 @@ std::optional<std::string> pause_text(std::int32_t id, Page page) {
     case kRowTheirGauges: return "The opponent's gauges";
     case kRowDefaults: return "Restore defaults";
     case kRowBack: return "Back";
-    case kHelpRetry: return "Start the fight again from where it began.";
+    case kHelpRetry: return "Start the fight again. Select does the same.";
     case kRowChange + kHelpOf: return "Leave this fight for the character select.";
     case kRowExit + kHelpOf: return "Leave Training for the Battle Mode menu.";
     case kRowOpponent + kHelpOf: return "Who plays the opponent, and what it does.";
@@ -722,8 +738,8 @@ std::int32_t help_of(std::int32_t row, Page page) {
 }
 
 // A message's string, in UTF-16 below the EBOOT (main's labyrinth rows are at
-// 0x08803800): a label's 0x40 bytes (19 rows from 0x08802400), a help's 0x80
-// (one for each row's, whatever its value, then Retry's: 20 from 0x08802900).
+// 0x08803800): a label's 0x40 bytes (20 rows from 0x08802400), a help's 0x80
+// (one for each row's, whatever its value, then Retry's: 21 from 0x08802900).
 constexpr std::uint32_t kLabelStrings = 0x08802400u, kHelpStrings = 0x08802900u;
 
 gaddr pause_string(std::int32_t id) {
@@ -979,10 +995,11 @@ void run_status(Guest *g, const decomp::CallState &in, GuestRegs &out) {
                 s.gauges[0] = defaults.gauges[0];
                 s.gauges[1] = defaults.gauges[1];
             } else {
-                const Gauges kept[2] = {s.gauges[0], s.gauges[1]};
-                s = defaults;
-                s.gauges[0] = kept[0];
-                s.gauges[1] = kept[1];
+                s.control = defaults.control;
+                s.stance = defaults.stance;
+                s.defence = defaults.defence;
+                s.strength = defaults.strength;
+                s.type = defaults.type;
             }
             changed = true;
             break;
@@ -1401,6 +1418,60 @@ void run_hit_event(Guest *g, const decomp::CallState &in, GuestRegs &out) {
                     hp == Hp::Infinite ? "held at 0" : "kept below the maximum");
 }
 
+// ---- Reset and Swap sides (7.3 step 5) -------------------------------------------
+//
+// Reset is Retry: the fight's snapshot loaded and the gauges set again. A
+// press of Select does it too, during the fight with the pause shut (the
+// pause's list, FIELD +0x230, has its state at +0x10: 3 open, 0 shut, the
+// others on the way between). In a Training fight Select is taken out of
+// player 1's samples, so it no longer recentres the camera; R3 still does
+// (d012_camera.cpp adds Select for it, before this read sees the samples).
+// Start: Swapped puts each fighter in the other's place at each start of the
+// fight, the first included: their positions (+0x80..+0x88) and facings
+// (+0x90..+0x9C) exchanged; the game turns both to face each other (7.2).
+// The camera follows its fighter there but stays off to one side (run s5),
+// so Training then presses the game's recentre (Select) as R3 does.
+constexpr std::uint32_t kListState = 0x10u;
+constexpr unsigned kRecentreReads = 4u;
+
+bool pause_shut(const psprecomp::GuestMemory &m, std::uint32_t field) {
+    return m.load32(field + kPauseList + kListState) == 0u;
+}
+
+void take_select(psprecomp::GuestMemory &m, State &t, std::uint32_t buffer, std::uint32_t count, std::uint32_t field,
+                 int phase) {
+    bool select = false;
+    for (std::uint32_t i = 0; i < count; ++i) select = select || (m.load32(buffer + i * kSample + 4u) & kSelect) != 0u;
+    const bool r3 = (input::current().player1.extra & ext::kExtraR3) != 0u;
+    if (select && !r3)
+        for (std::uint32_t i = 0; i < count; ++i) {
+            const std::uint32_t at = buffer + i * kSample + 4u;
+            m.store32(at, m.load32(at) & ~kSelect);
+        }
+    const bool pressed = select && !r3 && !t.select_held;
+    t.select_held = select && !r3;
+    if (!pressed) return;
+    if (t.start == nullptr || phase != 0 || t.leave != Leave::None || !pause_shut(m, field)) {
+        std::printf("[training] Select: not now (phase %d, list state %u)\n", phase,
+                    m.load32(field + kPauseList + kListState));
+        return;
+    }
+    t.want_load_start = true;
+    std::printf("[training] Select: the fight starts again\n");
+}
+
+void swap_sides(psprecomp::GuestMemory &m) {
+    const std::uint32_t field = m.load32(kBattleManager);
+    const std::uint32_t one = ram(field) ? m.load32(field + 0x38u) : 0u;
+    const std::uint32_t two = ram(field) ? m.load32(field + 0x3Cu) : 0u;
+    if (!ram(one) || !ram(two)) return;
+    for (const std::uint32_t off : {0x80u, 0x84u, 0x88u, 0x90u, 0x94u, 0x98u, 0x9Cu}) {
+        const std::uint32_t a = m.load32(one + off), b = m.load32(two + off);
+        m.store32(one + off, b);
+        m.store32(two + off, a);
+    }
+}
+
 void update(psprecomp::GuestMemory &m, std::uint32_t buffer, std::uint32_t count) {
     State &t = state();
     ++t.reads;
@@ -1422,6 +1493,19 @@ void update(psprecomp::GuestMemory &m, std::uint32_t buffer, std::uint32_t count
     }
     t.last_buttons = buttons;
     if ((buttons & (kCross | kCircle)) == 0u) t.pause_held = false;
+    if (active() && ram(one) && ram(two) && ram(buffer)) {
+        take_select(m, t, buffer, count, field, phase);
+        if (t.recentre_reads != 0u) {
+            --t.recentre_reads;
+            for (std::uint32_t i = 0; i < count; ++i) {
+                const std::uint32_t at = buffer + i * kSample + 4u;
+                m.store32(at, m.load32(at) | kSelect);
+            }
+        }
+    } else {
+        t.select_held = false;
+        t.recentre_reads = 0u;
+    }
     commands(m, t, one, two);
     watch_start(m, t, one, two, phase);
     if (t.leave != Leave::None) leave_read(m, t, buffer, count, phase, ram(one) && ram(two));
@@ -1434,8 +1518,8 @@ void update(psprecomp::GuestMemory &m, std::uint32_t buffer, std::uint32_t count
     if (!tracing() || !ram(one) || !ram(two)) return;
     std::string stable, moving;
     char head[128];
-    std::snprintf(head, sizeof head, " ph %d mode %d pad %08X", phase, static_cast<int>(m.load32(field + 0x4Cu)),
-                  buttons);
+    std::snprintf(head, sizeof head, " ph %d mode %d pad %08X pl %u", phase, static_cast<int>(m.load32(field + 0x4Cu)),
+                  buttons, m.load32(field + kPauseList + kListState));
     stable += head;
     stable += " | P1";
     describe(m, one, stable, moving);
@@ -1517,9 +1601,15 @@ void after_dispatch(psprecomp::Runtime &rt) {
         t.quiet_reads = 0u;
         t.assist_held[0] = t.assist_held[1] = -1.0f;
         if (load) t.max_written[0] = t.max_written[1] = true;
-        std::printf("[training] the fight's snapshot %s at read %llu in %.2f ms\n", load ? "loaded" : "saved",
+        const bool swapped = settings().start == Start::Swapped && t.start != nullptr;
+        if (swapped) {
+            swap_sides(rt.memory());
+            t.recentre_reads = kRecentreReads;
+        }
+        std::printf("[training] the fight's snapshot %s at read %llu in %.2f ms%s\n", load ? "loaded" : "saved",
                     static_cast<unsigned long long>(t.reads),
-                    std::chrono::duration<double, std::milli>(Clock::now() - began).count());
+                    std::chrono::duration<double, std::milli>(Clock::now() - began).count(),
+                    swapped ? ", the sides swapped" : "");
         std::fflush(stdout);
         return;
     }
