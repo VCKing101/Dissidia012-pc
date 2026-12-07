@@ -36,7 +36,8 @@
 //       player 2, on its side), swap (positions and facings), save, load,
 //       brave1|brave2 N (+0x14 short), ex1|ex2 F, assist1|assist2 F (floats),
 //       dmg1|dmg2 N, find16|find32 N and findf F (addresses in user RAM that
-//       hold N, at most 48), peek ADDR (8 words), orp PTR MASK (the word PTR
+//       hold N, at most 48), peek ADDR (8 words), peekf ADDR (8 floats),
+//       poke ADDR HEX and pokef ADDR FLOAT (a word), orp PTR MASK (the word PTR
 //       points to gets MASK's bits; e.g. orp 089D726C 400000, the save's flag
 //       for four Battle Mode rows).
 #include "d012_training.hpp"
@@ -73,6 +74,7 @@
 #include <span>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace d012::training {
@@ -127,7 +129,16 @@ std::uint32_t as_bits(float f) {
 }
 
 enum class Leave { None, Exit, Change };
-enum class Page { Top, Opponent, Gauges, YourGauges, TheirGauges, Display, Leave };
+
+// The battle music's player, as the snapshot's load sees it (see keep_music).
+struct Music {
+    bool playing = false;
+    std::uint32_t player = 0;  // its ATRAC player in the sound library
+    std::int32_t id = -1;      // its ATRAC id
+    std::uint32_t file = 0;    // the stream's open file
+    bool reading = false;      // a read of the stream is on
+};
+enum class Page { Top, Opponent, Cpu, Gauges, YourGauges, TheirGauges, Display, Moves, MoveList, Leave };
 
 struct State {
     bool chosen = false;
@@ -150,6 +161,10 @@ struct State {
     unsigned press_reads = 0, jump_reads = 0, jump_wait = 0, calm_reads = 0;
     bool dummy_hit = false;
     std::uint32_t rng = 0x2545F491u;
+    // The move list page shown: its rows' labels and help (UTF-16), and which
+    // (0 your Bravery attacks, 1 your HP attacks, 2 and 3 the opponent's).
+    std::vector<std::vector<std::uint16_t>> move_labels, move_helps;
+    int move_page = 0;
     // The CPU's type the game picked for this fight (-1 until it starts).
     std::int32_t own_type = -1;
     // The gauges: reads with no hit's reaction, a set-once ask, each
@@ -160,12 +175,14 @@ struct State {
     std::int32_t own_max[2] = {-1, -1};
     bool max_written[2] = {false, false};
     float assist_held[2] = {-1.0f, -1.0f};
-    unsigned leave_step = 0;   // the way out's step (kLeaveSteps)
-    unsigned leave_reads = 0;  // reads in that step
+    unsigned leave_reads = 0;  // reads since the way out was chosen
     // The fight's start, for the reset after a knockout.
     bool intro = false;  // the intro's pose seen in this fight
     std::shared_ptr<const portablekit::snapshot::State> start;
     bool want_start = false;
+    // The music at the fight's start, and reads the save waited for its read.
+    Music start_music;
+    unsigned start_waits = 0;
     bool want_load_start = false;
     unsigned knockouts = 0;
     std::uint64_t reads = 0;
@@ -264,6 +281,19 @@ void command(psprecomp::GuestMemory &m, State &t, std::uint32_t one, std::uint32
         const std::uint32_t a = static_cast<std::uint32_t>(std::stoul(v, nullptr, 16));
         std::printf("[training] peek %08X:", a);
         for (std::uint32_t k = 0; k < 8u; ++k) std::printf(" %08X", ram(a + 4u * k) ? m.load32(a + 4u * k) : 0u);
+        std::printf("\n");
+    } else if (op == "poke" || op == "pokef") {
+        std::string where, value;
+        in >> where >> value;
+        const std::uint32_t a = static_cast<std::uint32_t>(std::stoul(where, nullptr, 16));
+        if (ram(a))
+            m.store32(a, op == "pokef" ? as_bits(std::stof(value)) : static_cast<std::uint32_t>(std::stoul(value, nullptr, 16)));
+    } else if (op == "peekf") {
+        std::string v;
+        in >> v;
+        const std::uint32_t a = static_cast<std::uint32_t>(std::stoul(v, nullptr, 16));
+        std::printf("[training] peekf %08X:", a);
+        for (std::uint32_t k = 0; k < 8u; ++k) std::printf(" %.2f", ram(a + 4u * k) ? as_float(m.load32(a + 4u * k)) : 0.0f);
         std::printf("\n");
     } else if (op == "find16" || op == "find32" || op == "findf") {
         std::string v;
@@ -396,9 +426,7 @@ void watch_start(const psprecomp::GuestMemory &m, State &t, std::uint32_t one, s
 // The PSP's buttons in a pad sample (16 bytes each from the buffer: +4 the
 // buttons, +8 and +9 the stick).
 constexpr std::uint32_t kSample = 16u;
-constexpr std::uint32_t kLeft = 0x0080u, kCircle = 0x2000u, kCross = 0x4000u;
-// Phase 14: the menu after the fight ("Return to Battle Setup", "Rematch").
-constexpr int kPhaseEndMenu = 14;
+constexpr std::uint32_t kCircle = 0x2000u, kCross = 0x4000u;
 
 constexpr std::uint32_t kListAdd = 0x088D72E8u;
 constexpr std::uint32_t kListFinish = 0x088D73B4u;
@@ -421,6 +449,8 @@ constexpr std::uint32_t kPauseList = 0x230u;  // on FIELD
 constexpr std::uint32_t kPauseApBand = 0xB0u;  // on FIELD
 // The game's rows: their ids.
 constexpr std::int32_t kRowReturn = 0, kRowRetry = 1, kRowForfeit = 2;
+// The pause's answer that ends the battle for the way out (below, run_end_battle).
+constexpr std::uint32_t kLeaveEvent = 13u;
 
 // ---- Training's settings (docs/port/training-mode.md 3.3, 3.4), kept in settings.ini ----
 
@@ -498,7 +528,7 @@ constexpr const char *kTypeHelps[] = {"The CPU's type is the one the game picked
                                       "The CPU fights as the Vicious type."};
 constexpr const char *kHpNames[] = {"Normal", "Refill", "Infinite"};
 constexpr const char *kHpKeys[] = {"normal", "refill", "infinite"};
-constexpr const char *kHpHelps[] = {"HP as in a battle. A KO starts the fight again.",
+constexpr const char *kHpHelps[] = {"HP as in a battle. A knockout fills it again.",
                                     "HP fills again at the refill time and never reaches 0.", "HP stays full."};
 constexpr const char *kMaxHpNames[] = {"Normal", "1,000", "3,000", "5,000", "9,999"};
 constexpr const char *kMaxHpKeys[] = {"normal", "1000", "3000", "5000", "9999"};
@@ -563,9 +593,14 @@ constexpr std::int32_t kRowGauges = 0x8A, kRowYourGauges = 0x8B, kRowTheirGauges
 constexpr std::int32_t kRowHp = 0x8D, kRowMaxHp = 0x8E, kRowBravery = 0x8F, kRowEx = 0x90, kRowAssist = 0x91;
 constexpr std::int32_t kRowRefill = 0x92, kRowStart = 0x93;
 constexpr std::int32_t kRowDisplay = 0x94, kRowLeave = 0x95, kRowInputs = 0x96, kRowDamage = 0x97;
-constexpr std::int32_t kFirstRow = 0x80, kLastRow = 0x97;
+constexpr std::int32_t kRowCpu = 0x98, kRowMoves = 0x99;
+constexpr std::int32_t kRowMyBravery = 0x9A, kRowMyHp = 0x9B, kRowTheirBravery = 0x9C, kRowTheirHp = 0x9D;
+constexpr std::int32_t kFirstRow = 0x80, kLastRow = 0x9D;
+// A move list page's rows (one for each equipped attack, six at most) and
+// their help.
+constexpr std::int32_t kFirstMove = 0x100, kLastMove = 0x105, kFirstMoveHelp = 0x110, kLastMoveHelp = 0x115;
 constexpr std::int32_t kHelpRetry = 0x9F;
-constexpr std::int32_t kHelpOf = 0x20;  // a page row's help is its id + 0x20 (0xA0 to 0xB7)
+constexpr std::int32_t kHelpOf = 0x20;  // a page row's help is its id + 0x20 (0xA0 to 0xBD)
 
 // A setting's row. Its help has an id for each value (from `help`, all past
 // the rows' own), as the help line asks again only when the id changes. A
@@ -702,17 +737,28 @@ void save_settings() {
 
 // The pages: their rows (seven at most, as the list takes), the page Back
 // goes to, and the row it lands on there.
-constexpr std::int32_t kTopRows[] = {kRowStart, kRowOpponent, kRowGauges, kRowDisplay, kRowLeave};
-constexpr std::int32_t kOpponentRows[] = {kRowControl, kRowStance,   kRowDefence, kRowStrength,
-                                          kRowType,    kRowDefaults, kRowBack};
+constexpr std::int32_t kTopRows[] = {kRowOpponent, kRowGauges, kRowDisplay, kRowMoves, kRowLeave};
+constexpr std::int32_t kOpponentRows[] = {kRowControl, kRowStance, kRowDefence, kRowCpu, kRowStart, kRowDefaults, kRowBack};
+constexpr std::int32_t kCpuRows[] = {kRowStrength, kRowType, kRowBack};
+constexpr std::int32_t kMovesRows[] = {kRowMyBravery, kRowMyHp, kRowTheirBravery, kRowTheirHp, kRowBack};
 constexpr std::int32_t kGaugesRows[] = {kRowYourGauges, kRowTheirGauges, kRowDefaults, kRowBack};
 constexpr std::int32_t kFighterRows[] = {kRowHp, kRowMaxHp, kRowBravery, kRowEx, kRowAssist, kRowRefill, kRowBack};
 constexpr std::int32_t kDisplayRows[] = {kRowInputs, kRowDamage, kRowDefaults, kRowBack};
 constexpr std::int32_t kLeaveRows[] = {kRowChange, kRowExit, kRowBack};
+constexpr std::size_t kMoveSlotsShown = 6u;
 
 std::span<const std::int32_t> page_rows(Page page) {
+    static std::int32_t move_rows[kMoveSlotsShown + 1];
     switch (page) {
+    case Page::MoveList: {
+        const std::size_t n = std::min(state().move_labels.size(), kMoveSlotsShown);
+        for (std::size_t i = 0; i < n; ++i) move_rows[i] = kFirstMove + static_cast<std::int32_t>(i);
+        move_rows[n] = kRowBack;
+        return std::span<const std::int32_t>(move_rows, n + 1u);
+    }
     case Page::Opponent: return kOpponentRows;
+    case Page::Cpu: return kCpuRows;
+    case Page::Moves: return kMovesRows;
     case Page::Gauges: return kGaugesRows;
     case Page::YourGauges:
     case Page::TheirGauges: return kFighterRows;
@@ -729,6 +775,9 @@ Page parent_of(Page page, std::int32_t &row) {
     case Page::YourGauges: row = kRowYourGauges; return Page::Gauges;
     case Page::TheirGauges: row = kRowTheirGauges; return Page::Gauges;
     case Page::Display: row = kRowDisplay; return Page::Top;
+    case Page::Cpu: row = kRowCpu; return Page::Opponent;
+    case Page::Moves: row = kRowMoves; return Page::Top;
+    case Page::MoveList: row = kRowMyBravery + state().move_page; return Page::Moves;
     case Page::Leave: row = kRowLeave; return Page::Top;
     default: row = kRowOpponent; return Page::Top;
     }
@@ -752,6 +801,12 @@ std::optional<std::string> pause_text(std::int32_t id, Page page) {
     case kRowTheirGauges: return "The opponent's gauges";
     case kRowDisplay: return "Display";
     case kRowLeave: return "Leave";
+    case kRowCpu: return "CPU";
+    case kRowMoves: return "Move list";
+    case kRowMyBravery: return "Your Bravery attacks";
+    case kRowMyHp: return "Your HP attacks";
+    case kRowTheirBravery: return "The opponent's Bravery attacks";
+    case kRowTheirHp: return "The opponent's HP attacks";
     case kRowDefaults: return "Restore defaults";
     case kRowBack: return "Back";
     case kHelpRetry: return "Start the fight again. Select does the same.";
@@ -763,6 +818,12 @@ std::optional<std::string> pause_text(std::int32_t id, Page page) {
     case kRowTheirGauges + kHelpOf: return "The opponent's HP, Bravery, EX and Assist.";
     case kRowDisplay + kHelpOf: return "The input display and damage info.";
     case kRowLeave + kHelpOf: return "Change fighters, or exit Training.";
+    case kRowCpu + kHelpOf: return "The CPU's strength and type.";
+    case kRowMoves + kHelpOf: return "The attacks each fighter has equipped.";
+    case kRowMyBravery + kHelpOf: return "Your Bravery attacks and their commands.";
+    case kRowMyHp + kHelpOf: return "Your HP attacks and their commands.";
+    case kRowTheirBravery + kHelpOf: return "The opponent's Bravery attacks and their commands.";
+    case kRowTheirHp + kHelpOf: return "The opponent's HP attacks and their commands.";
     case kRowDefaults + kHelpOf: return "Set this page back as it first was.";
     case kRowBack + kHelpOf: return "Back to the previous menu.";
     default: break;
@@ -772,17 +833,24 @@ std::optional<std::string> pause_text(std::int32_t id, Page page) {
 
 // A row's help message.
 std::int32_t help_of(std::int32_t row, Page page) {
+    if (row >= kFirstMove && row <= kLastMove) return kFirstMoveHelp + (row - kFirstMove);
     if (const Option *o = option_of_row(row)) return o->help + value_of(settings(), row, page_side(page));
     return row + kHelpOf;
 }
 
-// A message's string, in UTF-16 below the EBOOT (main's labyrinth rows are at
-// 0x08803800): a label's 0x40 bytes (24 rows from 0x08802400), a help's 0x80
-// (one for each row's, whatever its value, then Retry's: 25 from 0x08802A00,
-// to 0x08803680).
-constexpr std::uint32_t kLabelStrings = 0x08802400u, kHelpStrings = 0x08802A00u;
+// A message's string, in UTF-16 below the EBOOT, between the Battle Mode rows'
+// tables (to 0x08801680), the lobby's string (0x08802000) and main's
+// Labyrinth rows (0x08803800): a label's 0x40 bytes (30 rows from
+// 0x08801800, to 0x08801F80), a help's 0x80 (one for each row's, whatever its
+// value, then Retry's: 31 from 0x08802400, to 0x08803380), then the move list
+// rows' (6 labels from 0x08803380, 6 helps from 0x08803500, to 0x08803800).
+constexpr std::uint32_t kLabelStrings = 0x08801800u, kHelpStrings = 0x08802400u;
+constexpr std::uint32_t kMoveLabelStrings = 0x08803380u, kMoveHelpStrings = 0x08803500u;
 
 gaddr pause_string(std::int32_t id) {
+    if (id >= kFirstMove && id <= kLastMove) return kMoveLabelStrings + static_cast<std::uint32_t>(id - kFirstMove) * 0x40u;
+    if (id >= kFirstMoveHelp && id <= kLastMoveHelp)
+        return kMoveHelpStrings + static_cast<std::uint32_t>(id - kFirstMoveHelp) * 0x80u;
     if (id >= kFirstRow && id <= kLastRow) return kLabelStrings + static_cast<std::uint32_t>(id - kFirstRow) * 0x40u;
     std::int32_t row = id - kHelpOf;
     if (const Option *o = option_of_help(id)) row = o->row;
@@ -882,6 +950,112 @@ void run_band_show(Guest *g, const decomp::CallState &in, GuestRegs &out) {
     out.v0 = regs.v0;
 }
 
+// ---- The move list (7.3 step 7) ---------------------------------------------------
+//
+// A fighter's equipped attacks, as the Abilities screen shows them: the per-
+// player battle setup block (0x09AFB8A0 + side * 0x1060) holds the fighter's
+// sets; the set in use is block +0x10 + block[0x773] * 0xC6, its first 12
+// bytes the primary slots (one byte each, the ability's key; its id is the
+// set's character, byte +0xB6, << 8 | key; 0xFF empty; the first form's row:
+// Cecil's and Lightning's other forms are not read). Slots 0 to 5 are the
+// Bravery attacks, 6 to 11 the HP attacks, each three on the ground and three
+// in the air (the stick neutral, up, down), as on the Abilities screen (it
+// draws the ground's up and down as toward the opponent and away from it). main 0x088B1D9C finds an ability's
+// record in the game's table (system.bin ablt, 0x28 bytes): +0x02 its name's
+// message, +0x0C its command, +0x16 Bravery (0) or HP (1), +0x17 ground (0) or
+// air (1). Its name is the game's own: main 0x0887AFBC (messages, id, 0) on
+// the ability names the game keeps at 0x09B49108 (main_lang.bin ability.bin)
+// gives the string: in a plain table (USA) or an OFF4 one, the text after its
+// length in bytes (a u16 or a u32 before it) with no end of its own; from a
+// UTF-8 one, a copy ended by 0. The command is drawn with the game's button
+// symbols (text code 0x1E and an icon: 0x2F01 circle, 0x3001 square), which
+// follow the Button prompts setting, and its arrows (U+2191, U+2193).
+constexpr std::uint32_t kSetupBlock = 0x09AFB8A0u, kSetupSize = 0x1060u;
+constexpr std::uint32_t kSetupSets = 0x10u, kSetupSetIndex = 0x773u, kSetSize = 0xC6u, kSetCharacter = 0xB6u;
+constexpr std::uint32_t kAbilityRecord = 0x088B1D9Cu;  // (id) -> record, 0 when none
+constexpr std::uint32_t kMessageString = 0x0887AFBCu;  // (messages, id, 0) -> UTF-16
+constexpr std::uint32_t kAbilityNames = 0x09B49108u;
+constexpr std::uint16_t kTextIcon = 0x001Eu, kIconCircle = 0x2F01u, kIconSquare = 0x3001u;
+constexpr std::uint32_t kNameUnits = 26u;
+constexpr std::uint32_t kTableOff4 = 0x3446464Fu, kTableUtf8 = 0x38465455u;  // "OFF4", "UTF8"
+
+using Units = std::vector<std::uint16_t>;
+
+void add_ascii(Units &u, std::string_view text) {
+    for (const char c : text) u.push_back(static_cast<std::uint8_t>(c));
+}
+
+// The label of slot `slot` (0 to 5) of the Bravery or HP attacks: its
+// command, then the ability's name.
+Units move_label(int slot, bool hp, const Units &name) {
+    Units u;
+    if (slot >= 3) add_ascii(u, "Air ");
+    if (slot % 3 == 1) u.push_back(0x2191u);
+    if (slot % 3 == 2) u.push_back(0x2193u);
+    u.push_back(kTextIcon);
+    u.push_back(hp ? kIconSquare : kIconCircle);
+    u.push_back(' ');
+    u.insert(u.end(), name.begin(), name.end());
+    return u;
+}
+
+// Its command in words, as the Abilities screen's help line has it.
+Units move_help(int slot, bool hp) {
+    static constexpr const char *kSticks[] = {"neutral", "up", "down", "neutral", "up", "down"};
+    Units u;
+    add_ascii(u, slot < 3 ? "On the ground: " : "In the air: ");
+    u.push_back(kTextIcon);
+    u.push_back(hp ? kIconSquare : kIconCircle);
+    add_ascii(u, std::string(" with the stick ") + kSticks[slot] + ".");
+    return u;
+}
+
+std::string ascii_of(const Units &u) {
+    std::string s;
+    for (const std::uint16_t c : u) s += c >= 0x20u && c < 0x7Fu ? static_cast<char>(c) : '?';
+    return s;
+}
+
+// The equipped attacks of `side`'s fighter (0 you, 1 the opponent), Bravery
+// or HP, in slot order: the move list page's rows.
+void build_moves(Guest *g, State &t, int side, bool hp) {
+    t.move_labels.clear();
+    t.move_helps.clear();
+    const gaddr block = kSetupBlock + static_cast<std::uint32_t>(side) * kSetupSize;
+    const gaddr set = block + kSetupSets + static_cast<std::uint32_t>(g_ld8(g, block + kSetupSetIndex)) * kSetSize;
+    const std::uint32_t character = g_ld8(g, set + kSetCharacter);
+    for (int slot = 0; slot < 12; ++slot) {
+        const std::uint32_t key = g_ld8(g, set + static_cast<std::uint32_t>(slot));
+        const gaddr record = key == 0xFFu ? 0u : g_call1(g, kAbilityRecord, character << 8 | key);
+        Units name;
+        if (ram(record)) {
+            const gaddr text = g_call3(g, kMessageString, kAbilityNames, static_cast<std::uint32_t>(g_ld16s(g, record + 2u)), 0u);
+            const gaddr table = g_ld32(g, kAbilityNames + 4u);
+            const std::uint32_t magic = ram(table) ? g_ld32(g, table) : 0u;
+            std::uint32_t units = kNameUnits;
+            if (ram(text) && magic == kTableOff4) {
+                units = std::min(units, g_ld32(g, text - 4u) / 2u);
+            } else if (ram(text) && magic != kTableUtf8) {
+                units = std::min(units, static_cast<std::uint32_t>(static_cast<std::uint16_t>(g_ld16s(g, text - 2u))) / 2u);
+            }
+            for (std::uint32_t i = 0; ram(text) && i < units; ++i) {
+                const std::uint16_t c = static_cast<std::uint16_t>(g_ld16s(g, text + 2u * i));
+                if (c == 0u) break;
+                name.push_back(c);
+            }
+        }
+        if (tracing())
+            std::printf("[training] moves: side %d slot %d key %02X id %04X%s %s, type %d, phase %d, command %d\n", side,
+                        slot, key, character << 8 | key, ram(record) ? "" : " (none)", ascii_of(name).c_str(),
+                        ram(record) ? g_ld8(g, record + 0x16u) : -1, ram(record) ? g_ld8(g, record + 0x17u) : -1,
+                        ram(record) ? g_ld16s(g, record + 0x0Cu) : -1);
+        if (!ram(record) || (slot >= 6) != hp) continue;
+        t.move_labels.push_back(move_label(slot % 6, hp, name));
+        t.move_helps.push_back(move_help(slot % 6, hp));
+    }
+    std::fflush(stdout);
+}
+
 void write_utf16(Guest *g, gaddr at, const std::string &text, std::uint32_t room) {
     std::uint32_t i = 0;
     for (; i < text.size() && 2u * (i + 1u) < room; ++i) g_st16(g, at + 2u * i, static_cast<std::uint8_t>(text[i]));
@@ -890,6 +1064,12 @@ void write_utf16(Guest *g, gaddr at, const std::string &text, std::uint32_t room
 
 // Whether a message is asked for the pause's own list: a row's label (its
 // descriptor is the row's +8), or a help one of its rows has.
+void write_units(Guest *g, gaddr at, const Units &text, std::uint32_t room) {
+    std::uint32_t i = 0;
+    for (; i < text.size() && 2u * (i + 1u) < room; ++i) g_st16(g, at + 2u * i, text[i]);
+    g_st16(g, at + 2u * i, 0u);
+}
+
 bool asked_for_pause(Guest *g, const decomp::CallState &in, std::int32_t id) {
     const gaddr list = pause_list(g);
     if (list == 0u) return false;
@@ -912,17 +1092,26 @@ bool asked_for_pause(Guest *g, const decomp::CallState &in, std::int32_t id) {
 void run_label(Guest *g, const decomp::CallState &in, GuestRegs &out) {
     const gaddr descriptor = in.gpr[4];
     const std::int32_t id = static_cast<std::int32_t>(in.gpr[6]);
-    const std::optional<std::string> message = id >= kFirstRow && id <= kLastHelp && asked_for_pause(g, in, id)
-                                                   ? pause_text(id, state().page)
-                                                   : std::nullopt;
-    if (!message) {
+    const State &t = state();
+    const bool move = (id >= kFirstMove && id <= kLastMove) || (id >= kFirstMoveHelp && id <= kLastMoveHelp);
+    const bool ours = (id >= kFirstRow && id <= kLastHelp) || move;
+    const std::size_t index = static_cast<std::size_t>(id >= kFirstMoveHelp ? id - kFirstMoveHelp : id - kFirstMove);
+    const std::optional<std::string> message =
+        ours && !move && asked_for_pause(g, in, id) ? pause_text(id, t.page) : std::nullopt;
+    const bool move_text = move && t.page == Page::MoveList && index < t.move_labels.size() && asked_for_pause(g, in, id);
+    if (!message && !move_text) {
         GuestRegs regs = regs_of(in);
         decomp::call_original(g, kLabelLookup, regs);
         out.v0 = regs.v0;
         return;
     }
     const gaddr string = pause_string(id);
-    write_utf16(g, string, *message, id <= kLastRow ? 0x40u : 0x80u);
+    const std::uint32_t room = id <= kLastRow || (id >= kFirstMove && id <= kLastMove) ? 0x40u : 0x80u;
+    if (move_text) {
+        write_units(g, string, id >= kFirstMoveHelp ? t.move_helps[index] : t.move_labels[index], room);
+    } else {
+        write_utf16(g, string, *message, room);
+    }
     const gaddr text = g_call8(g, kTextCreate, g_ld32(g, kTextSystem), 0u, string, 0xFFFFFFFFu, 0u, 0u, 0u, 0u);
     if (text != 0u) g_call1(g, kTextSetUp, text);
     g_st8(g, descriptor, 1u);
@@ -990,6 +1179,9 @@ void run_status(Guest *g, const decomp::CallState &in, GuestRegs &out) {
     if (!from_range(in, kPauseChoice, kPauseChoiceEnd) || !training_pause_list(g, list)) return;
     State &t = state();
     const std::int32_t status = static_cast<std::int32_t>(regs.v0);
+    if (tracing() && status != 0)
+        std::printf("[training] pause status %d at read %llu (page %d, held %d)\n", status,
+                    static_cast<unsigned long long>(t.reads), static_cast<int>(t.page), t.pause_held ? 1 : 0);
     // A list filled again takes a back button still held from the press
     // that filled it as a new one (run g1: one press went two pages back).
     // Until Cross and Circle are let go, the list is filled again instead.
@@ -1014,6 +1206,9 @@ void run_status(Guest *g, const decomp::CallState &in, GuestRegs &out) {
         const int side = page_side(t.page);
         set_value(s, id, side, (value_of(s, id, side) + 1) % o->count);
         changed = true;
+    } else if (id >= kFirstMove && id <= kLastMove) {
+        // A move's row does nothing (the pause would take an id it does not
+        // know as Retry): the list stays on it.
     } else {
         switch (id) {
         case kRowOpponent:
@@ -1027,6 +1222,23 @@ void run_status(Guest *g, const decomp::CallState &in, GuestRegs &out) {
         case kRowDisplay:
             t.page = Page::Display;
             row = kRowInputs;
+            break;
+        case kRowCpu:
+            t.page = Page::Cpu;
+            row = kRowStrength;
+            break;
+        case kRowMoves:
+            t.page = Page::Moves;
+            row = kRowMyBravery;
+            break;
+        case kRowMyBravery:
+        case kRowMyHp:
+        case kRowTheirBravery:
+        case kRowTheirHp:
+            t.move_page = id - kRowMyBravery;
+            build_moves(g, t, t.move_page / 2, t.move_page % 2 == 1);
+            t.page = Page::MoveList;
+            row = t.move_labels.empty() ? kRowBack : kFirstMove;
             break;
         case kRowLeave:
             t.page = Page::Leave;
@@ -1051,6 +1263,7 @@ void run_status(Guest *g, const decomp::CallState &in, GuestRegs &out) {
                 s.defence = defaults.defence;
                 s.strength = defaults.strength;
                 s.type = defaults.type;
+                s.start = defaults.start;
             }
             changed = true;
             break;
@@ -1078,7 +1291,8 @@ void run_status(Guest *g, const decomp::CallState &in, GuestRegs &out) {
 
 // main 0x088D75F0 (list): the chosen row's id, for the pause's answer
 // (battle 0x08B1F538). In Training: Retry starts the fight again and answers
-// as Return to Game; Change fighters and Exit Training answer as Forfeit.
+// as Return to Game; Change fighters and Exit Training answer with the leave
+// event (below).
 void run_selected(Guest *g, const decomp::CallState &in, GuestRegs &out) {
     GuestRegs regs = regs_of(in);
     decomp::call_original(g, kListSelected, regs);
@@ -1092,112 +1306,69 @@ void run_selected(Guest *g, const decomp::CallState &in, GuestRegs &out) {
         std::printf("[training] pause: Retry starts the fight again\n");
     } else if (id == kRowChange || id == kRowExit) {
         t.leave = id == kRowExit ? Leave::Exit : Leave::Change;
-        t.leave_step = 0u;
         t.leave_reads = 0u;
-        out.v0 = static_cast<std::uint32_t>(kRowForfeit);
+        t.want_load_start = false;
+        out.v0 = kLeaveEvent;
         std::printf("[training] pause: %s\n", id == kRowExit ? "Exit Training" : "Change fighters");
     }
     std::fflush(stdout);
 }
 
-// The way out: the game's own, pressed on player 1's pad, from the forfeit
-// question the pause has just opened ("Forfeit this battle?", NO lit): left
-// and Cross (YES) end the fight; the menu after it starts on "Return to
-// Battle Setup"; back on the setup screen goes to the opponent's pick, back
-// again to player 1's, back again to Battle Mode (7.2). Each step presses its
-// buttons for a few reads, then waits for the game to get where the step
-// leads (at least `reads` reads, at most kStepTimeout). The menus' steps press
-// again every second while they wait: the menu after the fight takes input
-// only once it is in place, some time after its phase begins (run t8). Their
-// presses do nothing once the game is where they lead, and the game's place
-// is checked before each press.
-enum class Until { Reads, Fallen, EndMenu, Setup, OpponentPick, PlayerPick, NoRoom };
-struct LeaveStep {
-    std::uint32_t press;
-    Until until;
-    unsigned reads;
-    bool again;
-};
-constexpr unsigned kPressReads = 3u;
-constexpr unsigned kAgainReads = 60u;
-constexpr unsigned kStepTimeout = 1800u;  // 30 s: the battle's outro and the loading after it
-constexpr LeaveStep kLeaveSteps[] = {
-    {0u, Until::Reads, 30u, false},              {kLeft, Until::Reads, 12u, false},
-    {kCross, Until::Fallen, 0u, false},          {0u, Until::EndMenu, 30u, false},
-    {kCross, Until::Setup, 30u, true},           {kCircle, Until::OpponentPick, 20u, true},
-    {kCircle, Until::PlayerPick, 20u, true},     {kCircle, Until::NoRoom, 0u, true},
-};
-constexpr unsigned kLeaveStepCount = sizeof kLeaveSteps / sizeof kLeaveSteps[0];
-// Change fighters stops at player 1's pick, before the last step.
-constexpr unsigned kChangeSteps = kLeaveStepCount - 1u;
+// The way out (Leave > Change fighters, Exit Training): the game's own, in
+// one step. The pause answers an id it does not know as it answers Retry: it
+// fades the picture and the music out and hands the id to the battle's
+// events (battle 0x08B1DEF4, then battle 0x08B1DC94 once the fade is over).
+// Id 13 there calls main 0x0888A688, which tears the battle down (FIELD +0x48
+// = 7) and sets exit slot 2 (the slots' callbacks at FIELD +0x744, their
+// load-the-menu bytes at +0x750) to main 0x0888A664: the menu overlay comes
+// back on the start menu, in Battle Mode on the Training row (menu 0x089E0BDC,
+// as the character room's own Back does; the start menu clears Training's
+// flag). The battle takes the slot FIELD +0x50 names (2 to 4: slot 2, set at
+// its start), so Exit Training fills slots 0 and 1 the same way. Change
+// fighters calls main 0x0888A5F4 instead: the same teardown, with main
+// 0x0888A5B0 in all three slots, which opens Quick Battle's character room on
+// player 1's pick (menu 0x08A97FA4 with the battle's mode, as Battle Mode
+// opens it); Training's flag stays. Training's per-read work stops at the
+// choice and the way out ends with the fighters. Main 0x0888A688 is called
+// from another module (battle 0x08B1DD40), so it can be overridden.
+constexpr std::uint32_t kEndBattle = 0x0888A688u, kEndToRoom = 0x0888A5F4u, kToStartMenu = 0x0888A664u;
+constexpr std::uint32_t kExitSlots = 0x744u, kExitLoadsMenu = 0x750u;
+// Should the game not start the way out, the pad is the player's again.
+constexpr unsigned kLeaveTimeout = 300u;  // 10 s
 
 const char *leave_name(Leave leave) { return leave == Leave::Exit ? "Exit Training" : "Change fighters"; }
 
-bool step_reached(Until until, int phase, bool fighters, int room) {
-    switch (until) {
-    case Until::Reads: return true;
-    case Until::Fallen: return phase >= 1 || !fighters;
-    case Until::EndMenu: return phase == kPhaseEndMenu;
-    case Until::Setup: return !fighters && room >= 12 && room <= 15;
-    case Until::OpponentPick: return room >= 8 && room <= 11;
-    case Until::PlayerPick: return room >= 4 && room <= 7;
-    case Until::NoRoom: return room < 0;
-    }
-    return false;
-}
-
-// One read of the way out: the buttons it presses (the player's own are held
-// back meanwhile), and the next step once the game is there.
-void leave_read(psprecomp::GuestMemory &m, State &t, std::uint32_t buffer, std::uint32_t count, int phase,
-                bool fighters) {
-    const LeaveStep &step = kLeaveSteps[t.leave_step];
-    const int room = versus::room_state(m);
-    const unsigned settle = kPressReads + step.reads;
-    const bool waited = t.leave_reads >= settle;
-    const bool there = waited && step_reached(step.until, phase, fighters, room);
-    bool pressing = t.leave_reads < kPressReads;
-    if (step.again && waited && !there) pressing = (t.leave_reads - settle) % kAgainReads < kPressReads;
-    const std::uint32_t press = pressing ? step.press : 0u;
-    if (ram(buffer))
-        for (std::uint32_t i = 0; i < count; ++i) {
-            m.store32(buffer + i * kSample + 4u, press);
-            m.store8(buffer + i * kSample + 8u, 0x80u);
-            m.store8(buffer + i * kSample + 9u, 0x80u);
+void run_end_battle(Guest *g, const decomp::CallState &in, GuestRegs &) {
+    const State &t = state();
+    if (active() && t.leave == Leave::Change) {
+        g_call1(g, kEndToRoom, 0u);
+        std::printf("[training] Change fighters: the battle ends for player 1's pick\n");
+    } else {
+        GuestRegs regs = regs_of(in);
+        decomp::call_original(g, kEndBattle, regs);
+        if (active() && t.leave == Leave::Exit) {
+            const gaddr field = g_ld32(g, kBattleManager);
+            for (std::uint32_t slot = 0; ram(field) && slot < 2u; ++slot) {
+                g_st32(g, field + kExitSlots + 4u * slot, kToStartMenu);
+                g_st8(g, field + kExitLoadsMenu + slot, 1u);
+            }
+            std::printf("[training] Exit Training: the battle ends for Battle Mode\n");
         }
-    ++t.leave_reads;
-    if (there) {
-        ++t.leave_step;
-        t.leave_reads = 0u;
-        const unsigned last = t.leave == Leave::Exit ? kLeaveStepCount : kChangeSteps;
-        if (t.leave_step >= last) {
-            std::printf("[training] %s: done (room state %d)\n", leave_name(t.leave), room);
-            t.leave = Leave::None;
-        }
-    } else if (t.leave_reads > kPressReads + step.reads + kStepTimeout) {
-        std::printf("[training] %s: stopped at step %u (phase %d, room state %d); the player has the pad again\n",
-                    leave_name(t.leave), t.leave_step, phase, room);
-        t.leave = Leave::None;
     }
     std::fflush(stdout);
 }
 
-#if defined(PORTABLEKIT_HAS_RENDERER)
-// The cover over the game's own menus while the way out presses them.
-bool cover_visible() { return state().leave != Leave::None; }
-
-void cover_draw() {
-    namespace ui = portablekit::ui;
-    const ui::GamePicture p = ui::game_picture();
-    ImDrawList *draw = ImGui::GetForegroundDrawList();
-    draw->AddRectFilled({p.left, p.top}, {p.left + p.width, p.top + p.height}, IM_COL32(8, 8, 24, 250));
-    const char *text = state().leave == Leave::Exit ? "Leaving Training..." : "Back to the character select...";
-    ImFont *font = ui::game_text_font();
-    const float size = 16.0f * p.height / 272.0f;
-    const ImVec2 extent = font->CalcTextSizeA(size, 10000.0f, 0.0f, text);
-    draw->AddText(font, size, {p.left + (p.width - extent.x) * 0.5f, p.top + (p.height - extent.y) * 0.5f},
-                  IM_COL32(235, 235, 250, 255), text);
+// A read while the way out is on: it ends with the fighters.
+void leave_read(State &t, bool fighters) {
+    if (!fighters) {
+        std::printf("[training] %s: the battle is over\n", leave_name(t.leave));
+        t.leave = Leave::None;
+    } else if (++t.leave_reads > kLeaveTimeout) {
+        std::printf("[training] %s: the battle did not end; the pad is the player's again\n", leave_name(t.leave));
+        t.leave = Leave::None;
+    }
+    std::fflush(stdout);
 }
-#endif
 
 // ---- The opponent (7.3 step 3) --------------------------------------------------
 //
@@ -1399,7 +1570,9 @@ void apply_gauges(psprecomp::GuestMemory &m, State &t, std::uint32_t one, std::u
         if (g.hp == Hp::Infinite || (g.hp == Hp::Refill && now)) {
             if (damage != 0) m.store32(status + kDamage, 0u);
         } else if (max > 0 && damage >= max && g.max_hp != 0) {
-            m.store32(status + kDamage, static_cast<std::uint32_t>(max - 1));  // a lower max: 1 HP left
+            // A lower max than the damage: Normal fills it again, as a knockout
+            // does; Refill leaves 1 HP.
+            m.store32(status + kDamage, g.hp == Hp::Normal ? 0u : static_cast<std::uint32_t>(max - 1));
         }
         if (g.bravery != 0 && now) {
             const auto want = static_cast<std::uint16_t>(kBraveryValues[g.bravery]);
@@ -1429,11 +1602,13 @@ void apply_gauges(psprecomp::GuestMemory &m, State &t, std::uint32_t one, std::u
 // event, called through the handler's table. Kinds 0x1D (an HP attack's
 // damage) and 0x0A, 0x0B (damage over time) apply HP damage through battle
 // 0x08AEFF40, where damage that leaves no HP decides the knockout there and
-// then (fighter +0x388), before any pad read (7.3 step 1). A fighter whose HP
-// is Refill or Infinite has its maximum HP raised for the call, so no hit is
-// a knockout; after it the maximum is put back and the damage held below it
-// (Refill: 1 HP at least; Infinite: none). The damage the hit shows and
-// counts is the hit's own.
+// then (fighter +0x388), before any pad read (7.3 step 1). In Training a
+// fighter is never knocked out: its maximum HP is raised for the call, so no
+// hit is a knockout; after it the maximum is put back and the damage set by
+// the HP setting: Normal, a hit that would have left no HP fills it again (the
+// fight goes on, so a combo of HP attacks can be tried whole; it once started
+// the fight again, the owner, 7 December); Refill, 1 HP at least; Infinite,
+// none. The damage the hit shows and counts is the hit's own.
 constexpr std::uint32_t kHitEvent = 0x08AF02C0u;
 constexpr std::uint32_t kHitRoom = 0x10000000u;
 
@@ -1463,10 +1638,8 @@ void run_hit_event(Guest *g, const decomp::CallState &in, GuestRegs &out) {
         }
         if (status != 0u) {
             before = g_ld32s(g, status + kDamage);
-            if (hp != Hp::Normal) {
-                max = g_ld32(g, status + kMaxHp);
-                g_st32(g, status + kMaxHp, max + kHitRoom);
-            }
+            max = g_ld32(g, status + kMaxHp);
+            g_st32(g, status + kMaxHp, max + kHitRoom);
         }
     }
     // D012_TRACE_TRAINING: every event on a fighter, with both fighters'
@@ -1505,14 +1678,17 @@ void run_hit_event(Guest *g, const decomp::CallState &in, GuestRegs &out) {
     if (status == 0u) return;
     const std::int32_t damage = g_ld32s(g, status + kDamage);
     if (side == 1 && kind == 0x1Du && damage > before) note_hp_hit(damage - before);
-    if (hp == Hp::Normal) return;
     g_st32(g, status + kMaxHp, max);
-    if (hp == Hp::Infinite) {
+    const bool knocked_out = damage >= static_cast<std::int32_t>(max);
+    if (hp == Hp::Infinite || (hp == Hp::Normal && knocked_out)) {
         g_st32(g, status + kDamage, 0u);
-    } else if (damage >= static_cast<std::int32_t>(max)) {
+    } else if (knocked_out) {
         g_st32(g, status + kDamage, max - 1u);
     }
-    if (tracing())
+    if (knocked_out && hp == Hp::Normal)
+        std::printf("[training] P%d's HP went to 0 (damage %d of %u): filled again, the fight goes on\n", side + 1,
+                    damage, max);
+    else if (tracing() && hp != Hp::Normal)
         std::printf("[training] hit kind %u: damage %d of %u, %s\n", kind, damage, max,
                     hp == Hp::Infinite ? "held at 0" : "kept below the maximum");
 }
@@ -1582,9 +1758,12 @@ void swap_sides(psprecomp::GuestMemory &m) {
 // The input display: your column from the game's pad record
 // (input::current().player1), the opponent's from what Training fed it as the
 // Dummy or Controller 2 (feed_opponent); the CPU uses no pad, so its column
-// stays empty. A new line starts at each change of the stick's direction (8
-// ways and none, the d-pad with it) or of the buttons (Start and Select left
-// out), newest on top.
+// stays empty. A line is a press of buttons (Start and Select left out; the
+// stick alone makes none, so the list moves only as fast as the buttons do):
+// the stick's direction then (8 ways or none, the d-pad with it), the buttons
+// held with it, how long the press was held, and "xN" when the same press came
+// again within kRepeatReads of the last one (a masher's taps make one line),
+// newest on top. Gathered only with the pause shut; shown in the pause too.
 //
 // Damage info, for your hits on the opponent, from the hits' events
 // (run_hit_event; run s10). Each Bravery hit sends the opponent kind 0x11, an
@@ -1600,6 +1779,7 @@ void swap_sides(psprecomp::GuestMemory &m) {
 constexpr std::uint32_t kEventBraveryHit = 0x11u, kEventHpHit = 0x1Du, kEventBraveBreak = 0x0Fu;
 constexpr float kMsPerRead = 1000.0f / 30.0f;
 constexpr std::size_t kInputLines = 16u;
+constexpr std::uint32_t kRepeatReads = 30u;  // 1 s
 constexpr unsigned kComboGapReads = 10u;
 constexpr std::uint32_t kDpadUp = 0x0010u, kDpadRight = 0x0020u, kDpadDown = 0x0040u, kDpadLeft = 0x0080u;
 constexpr std::uint32_t kTriangle = 0x1000u, kSquare = 0x8000u, kL = 0x0100u;
@@ -1609,7 +1789,10 @@ constexpr int kStickDead = 40;  // of 128 from the stick's centre
 struct InputLine {
     int dir = 5;  // as on a number pad: 8 up, 6 right, 5 none
     std::uint32_t buttons = 0;
-    std::uint32_t reads = 0;
+    std::uint32_t reads = 0;  // the last press's, held
+    std::uint32_t count = 1;  // presses
+    std::uint32_t since = 0;  // reads since the last press
+    bool held = false;
 };
 
 struct Combo {
@@ -1625,6 +1808,7 @@ struct Combo {
 // The game thread's part.
 struct Track {
     std::vector<InputLine> lines[2];  // newest first
+    std::uint32_t buttons[2] = {0u, 0u};  // at the last read
     bool primed = false;
     std::int32_t brave = 0;  // the opponent's, after Training's writes
     std::int32_t my_brave = 0;
@@ -1649,6 +1833,8 @@ Track &track() {
 // What the overlay draws, copied for the frame that draws it.
 struct Shown {
     bool visible = false;
+    // The pause's page, under PAUSED while it is open (none on the first page).
+    std::string heading;
     Inputs inputs = Inputs::You;
     bool damage = true;
     bool assist = false;  // you have an assist
@@ -1686,13 +1872,31 @@ int stick_dir(std::uint32_t buttons, std::uint8_t lx, std::uint8_t ly) {
     return 5 + h + 3 * v;
 }
 
-void add_input(std::vector<InputLine> &lines, int dir, std::uint32_t buttons) {
+void add_input(std::vector<InputLine> &lines, std::uint32_t &last, int dir, std::uint32_t buttons) {
     buttons &= kShownButtons;
-    if (!lines.empty() && lines.front().dir == dir && lines.front().buttons == buttons) {
-        ++lines.front().reads;
+    const std::uint32_t pressed = buttons & ~last;
+    last = buttons;
+    InputLine *front = lines.empty() ? nullptr : &lines.front();
+    if (front != nullptr) ++front->since;
+    if (pressed == 0u) {
+        // The press goes on while any of its buttons is held.
+        if (front != nullptr && front->held) {
+            if ((buttons & front->buttons) != 0u) {
+                ++front->reads;
+            } else {
+                front->held = false;
+            }
+        }
         return;
     }
-    lines.insert(lines.begin(), InputLine{dir, buttons, 1u});
+    if (front != nullptr && front->dir == dir && front->buttons == buttons && front->since <= kRepeatReads) {
+        ++front->count;
+        front->reads = 1u;
+        front->since = 0u;
+        front->held = true;
+        return;
+    }
+    lines.insert(lines.begin(), InputLine{dir, buttons, 1u, 1u, 0u, true});
     if (lines.size() > kInputLines) lines.pop_back();
 }
 
@@ -1777,6 +1981,24 @@ void read_hits(const psprecomp::GuestMemory &m, std::uint32_t one, std::uint32_t
     d.reacting = reacting_now;
 }
 
+// The page the pause shows, as a path from its first page.
+std::string heading_of(const State &t) {
+    static constexpr const char *kMoveLists[] = {"Your Bravery attacks", "Your HP attacks",
+                                                 "The opponent's Bravery attacks", "The opponent's HP attacks"};
+    switch (t.page) {
+    case Page::Opponent: return "Opponent";
+    case Page::Cpu: return "Opponent > CPU";
+    case Page::Gauges: return "Gauges";
+    case Page::YourGauges: return "Gauges > Your gauges";
+    case Page::TheirGauges: return "Gauges > The opponent's gauges";
+    case Page::Display: return "Display";
+    case Page::Moves: return "Move list";
+    case Page::MoveList: return std::string("Move list > ") + kMoveLists[t.move_page & 3];
+    case Page::Leave: return "Leave";
+    default: return std::string();
+    }
+}
+
 // After Training's writes: what the next read compares with, the inputs, and
 // what the overlay shows.
 void read_display(const psprecomp::GuestMemory &m, const State &t, std::uint32_t one, std::uint32_t two, bool live,
@@ -1797,15 +2019,17 @@ void read_display(const psprecomp::GuestMemory &m, const State &t, std::uint32_t
     }
     if (gathering) {
         const input::Pad &p1 = input::current().player1;
-        add_input(d.lines[0], stick_dir(p1.buttons, p1.lx, p1.ly), p1.buttons);
+        add_input(d.lines[0], d.buttons[0], stick_dir(p1.buttons, p1.lx, p1.ly), p1.buttons);
         if (t.fed) {
-            add_input(d.lines[1], stick_dir(t.fed_buttons, t.fed_lx, t.fed_ly), t.fed_buttons);
+            add_input(d.lines[1], d.buttons[1], stick_dir(t.fed_buttons, t.fed_lx, t.fed_ly), t.fed_buttons);
         } else {
             d.lines[1].clear();
+            d.buttons[1] = 0u;
         }
     }
     Shown next;
-    next.visible = gathering && (s.inputs != Inputs::Off || s.damage == Damage::On);
+    if (live && pause_open) next.heading = heading_of(t);
+    next.visible = live && (s.inputs != Inputs::Off || s.damage == Damage::On || !next.heading.empty());
     next.inputs = s.inputs;
     next.damage = s.damage == Damage::On;
     next.assist = ram(one) && m.load8(one + kHasAssist) != 0u;
@@ -1827,6 +2051,7 @@ Shown copy_shown() {
     const std::lock_guard<std::mutex> hold(shown_lock());
     return shown();
 }
+
 
 #if defined(PORTABLEKIT_HAS_RENDERER)
 std::string with_commas(std::int64_t n) {
@@ -1853,6 +2078,9 @@ constexpr float kLineStep = 10.0f;
 constexpr float kTextSize = 9.0f;
 constexpr float kLeftEdge = 4.0f, kRightEdge = 476.0f;
 constexpr float kDamageTop = 30.0f;
+// The pause's page heading: in the space between PAUSED and the first row.
+constexpr float kHeadingMiddle = 67.5f;
+constexpr float kHeadingSize = 10.5f;
 
 struct Canvas {
     ImDrawList *draw = nullptr;
@@ -1972,13 +2200,10 @@ void draw_button(const Canvas &c, float x, float top, float h, const Face &f) {
     }
 }
 
-// The stick's direction: an arrow, or a dot for none.
+// The stick's direction: an arrow, or nothing for none.
 void draw_dir(const Canvas &c, float x, float top, float h, int dir) {
     const ImVec2 mid(x + h * 0.5f, top + h * 0.5f);
-    if (dir == 5) {
-        c.draw->AddCircleFilled(mid, h * 0.12f, kGrey, 12);
-        return;
-    }
+    if (dir == 5) return;  // the stick neutral: no arrow
     const int col = (dir - 1) % 3, row = (dir - 1) / 3;  // 1 2 3 the bottom row
     float vx = static_cast<float>(col - 1), vy = static_cast<float>(1 - row);
     const float len = std::sqrt(vx * vx + vy * vy);
@@ -2005,8 +2230,10 @@ void draw_inputs(const Canvas &c, const std::vector<InputLine> &lines, bool righ
         for (const std::uint32_t b : kButtonOrder)
             if (l.buttons & b) faces.push_back(face_of(b));
         const std::string ms = with_commas(std::lround(static_cast<float>(l.reads) * kMsPerRead));
+        const std::string times = l.count > 1u ? "x" + std::to_string(l.count) : std::string();
         float width = h + gap;
         for (const Face &f : faces) width += button_width(c, h, f) + gap;
+        if (!times.empty()) width += gap + text_width(c, size, times);
         width += gap + text_width(c, size, ms);
         const float line_top = c.y(top + static_cast<float>(i) * kLineStep);
         float x = right ? c.x(kRightEdge) - width : c.x(kLeftEdge);
@@ -2018,6 +2245,10 @@ void draw_inputs(const Canvas &c, const std::vector<InputLine> &lines, bool righ
         for (const Face &f : faces) {
             draw_button(c, x, line_top, h, f);
             x += button_width(c, h, f) + gap;
+        }
+        if (!times.empty()) {
+            edged_text(c, x + gap, line_top - 0.05f * h, size, kYellow, times);
+            x += gap + text_width(c, size, times);
         }
         edged_text(c, x + gap, line_top - 0.05f * h, size, i == 0 ? kWhite : kGrey, ms);
     }
@@ -2067,6 +2298,16 @@ float draw_damage(const Canvas &c, const Shown &s) {
     return top;
 }
 
+void draw_heading(const Canvas &c, const std::string &heading) {
+    const float size = kHeadingSize * c.sy;
+    const float w = text_width(c, size, heading);
+    const float x = c.x(240.0f) - w * 0.5f, top = c.y(kHeadingMiddle) - size * 0.5f;
+    const float pad = 4.0f * c.sx;
+    c.draw->AddRectFilled(ImVec2(x - pad, top - 0.5f * c.sy), ImVec2(x + w + pad, top + size + 0.5f * c.sy), kBand,
+                          size * 0.25f);
+    edged_text(c, x, top, size, kWhite, heading);
+}
+
 bool display_visible() { return copy_shown().visible; }
 
 void display_draw() {
@@ -2078,6 +2319,7 @@ void display_draw() {
     c.picture = portablekit::ui::game_picture();
     c.sx = c.picture.width / 480.0f;
     c.sy = c.picture.height / 272.0f;
+    if (!s.heading.empty()) draw_heading(c, s.heading);
     float right_top = kInputsTop;
     if (s.damage) right_top = std::max(right_top, draw_damage(c, s) + 4.0f);
     if (s.inputs == Inputs::You || s.inputs == Inputs::Both) draw_inputs(c, s.lines[0], false, kInputsTop);
@@ -2136,7 +2378,7 @@ void update(psprecomp::GuestMemory &m, std::uint32_t buffer, std::uint32_t count
     }
     commands(m, t, one, two);
     watch_start(m, t, one, two, phase);
-    if (t.leave != Leave::None) leave_read(m, t, buffer, count, phase, ram(one) && ram(two));
+    if (t.leave != Leave::None) leave_read(t, ram(one) && ram(two));
     if (enabled()) {
         const bool live = active() && ram(one) && ram(two) && t.start != nullptr && phase == 0 && t.leave == Leave::None;
         if (live) read_hits(m, one, two);
@@ -2162,6 +2404,91 @@ void update(psprecomp::GuestMemory &m, std::uint32_t buffer, std::uint32_t count
     std::printf("[training] r %llu%s ||%s\n", static_cast<unsigned long long>(t.reads), stable.c_str(),
                 moving.c_str());
     std::fflush(stdout);
+}
+
+// ---- The music through a new start of the fight --------------------------------
+//
+// The battle music is an ATRAC stream. Main 0x088A0098 runs its stream manager
+// (state at 0x089D6C50, 4 playing; the slot at 0x089D6C40, -1 none; the open
+// file at 0x089D6C3C). The sound library, *0x089DA420, has four players (+0x08
+// to +0x14); the music's is the one whose +0x00 is the slot: +0x04 its ATRAC
+// id, +0x40 a read of the stream on, +0x44 the file offset of the next data.
+// When its buffer runs low the mixer (a thread, main 0x08991D60) names it at
+// the library's +0x8FC; the manager asks the ATRAC context where the next data
+// is (main 0x08992780: sceAtracGetStreamDataInfo), seeks when +0x44 is not that
+// offset, reads, and adds it (main 0x08990680: sceAtracAddStreamData, +0x44
+// moved on, +0x40 and +0x8FC cleared).
+//
+// Loading the fight's snapshot put all of it back: the music started again
+// from where it was when the fight began (the owner, 7 December). Now, when
+// the same track plays as at the fight's start, the load leaves its ATRAC
+// context as it is (PortableKit's keep_atrac_through_restore): the decoder
+// and its stream data go on from where the music is. The player's state in
+// guest memory comes back as at the fight's start, so its +0x44 is set to no
+// offset: its next read seeks to where the kept context wants it. A read on at
+// the fight's start would add its data to the kept context once loaded, so
+// the start's snapshot waits a read or two until none is on. What the player
+// had decoded but not yet played at the start (its buffer, a few frames)
+// plays once more after the load. D012_TRAINING_KEEP_MUSIC=0: the music
+// starts again with the fight, as before.
+constexpr std::uint32_t kMusicSlot = 0x089D6C40u, kMusicFile = 0x089D6C3Cu, kMusicState = 0x089D6C50u;
+constexpr std::uint32_t kMusicPlaying = 4u;
+constexpr std::uint32_t kSoundLibrary = 0x089DA420u, kLibraryPlayers = 0x08u, kLibraryWaiting = 0x8FCu;
+constexpr std::uint32_t kPlayerAtrac = 0x04u, kPlayerReading = 0x40u, kPlayerNextOffset = 0x44u;
+constexpr unsigned kStartWaits = 30u;
+
+bool keep_music_on() {
+    static const bool on = [] {
+        const char *v = std::getenv("D012_TRAINING_KEEP_MUSIC");
+        return v == nullptr || std::strcmp(v, "0") != 0;
+    }();
+    return on;
+}
+
+Music music_of(const psprecomp::GuestMemory &m) {
+    Music out;
+    const std::int32_t slot = static_cast<std::int32_t>(m.load32(kMusicSlot));
+    const std::uint32_t library = m.load32(kSoundLibrary);
+    if (slot == -1 || !ram(library)) return out;
+    for (std::uint32_t k = 0; k < 4u; ++k) {
+        const std::uint32_t player = m.load32(library + kLibraryPlayers + 4u * k);
+        if (ram(player) && static_cast<std::int32_t>(m.load32(player)) == slot) {
+            out.player = player;
+            break;
+        }
+    }
+    if (out.player == 0u) return out;
+    out.playing = m.load32(kMusicState) == kMusicPlaying;
+    out.id = static_cast<std::int32_t>(m.load32(out.player + kPlayerAtrac));
+    out.file = m.load32(kMusicFile);
+    out.reading = m.load32(library + kLibraryWaiting) == out.player && m.load8(out.player + kPlayerReading) != 0u;
+    return out;
+}
+
+// Before the load: whether the music plays on through it (its context then
+// kept by the restore).
+bool keep_music(const psprecomp::GuestMemory &m, const State &t) {
+    if (!keep_music_on()) return false;
+    const Music now = music_of(m);
+    const Music &then = t.start_music;
+    const char *why = !now.playing                                                              ? "no music plays"
+                      : !then.playing                                                           ? "none at the fight's start"
+                      : now.id != then.id || now.player != then.player || now.file != then.file ? "another track"
+                      : then.reading ? "a read of it was on at the fight's start"
+                                     : nullptr;
+    if (why != nullptr) {
+        std::printf("[training] the music starts again with the fight (%s)\n", why);
+        return false;
+    }
+    ext::keep_atrac_through_restore(now.id);
+    return true;
+}
+
+// After the load: the player's next read seeks to where its kept context is.
+void music_after_load(psprecomp::GuestMemory &m, const State &t) {
+    m.store8(t.start_music.player + kPlayerReading, 0u);
+    m.store32(t.start_music.player + kPlayerNextOffset, 0xFFFFFFFFu);
+    std::printf("[training] the music plays on through the load (ATRAC id %d)\n", t.start_music.id);
 }
 
 constexpr const char *kTrainingKey = "game.training";
@@ -2206,7 +2533,7 @@ void set_chosen(bool chosen) {
 
 bool knockout() {
     State &t = state();
-    if (!active() || !t.start) return false;
+    if (!active() || !t.start || t.leave != Leave::None) return false;
     t.want_load_start = true;
     std::printf("[training] knockout %u: the fight starts again\n", ++t.knockouts);
     std::fflush(stdout);
@@ -2219,10 +2546,19 @@ void after_dispatch(psprecomp::Runtime &rt) {
         const auto began = Clock::now();
         const bool load = t.want_load_start && t.start;
         if (t.want_start) {
+            const Music music = music_of(rt.memory());
+            if (music.reading && t.start_waits < kStartWaits) {
+                ++t.start_waits;  // the music's read is on: the next dispatch
+                return;
+            }
             t.want_start = false;
+            t.start_waits = 0u;
+            t.start_music = music;
             t.start = portablekit::snapshot::save(rt);
         } else if (load) {
+            const bool kept = keep_music(rt.memory(), t);
             portablekit::snapshot::restore(rt, *t.start);
+            if (kept) music_after_load(rt.memory(), t);
         }
         t.want_load_start = false;
         // The gauges set once on the fight's start, and the held Assist and
@@ -2338,6 +2674,7 @@ struct PauseHooks {
             {kBandShow, "training_pause_band", Module::Main, Returns::Integer, &run_band_show},
             {kListSelected, "training_pause_choice", Module::Main, Returns::Integer, &run_selected},
             {kListStatus, "training_pause_status", Module::Main, Returns::Integer, &run_status},
+            {kEndBattle, "training_end_battle", Module::Main, Returns::Nothing, &run_end_battle},
         };
         decomp::add_overrides(overrides, sizeof overrides / sizeof overrides[0], true);
     }
@@ -2387,7 +2724,6 @@ void install(portablekit::HleRegistrar &hle) {
 #if defined(PORTABLEKIT_HAS_RENDERER)
     if (enabled()) {
         portablekit::ui::add_game_overlay(&display_visible, &display_draw);
-        portablekit::ui::add_game_overlay(&cover_visible, &cover_draw);
     }
 #endif
 }

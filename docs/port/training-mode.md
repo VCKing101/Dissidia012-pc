@@ -496,18 +496,103 @@ rather than writes every frame.
      page back to Battle Mode. Not checked: the EX and Assist line (no gains in these runs; shown only when there
      are), the keyboard's and Nintendo's names in the column, Controller 2's column, Linux, the Deck, Android.
      Not done: the opponent's hits on you, and wall rushes.
-   - **Rows left on the Top page: none.** The move list (step 7) needs one: another row has to move (for example
-     Start into a page of its own, or Retry and Start under one).
-7. **The move list.**
-   - A reader for the ability table `system.bin/ablt`: 790 records of 0x28 bytes, with `+0x0C` the command id,
-     `+0x18` Bravery or HP, and `+0x19` ground or air.
-   - Names come from `main_lang.bin` and help texts from `text/EN/mess_pk_customize_ability_0.bin`. The text's
-     colour codes become plain colours.
-   - The equipped set is read from the slot block (`0x09AFB8A0 + side*0x1060 + 0x10 + block[0x773]*0xC6`, 12 main
-     slots).
-   - The commands come from 7.2. Until then, the list groups moves by ground or air, and Bravery or HP.
-   - There is a tab for each fighter. Moves added by mods (such as Bartz's OG set) appear as long as the mod extends
-     `ablt`.
+   - **Rows left on the Top page: none.** The move list (step 7) needed one: step 7 moved Start to the Opponent
+     page.
+7. **The move list.** Built 7 December (runs c2, m1 and m2).
+   - **The pages.** The Top page is now Return to Game, Retry, Opponent, Gauges, Display, **Move list**, Leave. To
+     make room, Start moved to the Opponent page, and CPU strength and CPU type went under one **CPU** row there:
+     Opponent, Stance, Defence, CPU, Start, Restore defaults (all of the page's settings, Start and the CPU's
+     included), Back. Move list opens **Your Bravery attacks**, **Your HP attacks**, **The opponent's Bravery
+     attacks**, **The opponent's HP attacks** and Back. Each opens the fighter's equipped attacks of that kind, in
+     the order of the game's Abilities screen, then Back. A move's row does nothing when chosen (the pause would
+     take an id it does not know as Retry).
+   - **How the game lays the attacks out** (the Abilities screen, run c2): Bravery attacks and HP attacks each have
+     three Land slots (the button with the stick neutral, toward the opponent, away from it) and three Air slots
+     (neutral, up, down). The slots are the set's first 12 bytes in the per-player battle setup block
+     (`0x09AFB8A0 + side * 0x1060`; the set in use at `+0x10 + block[0x773] * 0xC6`): 0 to 5 Bravery, 6 to 11 HP,
+     each three Land then three Air. A byte is the ability's key (its id is the set's character, `+0xB6`, `<< 8 |
+     key`; 0xFF empty). Run m1 read Jecht's (slot 0 Jecht Rush, 3 Jecht Stream, 6 Jecht Blade (ground), 9
+     Triumphant Grasp) and Lightning's (0 Launch, 1 Blitz, 3 Smite, 6 Razor Gale, 9 Crushing Blow), as the
+     screen shows them. Only the first form's row is read: Cecil's and Lightning's other forms are left out.
+   - **Names** are the game's own: main 0x088B1D9C finds the ability's record (system.bin `ablt`: `+0x02` its
+     name, `+0x0C` its command, `+0x16` Bravery 0 or HP 1, `+0x17` ground 0 or air 1), and main 0x0887AFBC
+     (messages, id, 0) gives the name from the ability names the game keeps at 0x09B49108 (main_lang.bin
+     `ability.bin`, attached by main 0x088B1CC0). Their codes come with them (Jecht Blade's small "(ground)").
+   - **Commands** use the game's button symbols in text: code 0x1E and an icon (0x2C01 L, 0x2D01 R, 0x2E01
+     triangle, 0x2F01 circle, 0x3001 square, 0x3101 cross, as the ability help texts use them), so they follow the
+     Button prompts setting. A row reads "○ Jecht Rush", "→○ Blitz" or "Air ↑○ ..." (U+2192 toward, U+2190 away,
+     U+2191 up, U+2193 down; the font has the arrows the help texts use); the help line says it in words: "On the
+     ground: ○ with the stick toward the opponent."
+   - **Strings:** 30 rows now, so the labels moved to 0x08801800 (to 0x08801F80, free since step 4 moved them
+     out), the help to 0x08802400 (to 0x08803380), and the move rows' labels and help to 0x08803380 and 0x08803500
+     (to 0x08803800, main's Labyrinth rows). Row ids 0x98 to 0x9D; the move rows 0x100 to 0x105, their help 0x110
+     to 0x115.
+   - Checked (m1, m2): the pages; Jecht's and Lightning's attacks with their names, icons and help; a move's row
+     chosen and then Back, one page at a time; the Opponent page with CPU and Start, the CPU page, Back to the CPU
+     row, Start toggled there. Not checked: the ← arrow (no attack equipped in an "away" slot in the test save),
+     follow-up attacks and the other 18 slots (`main:0x088B7AB8`, not shown), EX Mode and EX Burst (not listed),
+     the descriptions (the help line holds one line; the Abilities screen's three-line texts are in the menu's
+     pack, not in memory during a fight), Linux, the Deck, Android.
+   - **After the owner's first test (7 December; runs d1 to d3, e1, e2):**
+     - **The move list's ground commands** are up and down, as the owner plays them (the Abilities screen draws
+       them as toward the opponent and away from it): "↑○" and "↓○", "with the stick up / down".
+     - **Names run on** ("Delta Attack (midair)" ran into the next name, "Reverse Polarity", on Kain's HP page,
+       and Exdeath's list ran off the panel): a plain message table (the USA disc's) has no end mark; a string
+       is its length in bytes (the u16 before it; a u32 in an OFF4 table) and the next string follows. A name
+       is now read to its length; a UTF-8 table's copy (main 0x0887A940) ends with 0.
+     - **Page headings.** Every page but the first shows where it is under PAUSED ("Move list > Your Bravery
+       attacks", "Gauges > The opponent's gauges", "Leave"), drawn over the game in the space between PAUSED
+       and the first row. The owner asked for PAUSED to move up for it; PAUSED is drawn as part of the panel's
+       own part (the list's +0x4C block, part at +8: moving its x and y at +0x10 and +0x14 moved PAUSED, the rows
+       and the hand together; a row's bar part is placed again each frame), so moving PAUSED alone needs the
+       panel's layout data changed, which is not done.
+     - **The input display** shows presses only: a line is a press of buttons with the stick's direction then
+       (no arrow when neutral), the buttons, how long it was held, and "xN" when the same press came again within
+       a second, so a masher's taps make one line (run d2: four taps of square read "□ x4 133"). The stick alone
+       makes no line. It stays on screen in the pause (gathered only with the pause shut).
+     - **Battle Mode's lit port rows** had a heavy dark edge where the game's lit rows have a thin shadow: a port
+       row's dark label stayed shown on its label part under the lit bar's white copy. It is now hidden while the
+       row is lit (d012_versus_menu.cpp, light_row). The rows' texts are also made as the menu makes its own
+       (main 0x0887D868's fourth argument 0, kept at the text's +0xC) and the bar has the game's second copy at
+       locator 0 (the game's texts table, menu 0x089E6CCE); neither changed the look alone.
+     - **The way out in one step.** Change fighters and Exit Training answer the pause with id 13 instead of
+       Forfeit. The pause answers an id it does not know as it answers Retry: it fades the picture and the
+       music out and hands the id to the battle's events (battle 0x08B1DEF4, then 0x08B1DC94), and 13 calls main
+       0x0888A688, which tears the battle down (FIELD +0x48 = 7) and sets exit slot 2 (callbacks at FIELD
+       +0x744, load-the-menu bytes at +0x750) to main 0x0888A664, the start menu in Battle Mode. Training
+       overrides main 0x0888A688 (called from the battle module): Exit Training fills slots 0 and 1 the same way
+       (the battle takes FIELD +0x50's slot); Change fighters calls main 0x0888A5F4 instead (main 0x0888A5B0 in
+       every slot: Quick Battle's character room on player 1's pick, the Training flag kept). The pressed
+       buttons under a cover (step 2) are gone. Checked: Change fighters landed on Quick Battle's Player Select
+       (e1); Exit Training on Battle Mode's Training row in about three seconds, "Training off" logged (e2).
+     - **The music plays on through a restart** (the owner: it started again from where it was when the fight
+       began). The battle music is an ATRAC stream: main 0x088A0098 runs its stream manager (state at
+       0x089D6C50, 4 playing; slot at 0x089D6C40; open file at 0x089D6C3C); the sound library *0x089DA420 has
+       four players (+0x08..+0x14), the music's the one whose +0x00 is the slot (+0x04 its ATRAC id, +0x40 a
+       read on, +0x44 the file offset of its next data); the mixer thread (main 0x08991D60) names it at the
+       library's +0x8FC when its buffer runs low, and the manager asks the ATRAC context where the next data is
+       (main 0x08992780), seeks when +0x44 is not that offset, reads and adds (main 0x08990680). The snapshot
+       put all of that back. Now a load, when the same track plays as at the fight's start, asks PortableKit to
+       leave the music's ATRAC context as it is (patch 0146: `keep_atrac_through_restore`), and sets the
+       player's +0x44 to no offset after the load, so its next read seeks to where the kept context is. The
+       start's snapshot waits a read or two when a read of the music is on (its data would land in the kept
+       context). Another track, no music, or `D012_TRAINING_KEEP_MUSIC=0`: the music starts again as before
+       (logged with the reason). The player's buffer (a few decoded frames) is not carried over, so up to about
+       90 ms of the music as it was at the fight's start can play at a load. Checked (k1): three Select restarts,
+       the music's ATRAC context decoding on from where it was each time (`D012_TRACE_ATRAC`), its stream read
+       on from the next offset, no ATRAC errors, no silence in an audio dump (`D012_AUDIO_DUMP`). Not checked by
+       ear (the owner's), a restart from the pause, after a knockout, with sound effects or a voice playing at
+       the load, Linux, the Deck, Android.
+     - **No knockouts.** With HP on Normal a knockout used to start the fight again (step 1), which cut short a
+       combo of several HP attacks. Now no fighter is knocked out in Training: the hit's event (battle
+       0x08AF02C0) raises the fighter's maximum HP for every hit, whatever its HP setting, and on Normal a hit
+       that would have left no HP fills it again; the fight goes on, and the hit shows and counts its own damage
+       (logged "P2's HP went to 0 ... filled again"). A lower Max HP than the damage fills it again too on Normal.
+       The winner decision's override (a knockout loads the start's snapshot) stays for any knockout that does
+       not come through a hit. Checked (ko1): Jecht's HP attack on Lightning (1,242 HP), its hits of 7,118 and
+       1,779 left her full, no knockout and no load, the fight on.
+     - **Tests and tools:** D012_TRAINING_CMD now has peekf, poke and pokef; D012_TRACE_TRAINING logs every hit
+       event and every status the pause's list reports.
 8. **Platforms and release.**
    - Windows, Linux (the Deck) and Android. On Android, Start and Select must be on the touch layer.
    - Deck tests go to the test install only, and only when the owner asks.

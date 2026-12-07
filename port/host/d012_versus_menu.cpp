@@ -126,17 +126,18 @@ constexpr std::uint32_t kFont = 0x089D6998u;  // -> the text font
 constexpr std::uint32_t kSaveFlags = 0x089D726Cu;  // -> the save's flag words
 constexpr std::uint32_t kSoundRefused = 4u, kSoundChosen = 1u;
 // The rows' parts, in ids the start menu leaves free (its parts end at 70).
-// Each row's label is on its label part, and the label's copy on its bar part
-// (locator 1: the label as it reads on the lit bar). The game's rows have a
-// third copy (bar, locator 0). The menu's texts array has no free id for
+// Each row's label is on its label part, and two copies of it on its bar part,
+// as the game's rows have them (its texts table, menu 0x089E6CCE: a row's bar
+// takes a text at locator 0 and another at locator 1; without the first, a
+// lit port row read differently from the game's). The menu's texts array has no free id for
 // them: 0x50, which looked free, is the menu's notice ("Received mail from
 // moogles!", menu 0x089E6248), released and made again when one arrives. So
 // the rows' texts are kept apart, in words of their own below the EBOOT,
 // shown and hidden with the first text of Battle Mode's own table, and placed
 // on their parts as the rows' texts table is (place_row_labels). Both rows'
 // help is kept apart too, and put on the help line through those words.
-constexpr std::uint32_t kRowPrivate = 0x08800A80u;  // 9 words; the setup's texts table is at 0x08800B00
-constexpr std::uint32_t kPrivateCount = 9u;
+constexpr std::uint32_t kRowPrivate = 0x08800A80u;  // 12 words; the setup's texts table is at 0x08800B00
+constexpr std::uint32_t kPrivateCount = 12u;
 constexpr std::uint32_t kPartFree = 0x088DA060u;  // (part)
 constexpr std::uint32_t kLayoutFree = 0x088DAB44u;  // (layout), with its parts
 constexpr std::uint32_t kTextFree = 0x0887BA5Cu;  // (text)
@@ -155,22 +156,22 @@ constexpr std::uint32_t kRowParts = 0x08801500u;
 constexpr std::uint32_t kRowRows = 0x08801600u;
 
 // The port's rows: their parts, in ids the start menu leaves free (its parts
-// end at 70); their texts, in the private words (label, the label's copy for
-// the lit bar, help); and their strings, in UTF-16.
+// end at 70); their texts, in the private words (label, the label's copies for
+// the bar at locators 1 and 0, help); and their strings, in UTF-16.
 enum class Kind { Versus, VersusParty, Training };
 struct PortRow {
     Kind kind;
     std::uint32_t label_part, bar_part;
-    std::uint32_t label_text, lit_text, help_text;
+    std::uint32_t label_text, lit_text, bar_text, help_text;
     gaddr label_string, help_string;
     const char *label, *help;
 };
 constexpr PortRow kPortRows[] = {
-    {Kind::Versus, 71u, 72u, 4u, 5u, 0u, 0x08800960u, 0x088009C0u, "Player vs Player (1-on-1)",
+    {Kind::Versus, 71u, 72u, 4u, 5u, 9u, 0u, 0x08800960u, 0x088009C0u, "Player vs Player (1-on-1)",
      "Fight a friend on a second controller, on a split screen."},
-    {Kind::VersusParty, 73u, 74u, 1u, 2u, 3u, 0x08801000u, 0x08801080u, "Player vs Player (Party)",
+    {Kind::VersusParty, 73u, 74u, 1u, 2u, 10u, 3u, 0x08801000u, 0x08801080u, "Player vs Player (Party)",
      "Party battles against a friend on a second controller, on a split screen."},
-    {Kind::Training, 75u, 76u, 6u, 7u, 8u, 0x08801400u, 0x08801440u, "Training",
+    {Kind::Training, 75u, 76u, 6u, 7u, 11u, 8u, 0x08801400u, 0x08801440u, "Training",
      "Practise your moves against an opponent, in a battle that never ends."},
 };
 constexpr std::uint32_t kPortRowCount = sizeof kPortRows / sizeof kPortRows[0];
@@ -237,8 +238,12 @@ void write_utf16(Guest *g, gaddr at, const char *text) {
     }
 }
 
+// A text of the port's own, made as the menu makes its texts from messages
+// (main 0x0887AD78: the fourth argument 0, which main 0x0887B820 keeps at the
+// text's +0xC; with 0xFFFFFFFF a lit row's label had a heavy dark edge where
+// the game's own rows have a thin shadow).
 std::uint32_t text_from_string(Guest *g, gaddr string) {
-    const std::uint32_t text = g_call8(g, kTextFromString, g_ld32(g, kFont), 0u, string, 0xFFFFFFFFu, 0u, 0u, 0u, 0u);
+    const std::uint32_t text = g_call8(g, kTextFromString, g_ld32(g, kFont), 0u, string, 0u, 0u, 0u, 0u, 0u);
     if (text != 0u) {
         g_call1(g, kTextSetUp, text);
         g_st32(g, text + 0x10u, g_ld32(g, text + 0x10u) & ~0x400u);  // hidden, as the menu makes its own
@@ -315,24 +320,28 @@ void make_row(Guest *g, gaddr menu) {
             g_st32(g, part + 0x38u, 0u);
         }
     }
-    // A label and its copy for the lit bar.
-    const auto label_pair = [&](gaddr string, gaddr where, std::uint32_t label_id, std::uint32_t lit_id) {
+    // A label and its two copies for the bar.
+    const auto label_pair = [&](gaddr string, gaddr where, std::uint32_t label_id, std::uint32_t lit_id,
+                                std::uint32_t bar_id) {
         const std::uint32_t label = text_from_string(g, string);
         g_st32(g, where + 4u * label_id, label);
-        const std::uint32_t copy = label != 0u ? g_call1(g, kTextCopy, label) : 0u;
-        if (copy != 0u) {
-            g_call1(g, kTextSetUp, copy);
-            g_st32(g, copy + 0x10u, g_ld32(g, copy + 0x10u) & ~0x400u);
+        for (const std::uint32_t id : {lit_id, bar_id}) {
+            const std::uint32_t copy = label != 0u ? g_call1(g, kTextCopy, label) : 0u;
+            if (copy != 0u) {
+                g_call1(g, kTextSetUp, copy);
+                g_st32(g, copy + 0x10u, g_ld32(g, copy + 0x10u) & ~0x400u);
+            }
+            g_st32(g, where + 4u * id, copy);
         }
-        g_st32(g, where + 4u * lit_id, copy);
     };
     for (std::uint32_t i = 0; i < s.count; ++i) {
         const PortRow &r = kPortRows[s.shown[i]];
         write_utf16(g, r.label_string, r.label);
         write_utf16(g, r.help_string, r.help);
-        label_pair(r.label_string, kRowPrivate, r.label_text, r.lit_text);
-        for (const auto &[id, part, locator] :
-             {std::tuple{r.label_text, r.label_part, 0u}, std::tuple{r.lit_text, r.bar_part, 1u}}) {
+        label_pair(r.label_string, kRowPrivate, r.label_text, r.lit_text, r.bar_text);
+        for (const auto &[id, part, locator] : {std::tuple{r.label_text, r.label_part, 0u},
+                                                std::tuple{r.bar_text, r.bar_part, 0u},
+                                                std::tuple{r.lit_text, r.bar_part, 1u}}) {
             const gaddr text = g_ld32(g, kRowPrivate + 4u * id);
             if (text == 0u) continue;
             g_call8(g, kTextAttach, parts, kRowPrivate, id, 9u, part, locator, 0u, 0u);
@@ -575,9 +584,17 @@ void run_cursor(Guest *g, const decomp::CallState &in, GuestRegs &) {
 }
 
 // A row's highlight, as menu 0x089E56F8 lights a row and puts it out.
-void light_row(Guest *g, std::uint32_t bar_id, bool lit) {
+// While a row is lit its label (the dark text on the label part) is hidden:
+// under the lit bar's white text it read as a heavy dark edge, where the
+// game's own lit rows have a thin shadow (the owner, 7 December).
+void light_row(Guest *g, std::uint32_t bar_id, std::uint32_t label_id, bool lit) {
     const gaddr bar = g_ld32(g, state().menu + kStateParts + 4u * bar_id);
     if (bar == 0u) return;
+    const gaddr label = g_ld32(g, kRowPrivate + 4u * label_id);
+    if (label != 0u) {
+        const std::uint32_t flags = g_ld32(g, label + 0x10u);
+        g_st32(g, label + 0x10u, lit ? flags & ~0x400u : flags | 0x400u);
+    }
     if (lit) {
         g_call3(g, kPartAnimate, bar, 0xFu, 0u);
         g_st16(g, bar + 0xEu, 0x10u);
@@ -612,7 +629,7 @@ bool swap_row_help(Guest *g, const decomp::CallState &in, gaddr text, bool shown
             const std::uint32_t flags = g_ld32(g, help + 0x10u);
             g_st32(g, help + 0x10u, shown ? flags | 0x400u : flags & ~0x400u);
         }
-        light_row(g, r.bar_part, shown);
+        light_row(g, r.bar_part, r.label_text, shown);
         if (trace) std::printf("[versus-menu] row %u's help %s (cursor on row %u)\n", at, shown ? "shown" : "hidden", row);
     }
     if (!shown) swap_shown = -1;
@@ -629,7 +646,7 @@ void row_labels_follow(Guest *g, gaddr text, bool shown) {
     static const bool trace = std::getenv("D012_TRACE_VERSUS_MENU") != nullptr;
     for (std::uint32_t i = 0; i < s.count; ++i) {
         const PortRow &r = kPortRows[s.shown[i]];
-        for (const std::uint32_t id : {r.label_text, r.lit_text}) {
+        for (const std::uint32_t id : {r.label_text, r.bar_text, r.lit_text}) {
             const gaddr label = g_ld32(g, kRowPrivate + 4u * id);
             if (label == 0u) continue;
             const std::uint32_t flags = g_ld32(g, label + 0x10u);
@@ -899,8 +916,9 @@ void place_row_labels(Guest *g, gaddr parts, gaddr table) {
     if (table != kRowTexts || s.menu == 0u || parts != s.menu + kStateParts || !menu_resident(g)) return;
     for (std::uint32_t i = 0; i < s.count; ++i) {
         const PortRow &r = kPortRows[s.shown[i]];
-        for (const auto &[id, part, locator] :
-             {std::tuple{r.label_text, r.label_part, 0u}, std::tuple{r.lit_text, r.bar_part, 1u}}) {
+        for (const auto &[id, part, locator] : {std::tuple{r.label_text, r.label_part, 0u},
+                                                std::tuple{r.bar_text, r.bar_part, 0u},
+                                                std::tuple{r.lit_text, r.bar_part, 1u}}) {
             const gaddr text = g_ld32(g, kRowPrivate + 4u * id);
             if (text != 0u && g_ld32(g, parts + 4u * part) != 0u) g_call4(g, kPlaceText, parts, part, locator, text);
         }
