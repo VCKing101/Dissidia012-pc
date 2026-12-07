@@ -564,6 +564,14 @@ void run_cursor(Guest *g, const decomp::CallState &in, GuestRegs &) {
     g_call1(g, kCursorClamp, cursor);
     if ((versus::active() || training::active()) && from(in, kSetupStart, kSetupStart + kSetupStartSize))
         show_player2_level(g, cursor);
+    // D012_TRACE_MENU_TABLES=1: each cursor set up, with its caller.
+    static const bool trace = [] {
+        const char *text = std::getenv("D012_TRACE_MENU_TABLES");
+        return text != nullptr && *text != '\0' && std::strcmp(text, "0") != 0;
+    }();
+    if (trace)
+        std::printf("[menu-trace] cursor 0x%08X row %u a2 %u last %d t0 %u t1 %u from 0x%08X\n", cursor, in.gpr[5],
+                    in.gpr[6], last, in.gpr[8], in.gpr[9], in.gpr[31]);
 }
 
 // A row's highlight, as menu 0x089E56F8 lights a row and puts it out.

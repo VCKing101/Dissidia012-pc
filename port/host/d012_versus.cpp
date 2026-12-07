@@ -263,6 +263,15 @@ Room read_room(psprecomp::GuestMemory &memory) {
     return {true, work, memory.load32(work + kRoomState), memory.load32(work + kRoomFlags), memory.load32(work + 0x914u)};
 }
 
+} // namespace
+
+int room_state(psprecomp::GuestMemory &memory) {
+    const Room room = read_room(memory);
+    return room.present ? static_cast<int>(room.state) : -1;
+}
+
+namespace {
+
 // The setup screen's result (rules::kSetupCustomize), or 0 with no setup.
 std::uint32_t setup_result(psprecomp::GuestMemory &memory, const Room &room) {
     if (!room.present) return 0u;

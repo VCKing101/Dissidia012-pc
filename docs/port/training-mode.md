@@ -71,10 +71,11 @@ above has.
 
 ### 3.2 The pause menu
 
-Start opens the Training menu in place of the game's pause. It has these pages: **Opponent**, **Gauges**,
-**Display**, **Recording**, **Position**, **Move list**, **Change fighters** and **Exit Training**. The battle
-stays visible behind it. Every page has **Restore defaults**. Settings are kept between runs. This is the order
-most of the games above use.
+Training's options are rows in the game's own pause menu (PAUSED), which keeps the battle visible around it: the
+owner's choice on 7 December, over a full-screen menu of the port's own. Its pages are **Opponent**, **Gauges**,
+**Display**, **Recording**, **Position**, **Move list**, **Change fighters** and **Exit Training**. Every page has
+**Restore defaults**. Settings are kept between runs. This is the order most of the games above use. The game's
+list holds seven rows at most (7.3 step 2), so pages open as lists of their own in the same panel.
 
 ### 3.3 Opponent
 
@@ -289,15 +290,37 @@ rather than writes every frame.
      local versus off Training overrides it itself. Checked: two knockouts of player 1 and one of the opponent, each
      back to the fight's start with the fight going on; a rematch saves a new snapshot. This is the plan's "HP on
      Normal" (3.4); Infinite and Refill (step 4) need the damage stopped before the hit decides the knockout.
-2. **The Training menu.**
-   - Start in a Training battle is removed from both pads' input before the game sees it, the way `pause_reads`
-     changes buttons, so the game's pause does not open.
-   - The port opens its Training menu as a modal over the frozen battle. `ui::wait_over_game` and the `Paused` scope
-     (PortableKit patches 0109-0110) stop guest code, sound and interpolation.
-   - Its pages are Opponent, Gauges, Display, Position, Move list, Change fighters and Exit Training, each with
-     Restore defaults. Change fighters and Exit Training leave the way the game's own Forfeit does, through "Return
-     to Battle Setup" (7.2). If the port's menu rows cannot be used inside the modal, a PortableKit patch adds that.
-   - The Esc menu stays as it is.
+2. **The Training menu: rows in the game's pause.** Built 6 December as a full-screen menu of the port's own
+   (runs t7 to t9); rebuilt 7 December, at the owner's word, as rows in the game's own pause (runs p1 to p7).
+   - **The game's pause** is its list widget (main 0x088D7xxx) on the battle manager (FIELD). Battle 0x08B1EBE8
+     (pause, pad, row) clears the list (FIELD +0x230), adds the rows of the battle's mode (main 0x088D72E8: list,
+     row id, help message, two callbacks, a flag; seven rows at most, 0x44 bytes each from list +0x60, the count at
+     list +0x23C), finishes it (main 0x088D73B4) and opens it on a row. Quick Battle's rows: 0 Return to Game, 1
+     Retry, 2 Forfeit (help messages 0x13 to 0x15). A row's label is the message of its id, made by main
+     0x088D8FD0 through main 0x0887A3C8; its help is made the same way from the help line (main 0x088CD754).
+     Battle 0x08B1F538 answers a choice: the list's status (main 0x088D75D4: 1 chosen, 2 backed out) and the
+     chosen id (main 0x088D75F0); 0 closes the pause, 2 and 4 open the forfeit question, and an id it does not know
+     is a retry. The AP Chance band is FIELD +0xB0, shown by main 0x088CCD50 from battle 0x08B1DED8. (The pause at
+     battle 0x08B20050 to 0x08B20834, with Return to Game and Forfeit only, is Communication Mode's.)
+   - **In a Training battle** the pause reads **Return to Game**, **Retry**, **Change fighters**, **Exit Training**:
+     as the list is finished, Forfeit is left out, Retry's help becomes "Start the fight again from where it
+     began.", and Training's rows are added (ids 0x80 on, help 0x90 on). Their labels and help are texts the port
+     makes from its own strings, for the list's label and help line only (`run_label`). The AP Chance band is not
+     shown: a Training battle gives no AP.
+   - **Retry** loads the fight's snapshot at once and answers as Return to Game. **Change fighters** and **Exit
+     Training** answer as Forfeit: the game's question opens under a cover ("Back to the character select...",
+     "Leaving Training..."), and the way out presses for the player: left and Cross (YES); once the battle is in
+     its menu after the fight (phase 14), Cross (Return to Battle Setup); then Circle until the character room is
+     at the opponent's pick (states 8 to 11), at player 1's (4 to 7), and for Exit Training out of the room
+     (`versus::room_state`). The menus' presses repeat every second while the game is not yet where they lead (run
+     t8: the menu after the fight takes input only some time after its phase begins); each step gives up after
+     30 s and hands the pad back.
+   - Checked (p7): the rows and their help, no AP Chance band, Retry back to the fight's start, Change fighters to
+     Player Select, a new fight with its own snapshot, Exit Training to Battle Mode on the Training row, and a
+     plain Quick Battle's pause as the game has it.
+   - With four rows taken, three are left for the pages (steps 3 to 7): a page opens as a list of its own in the
+     same panel, with Back, as the list can be cleared and filled again while the pause is open.
+   - Settings kept between runs and Restore defaults come with the first page that has settings (step 3).
 3. **The opponent.**
    - **Dummy:** AI mode 1 through battle 0x08B2F2E4, and an idle pad fed to raw pad 1 each read (`feed_raw_pad1`,
      `d012_versus.cpp:410-421`). The "Jump again on landing" stance presses Cross when the dummy lands.
