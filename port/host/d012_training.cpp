@@ -51,7 +51,9 @@
 #include "psprecomp/runtime.hpp"
 
 #if defined(PORTABLEKIT_HAS_RENDERER)
+#include "d012_button_prompts.hpp"
 #include "imgui.h"
+#include "input/bindings.hpp"
 #include "ui/ui.hpp"
 #endif
 
@@ -66,6 +68,7 @@
 #include <filesystem>
 #include <fstream>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <span>
 #include <sstream>
@@ -124,7 +127,7 @@ std::uint32_t as_bits(float f) {
 }
 
 enum class Leave { None, Exit, Change };
-enum class Page { Top, Opponent, Gauges, YourGauges, TheirGauges };
+enum class Page { Top, Opponent, Gauges, YourGauges, TheirGauges, Display, Leave };
 
 struct State {
     bool chosen = false;
@@ -137,8 +140,11 @@ struct State {
     // and the row it opened on.
     bool pause_held = false;
     std::int32_t pause_row = 0;
-    // The opponent: raw pad 1 fed, the player's last motion, the dummy's press.
+    // The opponent: raw pad 1 fed (and with what, for the input display), the
+    // player's last motion, the dummy's press.
     bool fed = false;
+    std::uint32_t fed_buttons = 0;
+    std::uint8_t fed_lx = 0x80u, fed_ly = 0x80u;
     std::int32_t player_motion = -1;
     std::uint32_t press = 0;
     unsigned press_reads = 0, jump_reads = 0, jump_wait = 0, calm_reads = 0;
@@ -425,6 +431,9 @@ enum class Hp { Normal, Refill, Infinite };
 enum class Refill { RightAway, ComboEnds, OnReset };
 // Where the fighters start (3.6).
 enum class Start { Normal, Swapped };
+// What is drawn over the fight (3.5).
+enum class Inputs { Off, You, Opponent, Both };
+enum class Damage { On, Off };
 
 struct Gauges {
     Hp hp = Hp::Normal;
@@ -445,6 +454,8 @@ struct Settings {
     CpuType type = CpuType::Random;
     Gauges gauges[2];  // yours, the opponent's
     Start start = Start::Normal;
+    Inputs inputs = Inputs::You;
+    Damage damage = Damage::On;
 };
 
 constexpr const char *kControlNames[] = {"Dummy", "CPU", "Controller 2"};
@@ -523,6 +534,14 @@ constexpr const char *kStartNames[] = {"Normal", "Swapped"};
 constexpr const char *kStartKeys[] = {"normal", "swapped"};
 constexpr const char *kStartHelps[] = {"The fighters start where the stage puts them.",
                                        "The fighters start in each other's places."};
+constexpr const char *kInputsNames[] = {"Off", "You", "Opponent", "Both"};
+constexpr const char *kInputsKeys[] = {"off", "you", "opponent", "both"};
+constexpr const char *kInputsHelps[] = {"No input display.", "Your inputs, on the left.",
+                                        "The opponent's inputs, on the right (not the CPU's).",
+                                        "Your inputs on the left, the opponent's on the right."};
+constexpr const char *kDamageNames[] = {"On", "Off"};
+constexpr const char *kDamageKeys[] = {"on", "off"};
+constexpr const char *kDamageHelps[] = {"Your hits' Bravery and HP damage, at the top right.", "No damage info."};
 
 // ---- Training's rows in the pause, on pages ------------------------------------
 //
@@ -540,9 +559,10 @@ constexpr std::int32_t kRowDefaults = 0x88, kRowBack = 0x89;
 constexpr std::int32_t kRowGauges = 0x8A, kRowYourGauges = 0x8B, kRowTheirGauges = 0x8C;
 constexpr std::int32_t kRowHp = 0x8D, kRowMaxHp = 0x8E, kRowBravery = 0x8F, kRowEx = 0x90, kRowAssist = 0x91;
 constexpr std::int32_t kRowRefill = 0x92, kRowStart = 0x93;
-constexpr std::int32_t kFirstRow = 0x80, kLastRow = 0x93;
+constexpr std::int32_t kRowDisplay = 0x94, kRowLeave = 0x95, kRowInputs = 0x96, kRowDamage = 0x97;
+constexpr std::int32_t kFirstRow = 0x80, kLastRow = 0x97;
 constexpr std::int32_t kHelpRetry = 0x9F;
-constexpr std::int32_t kHelpOf = 0x20;  // a page row's help is its id + 0x20 (0xA0 to 0xB3)
+constexpr std::int32_t kHelpOf = 0x20;  // a page row's help is its id + 0x20 (0xA0 to 0xB7)
 
 // A setting's row. Its help has an id for each value (from `help`, all past
 // the rows' own), as the help line asks again only when the id changes. A
@@ -578,9 +598,11 @@ constexpr Option kOptions[] = {
     D012_OPTION(kRowAssist, "Assist gauge", "assist", Assist, 0xEE, true),
     D012_OPTION(kRowRefill, "Refill", "refill", Refill, 0xF3, true),
     D012_OPTION(kRowStart, "Start", "training.start", Start, 0xF6, false),
+    D012_OPTION(kRowInputs, "Input display", "training.input_display", Inputs, 0xF8, false),
+    D012_OPTION(kRowDamage, "Damage info", "training.damage_info", Damage, 0xFC, false),
 };
 #undef D012_OPTION
-constexpr std::int32_t kLastHelp = 0xF7;
+constexpr std::int32_t kLastHelp = 0xFD;
 constexpr const char *kGaugeKeys[] = {"training.gauges.you.", "training.gauges.opponent."};
 
 const Option *option_of_row(std::int32_t row) {
@@ -611,6 +633,8 @@ int value_of(const Settings &s, std::int32_t row, int side) {
     case kRowAssist: return g.assist;
     case kRowRefill: return static_cast<int>(g.refill);
     case kRowStart: return static_cast<int>(s.start);
+    case kRowInputs: return static_cast<int>(s.inputs);
+    case kRowDamage: return static_cast<int>(s.damage);
     default: return 0;
     }
 }
@@ -630,6 +654,8 @@ void set_value(Settings &s, std::int32_t row, int side, int v) {
     case kRowAssist: g.assist = v; break;
     case kRowRefill: g.refill = static_cast<Refill>(v); break;
     case kRowStart: s.start = static_cast<Start>(v); break;
+    case kRowInputs: s.inputs = static_cast<Inputs>(v); break;
+    case kRowDamage: s.damage = static_cast<Damage>(v); break;
     default: break;
     }
 }
@@ -673,11 +699,13 @@ void save_settings() {
 
 // The pages: their rows (seven at most, as the list takes), the page Back
 // goes to, and the row it lands on there.
-constexpr std::int32_t kTopRows[] = {kRowStart, kRowOpponent, kRowGauges, kRowChange, kRowExit};
+constexpr std::int32_t kTopRows[] = {kRowStart, kRowOpponent, kRowGauges, kRowDisplay, kRowLeave};
 constexpr std::int32_t kOpponentRows[] = {kRowControl, kRowStance,   kRowDefence, kRowStrength,
                                           kRowType,    kRowDefaults, kRowBack};
 constexpr std::int32_t kGaugesRows[] = {kRowYourGauges, kRowTheirGauges, kRowDefaults, kRowBack};
 constexpr std::int32_t kFighterRows[] = {kRowHp, kRowMaxHp, kRowBravery, kRowEx, kRowAssist, kRowRefill, kRowBack};
+constexpr std::int32_t kDisplayRows[] = {kRowInputs, kRowDamage, kRowDefaults, kRowBack};
+constexpr std::int32_t kLeaveRows[] = {kRowChange, kRowExit, kRowBack};
 
 std::span<const std::int32_t> page_rows(Page page) {
     switch (page) {
@@ -685,6 +713,8 @@ std::span<const std::int32_t> page_rows(Page page) {
     case Page::Gauges: return kGaugesRows;
     case Page::YourGauges:
     case Page::TheirGauges: return kFighterRows;
+    case Page::Display: return kDisplayRows;
+    case Page::Leave: return kLeaveRows;
     default: return kTopRows;
     }
 }
@@ -695,6 +725,8 @@ Page parent_of(Page page, std::int32_t &row) {
     case Page::Gauges: row = kRowGauges; return Page::Top;
     case Page::YourGauges: row = kRowYourGauges; return Page::Gauges;
     case Page::TheirGauges: row = kRowTheirGauges; return Page::Gauges;
+    case Page::Display: row = kRowDisplay; return Page::Top;
+    case Page::Leave: row = kRowLeave; return Page::Top;
     default: row = kRowOpponent; return Page::Top;
     }
 }
@@ -715,6 +747,8 @@ std::optional<std::string> pause_text(std::int32_t id, Page page) {
     case kRowGauges: return "Gauges";
     case kRowYourGauges: return "Your gauges";
     case kRowTheirGauges: return "The opponent's gauges";
+    case kRowDisplay: return "Display";
+    case kRowLeave: return "Leave";
     case kRowDefaults: return "Restore defaults";
     case kRowBack: return "Back";
     case kHelpRetry: return "Start the fight again. Select does the same.";
@@ -724,6 +758,8 @@ std::optional<std::string> pause_text(std::int32_t id, Page page) {
     case kRowGauges + kHelpOf: return "HP, Bravery, EX and Assist, for each fighter.";
     case kRowYourGauges + kHelpOf: return "Your HP, Bravery, EX and Assist.";
     case kRowTheirGauges + kHelpOf: return "The opponent's HP, Bravery, EX and Assist.";
+    case kRowDisplay + kHelpOf: return "The input display and damage info.";
+    case kRowLeave + kHelpOf: return "Change fighters, or exit Training.";
     case kRowDefaults + kHelpOf: return "Set this page back as it first was.";
     case kRowBack + kHelpOf: return "Back to the previous menu.";
     default: break;
@@ -738,9 +774,10 @@ std::int32_t help_of(std::int32_t row, Page page) {
 }
 
 // A message's string, in UTF-16 below the EBOOT (main's labyrinth rows are at
-// 0x08803800): a label's 0x40 bytes (20 rows from 0x08802400), a help's 0x80
-// (one for each row's, whatever its value, then Retry's: 21 from 0x08802900).
-constexpr std::uint32_t kLabelStrings = 0x08802400u, kHelpStrings = 0x08802900u;
+// 0x08803800): a label's 0x40 bytes (24 rows from 0x08802400), a help's 0x80
+// (one for each row's, whatever its value, then Retry's: 25 from 0x08802A00,
+// to 0x08803680).
+constexpr std::uint32_t kLabelStrings = 0x08802400u, kHelpStrings = 0x08802A00u;
 
 gaddr pause_string(std::int32_t id) {
     if (id >= kFirstRow && id <= kLastRow) return kLabelStrings + static_cast<std::uint32_t>(id - kFirstRow) * 0x40u;
@@ -984,6 +1021,14 @@ void run_status(Guest *g, const decomp::CallState &in, GuestRegs &out) {
             t.page = Page::Gauges;
             row = kRowYourGauges;
             break;
+        case kRowDisplay:
+            t.page = Page::Display;
+            row = kRowInputs;
+            break;
+        case kRowLeave:
+            t.page = Page::Leave;
+            row = kRowChange;
+            break;
         case kRowYourGauges:
         case kRowTheirGauges:
             t.page = id == kRowYourGauges ? Page::YourGauges : Page::TheirGauges;
@@ -994,6 +1039,9 @@ void run_status(Guest *g, const decomp::CallState &in, GuestRegs &out) {
             if (t.page == Page::Gauges) {
                 s.gauges[0] = defaults.gauges[0];
                 s.gauges[1] = defaults.gauges[1];
+            } else if (t.page == Page::Display) {
+                s.inputs = defaults.inputs;
+                s.damage = defaults.damage;
             } else {
                 s.control = defaults.control;
                 s.stance = defaults.stance;
@@ -1259,6 +1307,8 @@ void feed_opponent(psprecomp::GuestMemory &m, State &t, std::uint32_t one, std::
             m.store32(kRawPad1 + kRawMode, 0u);
             t.fed = false;
         }
+        t.fed_buttons = 0u;
+        t.fed_lx = t.fed_ly = 0x80u;
         if (fighting) {
             const std::uint32_t ai = m.load32(two + kFighterAi);
             if (ram(ai)) {
@@ -1287,6 +1337,9 @@ void feed_opponent(psprecomp::GuestMemory &m, State &t, std::uint32_t one, std::
     m.store8(kRawPad1 + kRawStick + 1u, ly);
     m.store32(kRawPad1 + kRawMode, 1u);
     t.fed = true;
+    t.fed_buttons = buttons;
+    t.fed_lx = lx;
+    t.fed_ly = ly;
 }
 
 // ---- The gauges (7.3 step 4) -----------------------------------------------------
@@ -1379,35 +1432,76 @@ void apply_gauges(psprecomp::GuestMemory &m, State &t, std::uint32_t one, std::u
 constexpr std::uint32_t kHitEvent = 0x08AF02C0u;
 constexpr std::uint32_t kHitRoom = 0x10000000u;
 
+// Damage info's notes of the hits on the opponent (below).
+void note_hp_hit(std::int32_t dealt);
+void note_event(std::uint32_t kind);
+
 void run_hit_event(Guest *g, const decomp::CallState &in, GuestRegs &out) {
     const std::uint32_t kind = in.gpr[5];
     gaddr status = 0u;
     std::uint32_t max = 0u;
+    std::int32_t before = 0;
+    int side = -1;
     Hp hp = Hp::Normal;
-    if (active() && (kind == 0x1Du || kind == 0x0Au || kind == 0x0Bu) && ram(in.gpr[6])) {
+    if (active() && ram(in.gpr[6])) {
         const gaddr target = g_ld32(g, in.gpr[6]);
         const gaddr field = g_ld32(g, kBattleManager);
-        const int side = !ram(field) || !ram(target) ? -1
-                         : target == g_ld32(g, field + 0x38u) ? 0
-                         : target == g_ld32(g, field + 0x3Cu) ? 1
-                                                               : -1;
-        if (side >= 0) hp = settings().gauges[side].hp;
-        if (hp != Hp::Normal) {
+        side = !ram(field) || !ram(target) ? -1
+               : target == g_ld32(g, field + 0x38u) ? 0
+               : target == g_ld32(g, field + 0x3Cu) ? 1
+                                                     : -1;
+        if (side == 1) note_event(kind);
+        if (side >= 0 && (kind == 0x1Du || kind == 0x0Au || kind == 0x0Bu)) {
+            hp = settings().gauges[side].hp;
             status = g_ld32(g, target + kStatus);
-            if (ram(status)) {
+            if (!ram(status)) status = 0u;
+        }
+        if (status != 0u) {
+            before = g_ld32s(g, status + kDamage);
+            if (hp != Hp::Normal) {
                 max = g_ld32(g, status + kMaxHp);
                 g_st32(g, status + kMaxHp, max + kHitRoom);
+            }
+        }
+    }
+    // D012_TRACE_TRAINING: every event on a fighter, with both fighters'
+    // Bravery and HP damage around it.
+    gaddr trace_target = 0u, trace_other = 0u;
+    std::int32_t trace_before[4] = {};
+    const auto trace_read = [&](std::int32_t *v) {
+        v[0] = g_ld16s(g, g_ld32(g, trace_target + kStatus) + kBraveryField);
+        v[1] = g_ld32s(g, g_ld32(g, trace_target + kStatus) + kDamage);
+        v[2] = g_ld16s(g, g_ld32(g, trace_other + kStatus) + kBraveryField);
+        v[3] = g_ld32s(g, g_ld32(g, trace_other + kStatus) + kDamage);
+    };
+    if (tracing() && active() && ram(in.gpr[6])) {
+        const gaddr field = g_ld32(g, kBattleManager);
+        const gaddr target = g_ld32(g, in.gpr[6]);
+        if (ram(field) && ram(target) && (target == g_ld32(g, field + 0x38u) || target == g_ld32(g, field + 0x3Cu))) {
+            trace_target = target;
+            trace_other = g_ld32(g, field + (target == g_ld32(g, field + 0x38u) ? 0x3Cu : 0x38u));
+            if (ram(g_ld32(g, trace_target + kStatus)) && ram(trace_other) && ram(g_ld32(g, trace_other + kStatus))) {
+                trace_read(trace_before);
             } else {
-                status = 0u;
+                trace_target = 0u;
             }
         }
     }
     GuestRegs regs = regs_of(in);
     decomp::call_original(g, kHitEvent, regs);
     out.v0 = regs.v0;
+    if (trace_target != 0u) {
+        std::int32_t after[4] = {};
+        trace_read(after);
+        std::printf("[training] hit event kind 0x%X on P%d: its Bravery %d->%d, HP damage %d->%d; the other's Bravery %d->%d\n",
+                    kind, trace_target == g_ld32(g, g_ld32(g, kBattleManager) + 0x38u) ? 1 : 2, trace_before[0], after[0],
+                    trace_before[1], after[1], trace_before[2], after[2]);
+    }
     if (status == 0u) return;
-    g_st32(g, status + kMaxHp, max);
     const std::int32_t damage = g_ld32s(g, status + kDamage);
+    if (side == 1 && kind == 0x1Du && damage > before) note_hp_hit(damage - before);
+    if (hp == Hp::Normal) return;
+    g_st32(g, status + kMaxHp, max);
     if (hp == Hp::Infinite) {
         g_st32(g, status + kDamage, 0u);
     } else if (damage >= static_cast<std::int32_t>(max)) {
@@ -1472,6 +1566,520 @@ void swap_sides(psprecomp::GuestMemory &m) {
     }
 }
 
+// ---- On screen: the input display and damage info (7.3 step 6) --------------------
+//
+// Gathered at each pad read of the fight (once its snapshot is saved, in phase
+// 0) with the pause shut, and drawn over the game (add_game_overlay) while
+// that holds. A pad read is a battle update, 30 to a second of game time (the
+// motion clock moves 2 of its 60 frames at each: d012_jecht_timing.cpp), so a
+// line's time is its reads at 1000/30 ms.
+//
+// The input display: your column from the game's pad record
+// (input::current().player1), the opponent's from what Training fed it as the
+// Dummy or Controller 2 (feed_opponent); the CPU uses no pad, so its column
+// stays empty. A new line starts at each change of the stick's direction (8
+// ways and none, the d-pad with it) or of the buttons (Start and Select left
+// out), newest on top.
+//
+// Damage info, for your hits on the opponent, from the hits' events
+// (run_hit_event; run s10). Each Bravery hit sends the opponent kind 0x11, an
+// HP hit kind 0x1D (its HP damage is made in that event), a Brave Break kind
+// 0xF. The Bravery has moved before the events, so a Bravery hit's damage is
+// read at the next pad read: what the opponent lost, or, once it is broken
+// (it has none to lose), what you gained; the break's bonus comes later with
+// no hit. The gauges are read before Training writes them, against what they
+// were after its last writes. A combo is the hits until the opponent has been
+// out of a hit's reaction (motions 500 to 999) for kComboGapReads; EX and
+// Assist gained are rises of your gauges (10,000 full) during it. The best
+// combo is the one with the most damage, Bravery and HP together.
+constexpr std::uint32_t kEventBraveryHit = 0x11u, kEventHpHit = 0x1Du, kEventBraveBreak = 0x0Fu;
+constexpr float kMsPerRead = 1000.0f / 30.0f;
+constexpr std::size_t kInputLines = 16u;
+constexpr unsigned kComboGapReads = 10u;
+constexpr std::uint32_t kDpadUp = 0x0010u, kDpadRight = 0x0020u, kDpadDown = 0x0040u, kDpadLeft = 0x0080u;
+constexpr std::uint32_t kTriangle = 0x1000u, kSquare = 0x8000u, kL = 0x0100u;
+constexpr std::uint32_t kShownButtons = kTriangle | kCircle | kCross | kSquare | kL | kR;
+constexpr int kStickDead = 40;  // of 128 from the stick's centre
+
+struct InputLine {
+    int dir = 5;  // as on a number pad: 8 up, 6 right, 5 none
+    std::uint32_t buttons = 0;
+    std::uint32_t reads = 0;
+};
+
+struct Combo {
+    int hits = 0;
+    std::int32_t brave = 0;
+    std::int32_t hp = 0;
+    bool brave_break = false;
+    float ex = 0.0f;
+    float assist = 0.0f;
+    std::int32_t damage() const { return brave + hp; }
+};
+
+// The game thread's part.
+struct Track {
+    std::vector<InputLine> lines[2];  // newest first
+    bool primed = false;
+    std::int32_t brave = 0;  // the opponent's, after Training's writes
+    std::int32_t my_brave = 0;
+    float ex = 0.0f, assist = 0.0f;  // yours
+    bool reacting = false;  // the opponent, at the last read
+    bool in_combo = false;
+    unsigned quiet = 0;
+    // Bravery hits and a Brave Break on the opponent since the last read.
+    int bravery_hits = 0;
+    bool brave_break = false;
+    Combo combo, best;
+    bool has_combo = false, has_best = false, has_hit = false;
+    bool hit_hp = false;
+    std::int32_t hit = 0;
+};
+
+Track &track() {
+    static Track t;
+    return t;
+}
+
+// What the overlay draws, copied for the frame that draws it.
+struct Shown {
+    bool visible = false;
+    Inputs inputs = Inputs::You;
+    bool damage = true;
+    bool assist = false;  // you have an assist
+    std::vector<InputLine> lines[2];
+    bool has_hit = false, hit_hp = false;
+    std::int32_t hit = 0;
+    bool has_combo = false, combo_live = false, has_best = false;
+    Combo combo, best;
+};
+
+std::mutex &shown_lock() {
+    static std::mutex m;
+    return m;
+}
+
+Shown &shown() {
+    static Shown s;
+    return s;
+}
+
+int stick_dir(std::uint32_t buttons, std::uint8_t lx, std::uint8_t ly) {
+    int x = static_cast<int>(lx) - 128, y = static_cast<int>(ly) - 128;
+    if (x * x + y * y < kStickDead * kStickDead) x = y = 0;
+    int h = x > 0 ? 1 : x < 0 ? -1 : 0, v = y > 0 ? -1 : y < 0 ? 1 : 0;
+    if (h != 0 && v != 0) {
+        // Within 22.5 degrees of an axis: that axis alone.
+        const int ax = std::abs(x), ay = std::abs(y);
+        if (ay * 1000 < ax * 414) v = 0;
+        if (ax * 1000 < ay * 414) h = 0;
+    }
+    if (buttons & kDpadLeft) h = -1;
+    if (buttons & kDpadRight) h = 1;
+    if (buttons & kDpadUp) v = 1;
+    if (buttons & kDpadDown) v = -1;
+    return 5 + h + 3 * v;
+}
+
+void add_input(std::vector<InputLine> &lines, int dir, std::uint32_t buttons) {
+    buttons &= kShownButtons;
+    if (!lines.empty() && lines.front().dir == dir && lines.front().buttons == buttons) {
+        ++lines.front().reads;
+        return;
+    }
+    lines.insert(lines.begin(), InputLine{dir, buttons, 1u});
+    if (lines.size() > kInputLines) lines.pop_back();
+}
+
+void end_combo(Track &d) {
+    if (!d.in_combo) return;
+    d.in_combo = false;
+    if (!d.has_best || d.combo.damage() > d.best.damage()) {
+        d.best = d.combo;
+        d.has_best = true;
+    }
+}
+
+void start_hit(Track &d) {
+    if (d.in_combo) return;
+    d.combo = Combo{};
+    d.in_combo = true;
+    d.has_combo = true;
+}
+
+// An HP attack's damage on the opponent, from the hit's event.
+void note_hp_hit(std::int32_t dealt) {
+    Track &d = track();
+    start_hit(d);
+    d.combo.hp += dealt;
+    ++d.combo.hits;
+    d.quiet = 0u;
+    d.has_hit = true;
+    d.hit_hp = true;
+    d.hit = dealt;
+}
+
+// A hit's event on the opponent (run_hit_event).
+void note_event(std::uint32_t kind) {
+    Track &d = track();
+    if (kind == kEventBraveryHit) ++d.bravery_hits;
+    if (kind == kEventBraveBreak) d.brave_break = true;
+}
+
+// The fight started again: the combo ends there, and the next read reads the
+// gauges afresh.
+void display_reset() {
+    Track &d = track();
+    end_combo(d);
+    d.primed = false;
+    d.bravery_hits = 0;
+    d.brave_break = false;
+}
+
+// Before Training's writes: the hits since the last read.
+void read_hits(const psprecomp::GuestMemory &m, std::uint32_t one, std::uint32_t two) {
+    Track &d = track();
+    const int hits = d.bravery_hits;
+    const bool brave_break = d.brave_break;
+    d.bravery_hits = 0;
+    d.brave_break = false;
+    const std::uint32_t mine = m.load32(one + kStatus), theirs = m.load32(two + kStatus);
+    if (!d.primed || !ram(mine) || !ram(theirs)) return;
+    const std::int32_t brave = static_cast<std::int16_t>(m.load16(theirs + kBraveryField));
+    const std::int32_t my_brave = static_cast<std::int16_t>(m.load16(mine + kBraveryField));
+    const bool reacting_now = reacting(motion(m, two));
+    if (hits > 0) {
+        start_hit(d);
+        const std::int32_t dealt = std::max({d.brave - brave, my_brave - d.my_brave, 0});
+        d.combo.brave += dealt;
+        d.combo.hits += hits;
+        d.has_hit = true;
+        d.hit_hp = false;
+        d.hit = dealt;
+        d.quiet = 0u;
+    }
+    if (brave_break && d.in_combo) d.combo.brave_break = true;
+    if (d.in_combo) {
+        const float ex = as_float(m.load32(mine + kExGauge)), assist = as_float(m.load32(mine + kAssistGauge));
+        if (ex > d.ex) d.combo.ex += ex - d.ex;
+        if (assist > d.assist) d.combo.assist += assist - d.assist;
+        if (reacting_now) {
+            d.quiet = 0u;
+        } else if (++d.quiet >= kComboGapReads) {
+            end_combo(d);
+        }
+    }
+    d.reacting = reacting_now;
+}
+
+// After Training's writes: what the next read compares with, the inputs, and
+// what the overlay shows.
+void read_display(const psprecomp::GuestMemory &m, const State &t, std::uint32_t one, std::uint32_t two, bool live,
+                  bool pause_open) {
+    Track &d = track();
+    const Settings &s = settings();
+    const bool gathering = live && !pause_open;
+    if (live) {
+        const std::uint32_t mine = m.load32(one + kStatus), theirs = m.load32(two + kStatus);
+        if (ram(mine) && ram(theirs)) {
+            d.brave = static_cast<std::int16_t>(m.load16(theirs + kBraveryField));
+            d.my_brave = static_cast<std::int16_t>(m.load16(mine + kBraveryField));
+            d.ex = as_float(m.load32(mine + kExGauge));
+            d.assist = as_float(m.load32(mine + kAssistGauge));
+            if (!d.primed) d.reacting = reacting(motion(m, two));
+            d.primed = true;
+        }
+    }
+    if (gathering) {
+        const input::Pad &p1 = input::current().player1;
+        add_input(d.lines[0], stick_dir(p1.buttons, p1.lx, p1.ly), p1.buttons);
+        if (t.fed) {
+            add_input(d.lines[1], stick_dir(t.fed_buttons, t.fed_lx, t.fed_ly), t.fed_buttons);
+        } else {
+            d.lines[1].clear();
+        }
+    }
+    Shown next;
+    next.visible = gathering && (s.inputs != Inputs::Off || s.damage == Damage::On);
+    next.inputs = s.inputs;
+    next.damage = s.damage == Damage::On;
+    next.assist = ram(one) && m.load8(one + kHasAssist) != 0u;
+    next.lines[0] = d.lines[0];
+    next.lines[1] = d.lines[1];
+    next.has_hit = d.has_hit;
+    next.hit_hp = d.hit_hp;
+    next.hit = d.hit;
+    next.has_combo = d.has_combo;
+    next.combo_live = d.in_combo;
+    next.combo = d.combo;
+    next.has_best = d.has_best;
+    next.best = d.best;
+    const std::lock_guard<std::mutex> hold(shown_lock());
+    shown() = std::move(next);
+}
+
+Shown copy_shown() {
+    const std::lock_guard<std::mutex> hold(shown_lock());
+    return shown();
+}
+
+#if defined(PORTABLEKIT_HAS_RENDERER)
+std::string with_commas(std::int64_t n) {
+    std::string digits = std::to_string(n < 0 ? -n : n);
+    for (int i = static_cast<int>(digits.size()) - 3; i > 0; i -= 3) digits.insert(static_cast<std::size_t>(i), ",");
+    return n < 0 ? "-" + digits : digits;
+}
+
+constexpr ImU32 kWhite = IM_COL32(255, 255, 255, 255);
+constexpr ImU32 kGrey = IM_COL32(200, 204, 215, 255);
+constexpr ImU32 kYellow = IM_COL32(255, 230, 50, 255);
+constexpr ImU32 kEdge = IM_COL32(40, 40, 48, 255);
+constexpr ImU32 kBand = IM_COL32(10, 12, 24, 120);
+// The PSP's symbols, as the Jecht lines draw them.
+constexpr ImU32 kTriangleColour = IM_COL32(110, 230, 160, 255);
+constexpr ImU32 kCircleColour = IM_COL32(255, 120, 130, 255);
+constexpr ImU32 kCrossColour = IM_COL32(130, 175, 255, 255);
+constexpr ImU32 kSquareColour = IM_COL32(255, 140, 215, 255);
+
+// The lines' places, in the PSP's pixels.
+constexpr float kInputsTop = 70.0f;
+constexpr float kInputsBottom = 212.0f;
+constexpr float kLineStep = 10.0f;
+constexpr float kTextSize = 9.0f;
+constexpr float kLeftEdge = 4.0f, kRightEdge = 476.0f;
+constexpr float kDamageTop = 30.0f;
+
+struct Canvas {
+    ImDrawList *draw = nullptr;
+    ImFont *font = nullptr;
+    portablekit::ui::GamePicture picture;
+    float sx = 1.0f, sy = 1.0f;
+    float x(float psp) const { return picture.left + psp * sx; }
+    float y(float psp) const { return picture.top + psp * sy; }
+};
+
+float text_width(const Canvas &c, float size, const std::string &s) {
+    return c.font->CalcTextSizeA(size, 1.0e9f, 0.0f, s.c_str()).x;
+}
+
+// Text with the game's dark edge, as the Jecht lines have it.
+void edged_text(const Canvas &c, float x, float top, float size, ImU32 colour, const std::string &s) {
+    const float edge = std::max(1.0f, 0.6f * c.sy);
+    for (int dx = -1; dx <= 1; ++dx)
+        for (int dy = -1; dy <= 1; ++dy)
+            if (dx != 0 || dy != 0)
+                c.draw->AddText(c.font, size, ImVec2(x + dx * edge, top + dy * edge), kEdge, s.c_str());
+    c.draw->AddText(c.font, size, ImVec2(x, top), colour, s.c_str());
+}
+
+// A button as the Button prompts setting names it: the PSP's and
+// PlayStation's symbols as shapes (empty name), the others' names.
+enum class Shape { None, Triangle, Circle, Cross, Square };
+struct Face {
+    std::string name;
+    Shape shape = Shape::None;
+};
+
+Face face_of(std::uint32_t button) {
+    namespace pki = portablekit::input;
+    const pki::ButtonPrompts p = current_button_prompts();
+    const auto key = [&](pki::PromptKey k) {
+        const pki::Binding b = p.keys[static_cast<std::size_t>(k)];
+        return b == pki::kNone ? std::string("?") : pki::name(b);
+    };
+    if (button == kL || button == kR) {
+        const bool left = button == kL;
+        switch (p.style) {
+        case pki::PromptStyle::Keyboard: return {key(left ? pki::PromptKey::L : pki::PromptKey::R)};
+        case pki::PromptStyle::Xbox:
+            if (p.l_r_on_triggers) return {left ? "LT" : "RT"};
+            if (p.numbered_shoulders) return {left ? "L1" : "R1"};
+            return {left ? "LB" : "RB"};
+        case pki::PromptStyle::PlayStation: return {p.l_r_on_triggers ? (left ? "L2" : "R2") : (left ? "L1" : "R1")};
+        case pki::PromptStyle::Nintendo: return {p.l_r_on_triggers ? (left ? "ZL" : "ZR") : (left ? "L" : "R")};
+        default: return {left ? "L" : "R"};
+        }
+    }
+    const pki::FaceButton where = button == kTriangle ? p.triangle
+                                  : button == kCircle ? p.circle
+                                  : button == kCross  ? p.cross
+                                                      : p.square;
+    const auto letter = [&](const char *south, const char *east, const char *west, const char *north) {
+        switch (where) {
+        case pki::FaceButton::South: return std::string(south);
+        case pki::FaceButton::East: return std::string(east);
+        case pki::FaceButton::West: return std::string(west);
+        case pki::FaceButton::North: return std::string(north);
+        }
+        return std::string(south);
+    };
+    switch (p.style) {
+    case pki::PromptStyle::Xbox: return {letter("A", "B", "X", "Y")};
+    case pki::PromptStyle::Nintendo: return {letter("B", "A", "Y", "X")};
+    case pki::PromptStyle::Keyboard:
+        return {key(button == kTriangle ? pki::PromptKey::Triangle
+                    : button == kCircle ? pki::PromptKey::Circle
+                    : button == kCross  ? pki::PromptKey::Cross
+                                        : pki::PromptKey::Square)};
+    default:
+        return {"", button == kTriangle ? Shape::Triangle
+                    : button == kCircle ? Shape::Circle
+                    : button == kCross  ? Shape::Cross
+                                        : Shape::Square};
+    }
+}
+
+constexpr std::uint32_t kButtonOrder[] = {kL, kR, kSquare, kTriangle, kCross, kCircle};
+
+float button_width(const Canvas &c, float h, const Face &f) {
+    if (f.name.empty()) return h;
+    return std::max(h, text_width(c, h * 0.8f, f.name) + h * 0.45f);
+}
+
+void draw_button(const Canvas &c, float x, float top, float h, const Face &f) {
+    const float w = button_width(c, h, f);
+    const ImVec2 a(x, top), b(x + w, top + h);
+    c.draw->AddRectFilled(a, b, IM_COL32(70, 72, 90, 235), h * 0.22f);
+    c.draw->AddRect(a, b, IM_COL32(220, 222, 235, 255), h * 0.22f, 0, std::max(1.0f, 0.3f * c.sy));
+    const ImVec2 mid((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f);
+    const float line = std::max(1.5f, 0.55f * c.sy);
+    const float r = h * 0.27f;
+    switch (f.shape) {
+    case Shape::Triangle:
+        c.draw->AddTriangle(ImVec2(mid.x, mid.y - r), ImVec2(mid.x + r * 1.05f, mid.y + r * 0.8f),
+                            ImVec2(mid.x - r * 1.05f, mid.y + r * 0.8f), kTriangleColour, line);
+        break;
+    case Shape::Circle: c.draw->AddCircle(mid, r, kCircleColour, 20, line); break;
+    case Shape::Cross:
+        c.draw->AddLine(ImVec2(mid.x - r, mid.y - r), ImVec2(mid.x + r, mid.y + r), kCrossColour, line);
+        c.draw->AddLine(ImVec2(mid.x - r, mid.y + r), ImVec2(mid.x + r, mid.y - r), kCrossColour, line);
+        break;
+    case Shape::Square:
+        c.draw->AddRect(ImVec2(mid.x - r * 0.9f, mid.y - r * 0.9f), ImVec2(mid.x + r * 0.9f, mid.y + r * 0.9f),
+                        kSquareColour, 0.0f, 0, line);
+        break;
+    case Shape::None: {
+        const float size = h * 0.8f;
+        c.draw->AddText(c.font, size, ImVec2(mid.x - text_width(c, size, f.name) * 0.5f, top + h * 0.1f), kWhite,
+                        f.name.c_str());
+        break;
+    }
+    }
+}
+
+// The stick's direction: an arrow, or a dot for none.
+void draw_dir(const Canvas &c, float x, float top, float h, int dir) {
+    const ImVec2 mid(x + h * 0.5f, top + h * 0.5f);
+    if (dir == 5) {
+        c.draw->AddCircleFilled(mid, h * 0.12f, kGrey, 12);
+        return;
+    }
+    const int col = (dir - 1) % 3, row = (dir - 1) / 3;  // 1 2 3 the bottom row
+    float vx = static_cast<float>(col - 1), vy = static_cast<float>(1 - row);
+    const float len = std::sqrt(vx * vx + vy * vy);
+    vx /= len;
+    vy /= len;
+    const float reach = h * 0.42f;
+    const ImVec2 tip(mid.x + vx * reach, mid.y + vy * reach), tail(mid.x - vx * reach, mid.y - vy * reach);
+    const ImVec2 base(tip.x - vx * h * 0.34f, tip.y - vy * h * 0.34f);
+    c.draw->AddLine(tail, base, kWhite, std::max(1.5f, h * 0.14f));
+    c.draw->AddTriangleFilled(tip, ImVec2(base.x - vy * h * 0.24f, base.y + vx * h * 0.24f),
+                              ImVec2(base.x + vy * h * 0.24f, base.y - vx * h * 0.24f), kWhite);
+}
+
+// One column of the input display, at the left edge or right-aligned at the
+// right one, from `top` down to kInputsBottom.
+void draw_inputs(const Canvas &c, const std::vector<InputLine> &lines, bool right, float top) {
+    const float h = kTextSize * 0.95f * c.sy;
+    const float size = kTextSize * c.sy;
+    const float gap = 1.5f * c.sx;
+    const std::size_t room = static_cast<std::size_t>(std::max(0.0f, (kInputsBottom - top) / kLineStep));
+    for (std::size_t i = 0; i < lines.size() && i < room; ++i) {
+        const InputLine &l = lines[i];
+        std::vector<Face> faces;
+        for (const std::uint32_t b : kButtonOrder)
+            if (l.buttons & b) faces.push_back(face_of(b));
+        const std::string ms = with_commas(std::lround(static_cast<float>(l.reads) * kMsPerRead));
+        float width = h + gap;
+        for (const Face &f : faces) width += button_width(c, h, f) + gap;
+        width += gap + text_width(c, size, ms);
+        const float line_top = c.y(top + static_cast<float>(i) * kLineStep);
+        float x = right ? c.x(kRightEdge) - width : c.x(kLeftEdge);
+        const float pad = 1.5f * c.sx;
+        c.draw->AddRectFilled(ImVec2(x - pad, line_top - 0.5f * c.sy), ImVec2(x + width + pad, line_top + h + 0.5f * c.sy),
+                              kBand, h * 0.2f);
+        draw_dir(c, x, line_top, h, l.dir);
+        x += h + gap;
+        for (const Face &f : faces) {
+            draw_button(c, x, line_top, h, f);
+            x += button_width(c, h, f) + gap;
+        }
+        edged_text(c, x + gap, line_top - 0.05f * h, size, i == 0 ? kWhite : kGrey, ms);
+    }
+}
+
+std::string combo_text(const Combo &k) {
+    std::string s = std::to_string(k.hits) + (k.hits == 1 ? " hit" : " hits");
+    if (k.brave > 0) s += ", " + with_commas(k.brave) + " Bravery";
+    if (k.hp > 0) s += ", " + with_commas(k.hp) + " HP";
+    return s;
+}
+
+std::string percent(float gauge) { return std::to_string(static_cast<int>(std::lround(gauge / 100.0f))) + "%"; }
+
+// Damage info's lines, right-aligned under the level at the top right; where
+// they end.
+float draw_damage(const Canvas &c, const Shown &s) {
+    struct Line {
+        std::string text;
+        std::string extra;  // in yellow after it
+    };
+    std::vector<Line> lines;
+    if (s.has_hit) lines.push_back({"Last hit: " + with_commas(s.hit) + (s.hit_hp ? " HP" : " Bravery"), ""});
+    if (s.has_combo) {
+        lines.push_back({"Combo: " + combo_text(s.combo), s.combo.brave_break ? "  Brave Break" : ""});
+        // EX and Assist gained, when the combo gained any.
+        const bool ex = s.combo.ex >= 50.0f, assist = s.assist && s.combo.assist >= 50.0f;
+        if (ex || assist) {
+            std::string gained = ex ? "EX +" + percent(s.combo.ex) : "";
+            if (assist) gained += (ex ? ", Assist +" : "Assist +") + percent(s.combo.assist);
+            lines.push_back({gained, ""});
+        }
+    }
+    if (s.has_best) lines.push_back({"Best combo: " + combo_text(s.best), ""});
+    const float size = kTextSize * c.sy;
+    float top = kDamageTop;
+    for (const Line &l : lines) {
+        const float w = text_width(c, size, l.text), we = l.extra.empty() ? 0.0f : text_width(c, size, l.extra);
+        const float x = c.x(kRightEdge) - w - we;
+        const float pad = 1.5f * c.sx;
+        c.draw->AddRectFilled(ImVec2(x - pad, c.y(top) - 0.5f * c.sy), ImVec2(c.x(kRightEdge) + pad, c.y(top) + size),
+                              kBand, size * 0.2f);
+        edged_text(c, x, c.y(top), size, kWhite, l.text);
+        if (!l.extra.empty()) edged_text(c, x + w, c.y(top), size, kYellow, l.extra);
+        top += kLineStep;
+    }
+    return top;
+}
+
+bool display_visible() { return copy_shown().visible; }
+
+void display_draw() {
+    const Shown s = copy_shown();
+    if (!s.visible) return;
+    Canvas c;
+    c.draw = ImGui::GetForegroundDrawList();
+    c.font = portablekit::ui::game_text_font();
+    c.picture = portablekit::ui::game_picture();
+    c.sx = c.picture.width / 480.0f;
+    c.sy = c.picture.height / 272.0f;
+    float right_top = kInputsTop;
+    if (s.damage) right_top = std::max(right_top, draw_damage(c, s) + 4.0f);
+    if (s.inputs == Inputs::You || s.inputs == Inputs::Both) draw_inputs(c, s.lines[0], false, kInputsTop);
+    if (s.inputs == Inputs::Opponent || s.inputs == Inputs::Both) draw_inputs(c, s.lines[1], true, right_top);
+}
+#endif
+
 void update(psprecomp::GuestMemory &m, std::uint32_t buffer, std::uint32_t count) {
     State &t = state();
     ++t.reads;
@@ -1511,8 +2119,10 @@ void update(psprecomp::GuestMemory &m, std::uint32_t buffer, std::uint32_t count
     if (t.leave != Leave::None) leave_read(m, t, buffer, count, phase, ram(one) && ram(two));
     if (enabled()) {
         const bool live = active() && ram(one) && ram(two) && t.start != nullptr && phase == 0 && t.leave == Leave::None;
+        if (live) read_hits(m, one, two);
         feed_opponent(m, t, one, two, live);
         if (live) apply_gauges(m, t, one, two);
+        read_display(m, t, one, two, live, live && !pause_shut(m, field));
     }
 
     if (!tracing() || !ram(one) || !ram(two)) return;
@@ -1600,6 +2210,7 @@ void after_dispatch(psprecomp::Runtime &rt) {
         t.gauges_once = true;
         t.quiet_reads = 0u;
         t.assist_held[0] = t.assist_held[1] = -1.0f;
+        display_reset();
         if (load) t.max_written[0] = t.max_written[1] = true;
         const bool swapped = settings().start == Start::Swapped && t.start != nullptr;
         if (swapped) {
@@ -1751,7 +2362,10 @@ void install(portablekit::HleRegistrar &hle) {
         update(rt.memory(), buffer, count);
     });
 #if defined(PORTABLEKIT_HAS_RENDERER)
-    if (enabled()) portablekit::ui::add_game_overlay(&cover_visible, &cover_draw);
+    if (enabled()) {
+        portablekit::ui::add_game_overlay(&display_visible, &display_draw);
+        portablekit::ui::add_game_overlay(&cover_visible, &cover_draw);
+    }
 #endif
 }
 

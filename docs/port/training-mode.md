@@ -423,9 +423,8 @@ rather than writes every frame.
      it needs a PortableKit change). An HP hit in Training still shows the game's "Received EXP" line; whether
      that EXP reaches the save is still to check (Training gives no rewards, and the save guard puts back what a
      battle changed, step 1).
-   - **Rows left on the Top page: one.** Step 5 takes it (Start); the display (step 6) and the move list (7) need
-     rows that a later step has to make room for (for example Change fighters and Exit Training under one Leave
-     row).
+   - **Rows left on the Top page: one.** Step 5 takes it (Start); step 6 puts Change fighters and Exit Training
+     under one Leave row to make room for Display.
 5. **Reset and Swap sides.** Built 7 December (runs s5 to s8).
    - **Reset is Retry.** The fight's snapshot (saved at the first fighting frame, step 1) loaded and the gauges set
      again, as Retry in the pause and a knockout already did. Retry's help now reads "Start the fight again. Select
@@ -453,24 +452,46 @@ rather than writes every frame.
      it (s6, s7); a Training battle's first fight with Swapped already in settings.ini started swapped, the camera
      behind Jecht (s8); R3 still recentred (s5, "[camera] R3: recentre"); the unit tests. Not checked: a knockout
      with Swapped (the same code as Select and Retry), Linux, the Deck, Android.
-6. **On screen.** Overlays are drawn through `ui::add_game_overlay` with ImGui draw lists in the game picture's
-   coordinates, as the Jecht lines are.
-   - **Input display, your column:** read from `input::current().player1`.
-   - **Input display, the opponent's column:** the pad Training feeds it as a Dummy, or pad 2 as Controller 2. The
-     CPU uses no pad, so this column stays empty while the opponent is the CPU.
-   - **Each line of the input display:**
-     - A new line starts on every change of input.
-     - The stick is shown as an 8-way arrow.
-     - The time held is in milliseconds from the game clock.
-     - Button pictures follow the Button prompts setting. They come from the game's icon sheet, as the port's dialogs
-       use it (`d012_dialogs.cpp:492`), or are drawn as the Jecht boxed letters (`d012_jecht_timing.cpp:622-645`).
-   - **Damage info:** worked out from changes in the status blocks at each read:
-     - Brave dealt and HP damage.
-     - The current combo's hits and total: a hit is a drop in the target's Brave or HP while its motion is a hit
-       reaction (7.2).
-     - Brave Break, when the opponent's Brave falls to 0.
-     - The best combo, and EX and Assist gained.
-     - Wall rushes are shown once a reliable sign of one is found.
+6. **On screen.** Built 7 December (runs s9 to s11).
+   - **The Top page** is now Return to Game, Retry, Start, Opponent, Gauges, **Display**, **Leave**: the list's seven
+     rows. Leave opens Change fighters, Exit Training and Back (they answer as before, as the game's Forfeit).
+     Display opens **Input display** (Off, You, Opponent, Both; You by default) and **Damage info** (On, Off; On by
+     default), Restore defaults and Back. Kept in settings.ini as `training.input_display` and
+     `training.damage_info`. Row ids 0x94 to 0x97; help ids 0xF8 to 0xFD; the labels' strings now run from
+     0x08802400 to 0x08802A00 and the help's from 0x08802A00 to 0x08803680, still below main's Labyrinth rows.
+   - **Where they are drawn:** over the game (`ui::add_game_overlay`, ImGui on the foreground list, in the game
+     picture's 480 x 272 coordinates, the Jecht lines' text with its dark edge), while the fight runs (the
+     snapshot saved, phase 0, not leaving) and the pause is shut. Your inputs go down the left edge from y 70,
+     under the game's command lines; the opponent's down the right edge; damage info at the top right under the
+     level, with the opponent's column below it.
+   - **Input display.** A line for each change of the stick's direction (8 ways and none, from the stick with a
+     dead zone of 40 of 128, and the d-pad) or of the buttons (Start and Select left out), newest on top, 16 kept
+     (14 fit on the left). Each line: an arrow (a dot for none), the buttons as the Button prompts setting names
+     them (the PSP's and PlayStation's symbols drawn as shapes, Xbox and Nintendo letters, shoulders as L/R, L1/R1,
+     LB/RB, LT/RT or ZL/ZR, keyboard key names), and the time held in milliseconds. A pad read is a battle update,
+     30 to a second of game time, so a line's time is its reads at 1000/30 ms (run s9: a 1.6 s push of the stick
+     read 1,667; a tap 133). The pause's time is not counted. Your column reads the game's pad record
+     (`input::current().player1`); the opponent's what Training fed it as the Dummy or Controller 2. The CPU uses
+     no pad, so its column stays empty.
+   - **Damage info**, for your hits on the opponent: Last hit (Bravery or HP), the combo (hits, Bravery, HP, Brave
+     Break in yellow), EX and Assist gained in it (shown when there were any), and the best combo (the most
+     Bravery and HP together). The hits come from the hit's events (battle 0x08AF02C0, run s10, logged with
+     D012_TRACE_TRAINING): each Bravery hit sends the target kind 0x11 (the attacker 0x10, 0x0 and 0x25, the
+     target 0x2 too), a Brave Break 0xF, an HP hit 0x5, 0x1D and 0x3 (its HP damage is made inside 0x1D). The
+     Bravery has already moved by then, so a Bravery hit's damage is read at the next pad read: what the
+     opponent lost, or what you gained once it is broken and has none to lose. The break's bonus to you comes
+     later with no hit, and is not counted. A combo ends once the opponent has been out of a hit's reaction
+     (motions 500 to 999) for 10 reads; a new start of the fight ends it too.
+   - Checked (s9 to s11, Jecht against the dummy Lightning, Xbox prompts from the script's pad): the pages and their
+     help; the idle, stick and button lines and their times; two Bravery hits of 47 and 59 (Lightning 156 to 50,
+     Jecht 7,003 to 7,109) as "Combo: 2 hits, 106 Bravery"; Jecht's HP attack as 6 hits: 5 Bravery hits of 23
+     each, Brave Break, then 8,048 HP and the knockout ("Last hit: 8,048 HP"), best combo kept over the reset;
+     Both, with the dummy on Block: its R presses (RB, 100 ms) in the right column; Exit Training from the Leave
+     page back to Battle Mode. Not checked: the EX and Assist line (no gains in these runs; shown only when there
+     are), the keyboard's and Nintendo's names in the column, Controller 2's column, Linux, the Deck, Android.
+     Not done: the opponent's hits on you, and wall rushes.
+   - **Rows left on the Top page: none.** The move list (step 7) needs one: another row has to move (for example
+     Start into a page of its own, or Retry and Start under one).
 7. **The move list.**
    - A reader for the ability table `system.bin/ablt`: 790 records of 0x28 bytes, with `+0x0C` the command id,
      `+0x18` Bravery or HP, and `+0x19` ground or air.
