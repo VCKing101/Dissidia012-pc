@@ -1576,7 +1576,13 @@ void read_pads(const portablekit::HleFunction &previous, psprecomp::Runtime &rt,
     psprecomp::GuestMemory &memory = rt.memory();
     const bool battle = battle_resident(memory);
     if (!enabled()) {
-        // Local versus off and Training on: only Training's save guard.
+        // Local versus off and Training on: only Training's save guard, and a
+        // second gamepad while Training's opponent is controller 2's.
+        if (training::wants_second_pad() != s.wanted) {
+            s.wanted = training::wants_second_pad();
+            ext::want_second_pad(s.wanted);
+            ext::second_player_playing(s.wanted);
+        }
         previous(rt, ctx);
         if (training::active())
             guard_save(memory, battle);
@@ -1589,15 +1595,15 @@ void read_pads(const portablekit::HleFunction &previous, psprecomp::Runtime &rt,
     // second gamepad stays a spare for player 1. (The renderer exists by
     // the game's first pad read.)
     if (battle && !active()) s.start_menu = false;
-    const bool want = active() || s.start_menu;
+    const bool want = active() || s.start_menu || training::wants_second_pad();
     if (want != s.wanted) {
         s.wanted = want;
         ext::want_second_pad(want);
     }
     // On the start menu a gamepad held for player 2 moves to player 1 when
     // player 1's goes; in versus it stays player 2's.
-    if (active() != s.playing) {
-        s.playing = active();
+    if ((active() || training::wants_second_pad()) != s.playing) {
+        s.playing = active() || training::wants_second_pad();
         ext::second_player_playing(s.playing);
     }
     previous(rt, ctx);

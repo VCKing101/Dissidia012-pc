@@ -42,6 +42,7 @@
 #include "d012_training.hpp"
 
 #include "d012_decomp_harness.hpp"
+#include "d012_input.hpp"
 #include "d012_versus.hpp"
 #include "hle/hle_common.hpp"
 #include "install/user_data.hpp"
@@ -63,6 +64,7 @@
 #include <filesystem>
 #include <fstream>
 #include <memory>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -118,11 +120,24 @@ std::uint32_t as_bits(float f) {
 }
 
 enum class Leave { None, Exit, Change };
+enum class Page { Top, Opponent };
 
 struct State {
     bool chosen = false;
     // The Training menu and the way out of a fight.
     Leave leave = Leave::None;
+    // The pause's page, and whether the port is filling its list again.
+    Page page = Page::Top;
+    bool rebuilding = false;
+    // The opponent: raw pad 1 fed, the player's last motion, the dummy's press.
+    bool fed = false;
+    std::int32_t player_motion = -1;
+    std::uint32_t press = 0;
+    unsigned press_reads = 0, jump_reads = 0, jump_wait = 0, calm_reads = 0;
+    bool dummy_hit = false;
+    std::uint32_t rng = 0x2545F491u;
+    // The CPU's type the game picked for this fight (-1 until it starts).
+    std::int32_t own_type = -1;
     unsigned leave_step = 0;   // the way out's step (kLeaveSteps)
     unsigned leave_reads = 0;  // reads in that step
     // The fight's start, for the reset after a knockout.
@@ -172,11 +187,12 @@ void describe(const psprecomp::GuestMemory &m, std::uint32_t f, std::string &sta
         stable += text;
     }
     std::snprintf(text, sizeof text,
-                  " f380 %08X %08X %08X mo540 %d mo180 %d atk %08X hits %08X b5B0 %08X ai %d r12B4 %02X",
+                  " f380 %08X %08X %08X mo540 %d mo180 %d atk %08X hits %08X b5B0 %08X ai %d %d %d r12B4 %02X",
                   m.load32(f + 0x380u), m.load32(f + 0x384u), m.load32(f + 0x388u),
                   static_cast<int>(static_cast<std::int16_t>(m.load16(f + 0x540u))),
                   static_cast<int>(static_cast<std::int16_t>(m.load16(f + 0x180u))), m.load32(f + 0x101Cu),
                   m.load32(f + 0x6D8u), m.load32(f + 0x5B0u), ram(ai) ? static_cast<int>(m.load32(ai + 0x54u)) : -1,
+                  ram(ai) ? static_cast<int>(m.load32(ai + 0x30u)) : -1, ram(ai) ? static_cast<int>(m.load32(ai + 0x34u)) : -1,
                   m.load8(f + 0x12B4u));
     stable += text;
     std::snprintf(text, sizeof text, " p80 %.1f %.1f %.1f p30 %.1f %.1f %.1f face %.2f %.2f %.2f yaw %.2f",
@@ -313,6 +329,10 @@ void watch_start(const psprecomp::GuestMemory &m, State &t, std::uint32_t one, s
     if (t.intro && !t.start && !t.want_start && phase == 0 && a >= 0 && b >= 0) {
         t.want_start = true;
         t.intro = false;
+        // The CPU's type as the game picked it (the AI's +0x30, below), for
+        // CPU type Random.
+        const std::uint32_t ai = m.load32(two + 0x5C4u);
+        t.own_type = ram(ai) ? static_cast<std::int32_t>(m.load32(ai + 0x30u)) : -1;
     }
 }
 
@@ -348,6 +368,7 @@ constexpr int kPhaseEndMenu = 14;
 constexpr std::uint32_t kListAdd = 0x088D72E8u;
 constexpr std::uint32_t kListFinish = 0x088D73B4u;
 constexpr std::uint32_t kListSelected = 0x088D75F0u;
+constexpr std::uint32_t kListStatus = 0x088D75D4u;
 constexpr std::uint32_t kLabelLookup = 0x0887A3C8u;
 constexpr std::uint32_t kTextCreate = 0x0887D868u;  // (text system, 0, UTF-16, -1, 0, 0, 0, 0) -> text
 constexpr std::uint32_t kTextSetUp = 0x0887BA04u;
@@ -366,34 +387,199 @@ constexpr std::uint32_t kPauseApBand = 0xB0u;  // on FIELD
 // The game's rows: their ids.
 constexpr std::int32_t kRowReturn = 0, kRowRetry = 1, kRowForfeit = 2;
 
-// Training's own messages: its rows' labels (ids from 0x80) and help (from
-// 0x90), past the messages the battle's lists use (0 to 0x5F), only ever
-// asked for by the list's label and the help line.
-struct PauseMessage {
-    std::int32_t id;
-    const char *text;
-};
-constexpr std::int32_t kRowChange = 0x80, kRowExit = 0x81;
-constexpr std::int32_t kHelpChange = 0x90, kHelpExit = 0x91, kHelpRetry = 0x92;
-constexpr PauseMessage kPauseMessages[] = {
-    {kRowChange, "Change fighters"},
-    {kRowExit, "Exit Training"},
-    {kHelpChange, "Leave this fight for the character select."},
-    {kHelpExit, "Leave Training for the Battle Mode menu."},
-    {kHelpRetry, "Start the fight again from where it began."},
-};
-// Training's rows after Return to Game and Retry.
-struct PauseRow {
-    std::int32_t id, help;
-};
-constexpr PauseRow kPauseRows[] = {{kRowChange, kHelpChange}, {kRowExit, kHelpExit}};
-// The messages' strings, in UTF-16 below the EBOOT: 0x80 bytes each.
-constexpr std::uint32_t kPauseStrings = 0x08801800u;
+// ---- Training's settings (docs/port/training-mode.md 3.3), kept in settings.ini ----
 
-const PauseMessage *pause_message(std::int32_t id) {
-    for (const PauseMessage &m : kPauseMessages)
-        if (m.id == id) return &m;
-    return nullptr;
+enum class Control { Dummy, Cpu, Controller2 };
+enum class Stance { Stand, Jump };
+enum class Defence { None, Block, Dodge, BlockAfterHit, DodgeAfterHit, Random };
+enum class Strength { Minimal, VeryLow, Low, Average, High, VeryHigh, Maximum };
+enum class CpuType { Random, Tactician, Valiant, Survivor, Cautious, Calm, Extreme, Conservative, Vicious };
+
+struct Settings {
+    Control control = Control::Dummy;
+    Stance stance = Stance::Stand;
+    Defence defence = Defence::None;
+    Strength strength = Strength::Average;
+    CpuType type = CpuType::Random;
+};
+
+constexpr const char *kControlNames[] = {"Dummy", "CPU", "Controller 2"};
+constexpr const char *kControlKeys[] = {"dummy", "cpu", "controller2"};
+constexpr const char *kStanceNames[] = {"Stand", "Jump"};
+constexpr const char *kStanceKeys[] = {"stand", "jump"};
+constexpr const char *kDefenceNames[] = {"None", "Block", "Dodge", "Block after a hit", "Dodge after a hit", "Random"};
+constexpr const char *kDefenceKeys[] = {"none", "block", "dodge", "block_after_hit", "dodge_after_hit", "random"};
+constexpr const char *kStrengthNames[] = {"Minimal", "Very Low", "Low", "Average", "High", "Very High", "Maximum"};
+constexpr const char *kStrengthKeys[] = {"minimal", "very_low", "low", "average", "high", "very_high", "maximum"};
+// The set-up's TYPE (CPU) names, in its order.
+constexpr const char *kTypeNames[] = {"Random", "Tactician", "Valiant",      "Survivor", "Cautious",
+                                      "Calm",   "Extreme",   "Conservative", "Vicious"};
+constexpr const char *kTypeKeys[] = {"random", "tactician", "valiant",      "survivor", "cautious",
+                                     "calm",   "extreme",   "conservative", "vicious"};
+constexpr const char *kControlKey = "training.opponent";
+constexpr const char *kStanceKey = "training.stance";
+constexpr const char *kDefenceKey = "training.defence";
+constexpr const char *kStrengthKey = "training.cpu_strength";
+constexpr const char *kTypeKey = "training.cpu_type";
+
+template <typename E, std::size_t N> E from_key(const std::string &text, const char *const (&keys)[N], E fallback) {
+    for (std::size_t i = 0; i < N; ++i)
+        if (text == keys[i]) return static_cast<E>(i);
+    return fallback;
+}
+
+Settings load_settings() {
+    Settings s;
+    try {
+        const std::filesystem::path dir = portablekit::install::user_data_directory();
+        if (!std::filesystem::exists(dir / portablekit::install::kSettingsFile)) return s;
+        const portablekit::install::SettingsEntries entries = portablekit::install::read_settings_file(dir);
+        if (const auto f = entries.find(kControlKey); f != entries.end())
+            s.control = from_key(f->second, kControlKeys, s.control);
+        if (const auto f = entries.find(kStanceKey); f != entries.end())
+            s.stance = from_key(f->second, kStanceKeys, s.stance);
+        if (const auto f = entries.find(kDefenceKey); f != entries.end())
+            s.defence = from_key(f->second, kDefenceKeys, s.defence);
+        if (const auto f = entries.find(kStrengthKey); f != entries.end())
+            s.strength = from_key(f->second, kStrengthKeys, s.strength);
+        if (const auto f = entries.find(kTypeKey); f != entries.end()) s.type = from_key(f->second, kTypeKeys, s.type);
+    } catch (const std::exception &e) {
+        std::fprintf(stderr, "[training] settings.ini not read: %s\n", e.what());
+    }
+    return s;
+}
+
+Settings &settings() {
+    static Settings s = load_settings();
+    return s;
+}
+
+void save_settings() {
+    const Settings &s = settings();
+    try {
+        const std::filesystem::path dir = portablekit::install::user_data_directory();
+        portablekit::install::SettingsEntries entries = portablekit::install::read_settings_file(dir);
+        entries[kControlKey] = kControlKeys[static_cast<int>(s.control)];
+        entries[kStanceKey] = kStanceKeys[static_cast<int>(s.stance)];
+        entries[kDefenceKey] = kDefenceKeys[static_cast<int>(s.defence)];
+        entries[kStrengthKey] = kStrengthKeys[static_cast<int>(s.strength)];
+        entries[kTypeKey] = kTypeKeys[static_cast<int>(s.type)];
+        portablekit::install::write_settings_file(dir, entries);
+    } catch (const std::exception &e) {
+        std::fprintf(stderr, "[training] settings.ini not written: %s\n", e.what());
+    }
+}
+
+template <typename E, std::size_t N> E next_value(E value, const char *const (&)[N]) {
+    return static_cast<E>((static_cast<std::size_t>(value) + 1u) % N);
+}
+
+// ---- Training's rows in the pause, on pages ------------------------------------
+//
+// Training's rows (ids from 0x80) and their help (from 0x9F) are past the
+// messages the battle's lists use (0 to 0x5F), and only ever asked for by the
+// list's label and the help line. A page is the same list, cleared and filled
+// again while the pause stays open (battle 0x08B1EBE8 called again, as the
+// game does after the forfeit question's NO): the Top page is the game's
+// Return to Game and Retry with Training's rows after them; the Opponent page
+// is Training's alone, with Back. A row's text follows its setting's value.
+constexpr std::int32_t kRowChange = 0x80, kRowExit = 0x81, kRowOpponent = 0x82;
+constexpr std::int32_t kRowControl = 0x83, kRowStance = 0x84, kRowDefence = 0x85, kRowStrength = 0x86, kRowType = 0x87;
+constexpr std::int32_t kRowDefaults = 0x88, kRowBack = 0x89;
+constexpr std::int32_t kHelpRetry = 0x9F;
+constexpr std::int32_t kHelpOf = 0x20;  // a row's help is its id + 0x20
+constexpr std::int32_t kFirstRow = 0x80, kLastRow = 0x89;
+// A setting's help has an id for each value: Opponent 0xB0 on, Stance 0xB4 on,
+// Defence 0xB8 on, CPU strength 0xC0 on, CPU type 0xC8 on.
+constexpr std::int32_t kHelpControl = 0xB0, kHelpStance = 0xB4, kHelpDefence = 0xB8;
+constexpr std::int32_t kHelpStrength = 0xC0, kHelpType = 0xC8;
+constexpr std::int32_t kLastHelp = kHelpType + 8;
+constexpr std::int32_t kTopRows[] = {kRowOpponent, kRowChange, kRowExit};
+// Seven rows: as many as the list takes.
+constexpr std::int32_t kOpponentRows[] = {kRowControl, kRowStance,   kRowDefence, kRowStrength,
+                                          kRowType,    kRowDefaults, kRowBack};
+// The messages' strings, in UTF-16 below the EBOOT, up to the lobby's string
+// at 0x08802000: labels 0x40 bytes each (10 rows), help 0x80 (10 rows' and
+// Retry's).
+constexpr std::uint32_t kLabelStrings = 0x08801800u, kHelpStrings = 0x08801A80u;
+
+// The text of one of Training's messages, or none.
+std::optional<std::string> pause_text(std::int32_t id) {
+    const Settings &s = settings();
+    switch (id) {
+    case kRowChange: return "Change fighters";
+    case kRowExit: return "Exit Training";
+    case kRowOpponent: return "Opponent";
+    case kRowControl: return std::string("Opponent: ") + kControlNames[static_cast<int>(s.control)];
+    case kRowStance: return std::string("Stance: ") + kStanceNames[static_cast<int>(s.stance)];
+    case kRowDefence: return std::string("Defence: ") + kDefenceNames[static_cast<int>(s.defence)];
+    case kRowStrength: return std::string("CPU strength: ") + kStrengthNames[static_cast<int>(s.strength)];
+    case kRowType: return std::string("CPU type: ") + kTypeNames[static_cast<int>(s.type)];
+    case kRowDefaults: return "Restore defaults";
+    case kRowBack: return "Back";
+    case kHelpRetry: return "Start the fight again from where it began.";
+    case kRowChange + kHelpOf: return "Leave this fight for the character select.";
+    case kRowExit + kHelpOf: return "Leave Training for the Battle Mode menu.";
+    case kRowOpponent + kHelpOf: return "Who plays the opponent, and what it does.";
+    case kHelpControl + 0: return "A dummy that does only what this page says.";
+    case kHelpControl + 1: return "The game's CPU fights you.";
+    case kHelpControl + 2: return "A second controller plays the opponent.";
+    case kHelpStance + 0: return "The dummy stays where it is.";
+    case kHelpStance + 1: return "The dummy jumps again each time it lands.";
+    case kHelpDefence + 0: return "The dummy lets your attacks land.";
+    case kHelpDefence + 1: return "The dummy blocks your attacks.";
+    case kHelpDefence + 2: return "The dummy dodges your attacks.";
+    case kHelpDefence + 3: return "The dummy blocks once one of your hits lands.";
+    case kHelpDefence + 4: return "The dummy dodges once one of your hits lands.";
+    case kHelpDefence + 5: return "The dummy blocks, dodges or does nothing.";
+    case kHelpStrength + 0: return "The CPU plays at its weakest.";
+    case kHelpStrength + 1: return "The CPU plays very weakly.";
+    case kHelpStrength + 2: return "The CPU plays weakly.";
+    case kHelpStrength + 3: return "The CPU plays as it usually does.";
+    case kHelpStrength + 4: return "The CPU plays well.";
+    case kHelpStrength + 5: return "The CPU plays very well.";
+    case kHelpStrength + 6: return "The CPU plays at its best.";
+    case kHelpType + 0: return "The CPU's type is the one the game picked.";
+    case kRowDefaults + kHelpOf: return "Set this page back as it first was.";
+    case kRowBack + kHelpOf: return "Back to the pause menu.";
+    default: break;
+    }
+    if (id > kHelpType && id <= kLastHelp) return std::string("The CPU fights as the ") + kTypeNames[id - kHelpType] + " type.";
+    return std::nullopt;
+}
+
+// A row's help message. A setting's help follows its value with an id of its
+// own, as the help line asks for a row's help again only when its id changes.
+std::int32_t help_of(std::int32_t row) {
+    const Settings &s = settings();
+    switch (row) {
+    case kRowControl: return kHelpControl + static_cast<std::int32_t>(s.control);
+    case kRowStance: return kHelpStance + static_cast<std::int32_t>(s.stance);
+    case kRowDefence: return kHelpDefence + static_cast<std::int32_t>(s.defence);
+    case kRowStrength: return kHelpStrength + static_cast<std::int32_t>(s.strength);
+    case kRowType: return kHelpType + static_cast<std::int32_t>(s.type);
+    default: return row + kHelpOf;
+    }
+}
+
+// The row a help message is for (Retry's: none, -1).
+std::int32_t row_of_help(std::int32_t help) {
+    if (help >= kHelpType) return kRowType;
+    if (help >= kHelpStrength) return kRowStrength;
+    if (help >= kHelpDefence) return kRowDefence;
+    if (help >= kHelpStance) return kRowStance;
+    if (help >= kHelpControl) return kRowControl;
+    if (help == kHelpRetry) return -1;
+    return help - kHelpOf;
+}
+
+// A message's string: a label's 0x40 bytes, a help's 0x80 (one for each row's,
+// whatever its value; Retry's after them).
+gaddr pause_string(std::int32_t id) {
+    if (id >= kFirstRow && id <= kLastRow) return kLabelStrings + static_cast<std::uint32_t>(id - kFirstRow) * 0x40u;
+    const std::int32_t row = row_of_help(id);
+    const std::uint32_t slot = row < 0 ? static_cast<std::uint32_t>(kLastRow - kFirstRow + 1) : static_cast<std::uint32_t>(row - kFirstRow);
+    return kHelpStrings + slot * 0x80u;
 }
 
 GuestRegs regs_of(const decomp::CallState &in) {
@@ -422,26 +608,36 @@ constexpr std::uint32_t kListMaxRows = 7u;
 
 gaddr list_row(gaddr list, std::uint32_t i) { return list + kListRows + 4u + i * kListRowSize; }
 
-// main 0x088D73B4 (list): the list finished. The pause's, in Training:
-// Return to Game kept, Retry kept with help of Training's (it starts the
-// fight again at once), Forfeit left out (Training's own rows leave through
-// it), and Training's rows added.
+// main 0x088D73B4 (list): the list finished. The pause's, in Training: on the
+// Top page, Return to Game kept, Retry kept with help of Training's (it
+// starts the fight again at once), Forfeit left out (Training's own rows
+// leave through it), Training's rows added; on another page, its rows alone.
+// A pause the game opens starts on the Top page.
 void run_list_finish(Guest *g, const decomp::CallState &in, GuestRegs &out) {
     const gaddr list = in.gpr[4];
     if (from_range(in, kPauseBuild, kPauseBuildEnd) && training_pause_list(g, list)) {
+        State &t = state();
+        if (!t.rebuilding) t.page = Page::Top;
         const gaddr counter = list + kListRows + kListRowCount;
         std::uint32_t count = g_ld32(g, counter);
-        if (count == 3u && g_ld32s(g, list_row(list, 0u) + kListRowId) == kRowReturn &&
-            g_ld32s(g, list_row(list, 1u) + kListRowId) == kRowRetry &&
-            g_ld32s(g, list_row(list, 2u) + kListRowId) == kRowForfeit) {
-            count = 2u;
-            g_st32(g, counter, count);
-            g_st32(g, list_row(list, 1u) + kListRowHelp, static_cast<std::uint32_t>(kHelpRetry));
-        }
-        for (const PauseRow &r : kPauseRows)
-            if (count++ < kListMaxRows)
-                g_call8(g, kListAdd, list, static_cast<std::uint32_t>(r.id), static_cast<std::uint32_t>(r.help), 0u,
+        if (t.page == Page::Top) {
+            if (count == 3u && g_ld32s(g, list_row(list, 0u) + kListRowId) == kRowReturn &&
+                g_ld32s(g, list_row(list, 1u) + kListRowId) == kRowRetry &&
+                g_ld32s(g, list_row(list, 2u) + kListRowId) == kRowForfeit) {
+                count = 2u;
+                g_st32(g, counter, count);
+                g_st32(g, list_row(list, 1u) + kListRowHelp, static_cast<std::uint32_t>(kHelpRetry));
+            }
+            for (const std::int32_t id : kTopRows)
+                if (count++ < kListMaxRows)
+                    g_call8(g, kListAdd, list, static_cast<std::uint32_t>(id), static_cast<std::uint32_t>(help_of(id)),
+                            0u, 0u, 0u, 0u, 0u);
+        } else {
+            g_st32(g, counter, 0u);
+            for (const std::int32_t id : kOpponentRows)
+                g_call8(g, kListAdd, list, static_cast<std::uint32_t>(id), static_cast<std::uint32_t>(help_of(id)), 0u,
                         0u, 0u, 0u, 0u);
+        }
     }
     GuestRegs regs = regs_of(in);
     decomp::call_original(g, kListFinish, regs);
@@ -452,9 +648,6 @@ void run_list_finish(Guest *g, const decomp::CallState &in, GuestRegs &out) {
 // Training battle, which gives no AP.
 void run_band_show(Guest *g, const decomp::CallState &in, GuestRegs &out) {
     const gaddr field = active() ? g_ld32(g, kBattleManager) : 0u;
-    if (tracing())
-        std::printf("[training] band shown: %08X (the pause's %08X) from %08X\n", in.gpr[4],
-                    ram(field) ? field + kPauseApBand : 0u, in.gpr[31]);
     if (ram(field) && in.gpr[4] == field + kPauseApBand) {
         out.v0 = 0u;
         return;
@@ -464,11 +657,10 @@ void run_band_show(Guest *g, const decomp::CallState &in, GuestRegs &out) {
     out.v0 = regs.v0;
 }
 
-void write_utf16(Guest *g, gaddr at, const char *text) {
-    for (std::uint32_t i = 0;; ++i) {
-        g_st16(g, at + 2u * i, static_cast<std::uint8_t>(text[i]));
-        if (text[i] == '\0') break;
-    }
+void write_utf16(Guest *g, gaddr at, const std::string &text, std::uint32_t room) {
+    std::uint32_t i = 0;
+    for (; i < text.size() && 2u * (i + 1u) < room; ++i) g_st16(g, at + 2u * i, static_cast<std::uint8_t>(text[i]));
+    g_st16(g, at + 2u * i, 0u);
 }
 
 // main 0x0887A3C8 (descriptor, message file, message): a message's text. For
@@ -477,23 +669,111 @@ void write_utf16(Guest *g, gaddr at, const char *text) {
 // as one made from a message is (+4 the text, +8 0: not the message cache's).
 void run_label(Guest *g, const decomp::CallState &in, GuestRegs &out) {
     const gaddr descriptor = in.gpr[4];
+    const std::int32_t id = static_cast<std::int32_t>(in.gpr[6]);
     const bool asker = from_range(in, kRowLabel, kRowLabelEnd) || from_range(in, kHelpLine, kHelpLineEnd);
-    const PauseMessage *message =
-        asker && active() ? pause_message(static_cast<std::int32_t>(in.gpr[6])) : nullptr;
-    if (message == nullptr) {
+    const std::optional<std::string> message =
+        asker && active() && id >= kFirstRow && id <= kLastHelp ? pause_text(id) : std::nullopt;
+    if (!message) {
         GuestRegs regs = regs_of(in);
         decomp::call_original(g, kLabelLookup, regs);
         out.v0 = regs.v0;
         return;
     }
-    const gaddr string = kPauseStrings + static_cast<std::uint32_t>(message - kPauseMessages) * 0x80u;
-    write_utf16(g, string, message->text);
+    const gaddr string = pause_string(id);
+    write_utf16(g, string, *message, id <= kLastRow ? 0x40u : 0x80u);
     const gaddr text = g_call8(g, kTextCreate, g_ld32(g, kTextSystem), 0u, string, 0xFFFFFFFFu, 0u, 0u, 0u, 0u);
     if (text != 0u) g_call1(g, kTextSetUp, text);
     g_st8(g, descriptor, 1u);
     g_st32(g, descriptor + 4u, text);
     g_st8(g, descriptor + 8u, 0u);
     out.v0 = text != 0u ? 0u : 0xFFFFFFFEu;
+}
+
+// The pause object: main 0x089D683C points at it (run o1: the pause's list
+// FIELD +0x230 at its +0x30, the AP Chance band FIELD +0xB0 at its +0x38, its
+// fighter at +0xC), on the heap.
+constexpr std::uint32_t kPauseObject = 0x089D683Cu;
+
+gaddr find_pause(Guest *g, gaddr list) {
+    const gaddr pause = g_ld32(g, kPauseObject);
+    return ram(pause) && g_ld32(g, pause + 0x30u) == list ? pause : 0u;
+}
+
+// The pause's list filled again for the current page, open on `row` (battle
+// 0x08B1EBE8 with the pause and its fighter's pad, +0xC and its +0x5A0).
+constexpr std::uint32_t kMenuSound = 0x088D3508u;  // (1 chosen, 2 back)
+
+bool rebuild(Guest *g, gaddr list, std::int32_t row) {
+    const gaddr pause = find_pause(g, list);
+    const gaddr fighter = pause != 0u ? g_ld32(g, pause + 0xCu) : 0u;
+    const gaddr pad = ram(fighter) ? g_ld32(g, fighter + 0x5A0u) : 0u;
+    if (!ram(pad)) {
+        std::printf("[training] the pause's list not filled again (pause %08X, pad %08X)\n", pause, pad);
+        return false;
+    }
+    State &t = state();
+    t.rebuilding = true;
+    g_call3(g, kPauseBuild, pause, pad, static_cast<std::uint32_t>(row));
+    t.rebuilding = false;
+    return true;
+}
+
+// main 0x088D75D4 (list): the list's status, for the pause's answer (battle
+// 0x08B1F538). In Training a choice of a page's or a setting's row is taken
+// here, the list filled again, and the pause told nothing happened; backing
+// out of a page goes back to the Top page.
+void run_status(Guest *g, const decomp::CallState &in, GuestRegs &out) {
+    GuestRegs regs = regs_of(in);
+    decomp::call_original(g, kListStatus, regs);
+    out.v0 = regs.v0;
+    const gaddr list = in.gpr[4];
+    if (!from_range(in, kPauseChoice, kPauseChoiceEnd) || !training_pause_list(g, list)) return;
+    State &t = state();
+    const std::int32_t status = static_cast<std::int32_t>(regs.v0);
+    if (status == 2 && t.page != Page::Top) {
+        t.page = Page::Top;
+        g_call1(g, kMenuSound, 2u);
+        if (rebuild(g, list, kRowOpponent)) out.v0 = 0u;
+        return;
+    }
+    if (status != 1) return;
+    const std::int32_t id = static_cast<std::int32_t>(g_call1(g, kListSelected, list));
+    Settings &s = settings();
+    std::int32_t row = id;
+    switch (id) {
+    case kRowOpponent:
+        t.page = Page::Opponent;
+        row = kRowControl;
+        break;
+    case kRowControl: s.control = next_value(s.control, kControlNames); break;
+    case kRowStance: s.stance = next_value(s.stance, kStanceNames); break;
+    case kRowDefence: s.defence = next_value(s.defence, kDefenceNames); break;
+    case kRowStrength: s.strength = next_value(s.strength, kStrengthNames); break;
+    case kRowType: s.type = next_value(s.type, kTypeNames); break;
+    case kRowDefaults: s = Settings{}; break;
+    case kRowBack:
+        t.page = Page::Top;
+        row = kRowOpponent;
+        break;
+    default: return;  // the game's rows, and Training's that leave: run_selected
+    }
+    if (id >= kRowControl && id <= kRowDefaults) {
+        save_settings();
+        std::printf("[training] opponent: %s, stance %s, defence %s, CPU strength %s, CPU type %s\n",
+                    kControlNames[static_cast<int>(s.control)], kStanceNames[static_cast<int>(s.stance)],
+                    kDefenceNames[static_cast<int>(s.defence)], kStrengthNames[static_cast<int>(s.strength)],
+                    kTypeNames[static_cast<int>(s.type)]);
+    }
+    g_call1(g, kMenuSound, id == kRowBack ? 2u : 1u);
+    // Should the list not fill again, the pause closes (backed out) rather
+    // than wait on a choice for good.
+    if (rebuild(g, list, row)) {
+        out.v0 = 0u;
+    } else {
+        t.page = Page::Top;
+        out.v0 = 2u;
+    }
+    std::fflush(stdout);
 }
 
 // main 0x088D75F0 (list): the chosen row's id, for the pause's answer
@@ -619,6 +899,147 @@ void cover_draw() {
 }
 #endif
 
+// ---- The opponent (7.3 step 3) --------------------------------------------------
+//
+// Each pad read of a Training fight (once its snapshot is saved, in phase 0):
+//   - the opponent's AI mode (its AI *(fighter +0x5C4), mode at +0x54, as the
+//     game's setter battle 0x08A64078 stores it): 0, the CPU's, for CPU; 1,
+//     the player's, for Dummy and Controller 2. Written every read, so a reset
+//     (the snapshot has the CPU's) is followed at once;
+//   - for Dummy and Controller 2, the opponent's pad: raw pad 1 (0x08C15BF0:
+//     +0x44 the buttons, +0x48 and +0x49 the stick, +0x50 1 to take them), as
+//     Player vs Player feeds it. Controller 2: player 2's pad, without Start
+//     and Select. Dummy: what its settings press;
+//   - the dummy's presses: Defence, at each new attack of the player's (its
+//     motion at +0x180 becomes another of 10000 and up), R for a block (a guard
+//     lasts 34 frames, 7.2) or R + Cross for a dodge, for a few reads; Stance
+//     Jump, Cross whenever it is standing (motion 1). "After a hit": once one
+//     of the player's hits has landed (the dummy's motion 500 to 799), until
+//     it has stood for a second.
+constexpr std::uint32_t kRawPad1 = 0x08C15BF0u;
+constexpr std::uint32_t kRawButtons = 0x44u, kRawStick = 0x48u, kRawMode = 0x50u;
+constexpr std::uint32_t kFighterAi = 0x5C4u, kAiMode = 0x54u;
+constexpr std::uint32_t kStart = 0x0008u, kR = 0x0200u;
+constexpr std::int32_t kMotionIdle = 1, kMotionAttack = 10000, kMotionHitFirst = 500, kMotionHitLast = 799;
+constexpr unsigned kDefencePressReads = 3u;
+constexpr unsigned kJumpPressReads = 3u, kJumpWaitReads = 20u;
+constexpr unsigned kCalmReads = 60u;
+
+std::uint32_t next_random(State &t) {
+    t.rng ^= t.rng << 13;
+    t.rng ^= t.rng >> 17;
+    t.rng ^= t.rng << 5;
+    return t.rng;
+}
+
+std::uint32_t dummy_buttons(const psprecomp::GuestMemory &m, State &t, const Settings &s, std::uint32_t one,
+                            std::uint32_t two) {
+    const std::int32_t player = motion(m, one), dummy = motion(m, two);
+    if (dummy >= kMotionHitFirst && dummy <= kMotionHitLast) {
+        t.dummy_hit = true;
+        t.calm_reads = 0u;
+    } else if (dummy == kMotionIdle && t.dummy_hit && ++t.calm_reads > kCalmReads) {
+        t.dummy_hit = false;
+    }
+    const bool attack = player >= kMotionAttack && player != t.player_motion;
+    t.player_motion = player;
+    if (attack && t.press_reads == 0u) {
+        bool block = false, dodge = false;
+        switch (s.defence) {
+        case Defence::None: break;
+        case Defence::Block: block = true; break;
+        case Defence::Dodge: dodge = true; break;
+        case Defence::BlockAfterHit: block = t.dummy_hit; break;
+        case Defence::DodgeAfterHit: dodge = t.dummy_hit; break;
+        case Defence::Random: {
+            const std::uint32_t pick = next_random(t) % 3u;
+            block = pick == 1u;
+            dodge = pick == 2u;
+            break;
+        }
+        }
+        if (block || dodge) {
+            t.press = block ? kR : kR | kCross;
+            t.press_reads = kDefencePressReads;
+        }
+    }
+    if (t.press_reads != 0u) {
+        --t.press_reads;
+        return t.press;
+    }
+    if (t.jump_wait != 0u) --t.jump_wait;
+    if (s.stance == Stance::Jump && dummy == kMotionIdle && t.jump_reads == 0u && t.jump_wait == 0u) {
+        t.jump_reads = kJumpPressReads;
+        t.jump_wait = kJumpWaitReads;
+    }
+    if (t.jump_reads != 0u) {
+        --t.jump_reads;
+        return kCross;
+    }
+    return 0u;
+}
+
+// The CPU's strength and type: its AI's +0x34 and +0x30 (the AI's part at
+// +0x24, set up once its first byte is not 0: +0x10 and +0xC there, as
+// battle 0x08A64100 and 0x08A640CC store them; the field setup, main
+// 0x0888BA0C, stores the side set-up's +0xF38 and +0xF36 so). Strength 0 is
+// the CPU at its best, 10 at its weakest: the Quick Battle set-up's nine steps
+// pick in a range of a table (*0x089D7304, 0x14 bytes a step: Minimal 10,
+// Very Low 9, Low (Actions) 8-9, Low (Equipment) 8, Average 6-7, High
+// (Equipment) 5, High (Actions) 3-4, Very High 1-2, Maximum 0; the steps'
+// equipment and level are the set-up's alone). Training's steps take the
+// play's: the strongest of a range. Type 0 to 7 is the set-up's order,
+// Tactician to Vicious; Random keeps the fight's own.
+constexpr std::uint32_t kAiPart = 0x24u, kAiType = 0x30u, kAiStrength = 0x34u;
+constexpr std::uint32_t kStrengthValues[] = {10u, 9u, 8u, 6u, 3u, 1u, 0u};
+
+void set_cpu(psprecomp::GuestMemory &m, const State &t, const Settings &s, std::uint32_t ai) {
+    if (m.load8(ai + kAiPart) == 0u) return;
+    const std::uint32_t strength = kStrengthValues[static_cast<int>(s.strength)];
+    if (m.load32(ai + kAiStrength) != strength) m.store32(ai + kAiStrength, strength);
+    const std::int32_t type = s.type == CpuType::Random ? t.own_type : static_cast<std::int32_t>(s.type) - 1;
+    if (type >= 0 && m.load32(ai + kAiType) != static_cast<std::uint32_t>(type))
+        m.store32(ai + kAiType, static_cast<std::uint32_t>(type));
+}
+
+void feed_opponent(psprecomp::GuestMemory &m, State &t, std::uint32_t one, std::uint32_t two, bool fighting) {
+    const Settings &s = settings();
+    if (!fighting || s.control == Control::Cpu) {
+        if (t.fed) {
+            m.store32(kRawPad1 + kRawButtons, 0u);
+            m.store32(kRawPad1 + kRawMode, 0u);
+            t.fed = false;
+        }
+        if (fighting) {
+            const std::uint32_t ai = m.load32(two + kFighterAi);
+            if (ram(ai)) {
+                if (m.load32(ai + kAiMode) != 0u) m.store32(ai + kAiMode, 0u);
+                set_cpu(m, t, s, ai);
+            }
+        }
+        return;
+    }
+    const std::uint32_t ai = m.load32(two + kFighterAi);
+    if (ram(ai) && m.load32(ai + kAiMode) != 1u) m.store32(ai + kAiMode, 1u);
+    std::uint32_t buttons = 0u;
+    std::uint8_t lx = 0x80u, ly = 0x80u;
+    if (s.control == Control::Controller2) {
+        const input::Pad &p2 = input::current().player2;
+        if (p2.connected) {
+            buttons = p2.buttons & ~(kStart | kSelect);
+            lx = p2.lx;
+            ly = p2.ly;
+        }
+    } else {
+        buttons = dummy_buttons(m, t, s, one, two);
+    }
+    m.store32(kRawPad1 + kRawButtons, buttons);
+    m.store8(kRawPad1 + kRawStick, lx);
+    m.store8(kRawPad1 + kRawStick + 1u, ly);
+    m.store32(kRawPad1 + kRawMode, 1u);
+    t.fed = true;
+}
+
 void update(psprecomp::GuestMemory &m, std::uint32_t buffer, std::uint32_t count) {
     State &t = state();
     ++t.reads;
@@ -642,6 +1063,9 @@ void update(psprecomp::GuestMemory &m, std::uint32_t buffer, std::uint32_t count
     commands(m, t, one, two);
     watch_start(m, t, one, two, phase);
     if (t.leave != Leave::None) leave_read(m, t, buffer, count, phase, ram(one) && ram(two));
+    if (enabled())
+        feed_opponent(m, t, one, two, active() && ram(one) && ram(two) && t.start != nullptr && phase == 0 &&
+                                          t.leave == Leave::None);
 
     if (!tracing() || !ram(one) || !ram(two)) return;
     std::string stable, moving;
@@ -692,6 +1116,8 @@ bool enabled() {
 }
 
 bool active() { return enabled() && state().chosen; }
+
+bool wants_second_pad() { return active() && settings().control == Control::Controller2; }
 
 void set_chosen(bool chosen) {
     State &s = state();
@@ -793,16 +1219,6 @@ void trace_list_open(Guest *g, const decomp::CallState &in, GuestRegs &out) {
     std::fflush(stdout);
 }
 
-void trace_list_status(Guest *g, const decomp::CallState &in, GuestRegs &out) {
-    GuestRegs regs = pause_args(in);
-    decomp::call_original(g, 0x088D75D4u, regs);
-    out.v0 = regs.v0;
-    if (regs.v0 != 0u)
-        std::printf("[pause-trace] status: list %08X -> %d (from %08X)\n", in.gpr[4], static_cast<int>(regs.v0),
-                    in.gpr[31]);
-    std::fflush(stdout);
-}
-
 struct PauseTrace {
     PauseTrace() {
         if (!env_on("D012_TRACE_PAUSE")) return;
@@ -812,7 +1228,6 @@ struct PauseTrace {
             {0x088D72E8u, "trace_list_add", Module::Main, Returns::Integer, &trace_list_add},
             {0x088D727Cu, "trace_list_clear", Module::Main, Returns::Integer, &trace_list_clear},
             {0x088D743Cu, "trace_list_open", Module::Main, Returns::Integer, &trace_list_open},
-            {0x088D75D4u, "trace_list_status", Module::Main, Returns::Integer, &trace_list_status},
         };
         decomp::add_overrides(overrides, sizeof overrides / sizeof overrides[0], true);
     }
@@ -828,6 +1243,7 @@ struct PauseHooks {
             {kLabelLookup, "training_pause_label", Module::Main, Returns::Integer, &run_label},
             {kBandShow, "training_pause_band", Module::Main, Returns::Integer, &run_band_show},
             {kListSelected, "training_pause_choice", Module::Main, Returns::Integer, &run_selected},
+            {kListStatus, "training_pause_status", Module::Main, Returns::Integer, &run_status},
         };
         decomp::add_overrides(overrides, sizeof overrides / sizeof overrides[0], true);
     }

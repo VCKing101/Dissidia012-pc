@@ -247,7 +247,7 @@ The game reads the pad once a frame (60 a second), so "frames" below are reads.
 | Reset by snapshot | Works with the picture on. The save took 17 ms and the load 1.7 ms. After a load, Brave, Stage Brave, EX and positions were back at their start values (4,560 / 1,000 / 3,387 back to 7,003 / 156 / 824). The HUD, cameras and split screen were right, and the battle went on normally. **The sound was not heard**: whether the music jumps back is for the owner's ears. Phase 0 already counts on the Opponent Info screen, where both motions read -1. Training saves on the first frame where both fighters leave the intro's pose (1110) for idle (1) |
 | Leaving a battle | The game's pause has **Return to Game**, **Retry** and **Forfeit**. Forfeit asks "Forfeit this battle?", then shows the loss and the game's own menu, **Return to Battle Setup** or **Rematch**. In a Player vs Player battle, Return to Battle Setup goes straight back to the set-up screen with no rewards. From there, Back goes to the pickers and then to Battle Mode. Change fighters and Exit Training can take this path |
 | Time limit | **There is none.** The set-up screen's Rules row picks a rule set: None, Official, Official (Skill), ... BRV-Centric. Viewing a set (LB) lists its battle rules, ending with EX Revenge Duration, with no time limit. Judgment stayed None. An endless battle only has to stop KOs |
-| CPU strength and behaviour | From the decomp branch: battle 0x08B2F274(fighter, behaviour, strength) sets both on the AI (it calls 0x08A64134 and 0x08A64100). Not yet tried in a battle |
+| CPU strength and behaviour | The AI's `+0x30` (type) and `+0x34` (strength), as battle 0x08A640CC and 0x08A64100 store them. Battle 0x08B2F274 is not the type: it gives the AI a table of play (0x08A64134) from the side set-up's `+0xF40`, for controller type 2. Written in a battle in step 3 |
 | Command text | Not found in the recovered code (battle 0x08B3526C has no source). A menu loader of a "command list" file is a lead (menu 0x08AD103C, 0x28-byte entries) |
 | Six rows in Battle Mode | With three game rows the menu shows five: Quick Battle (1-on-1), Quick Battle (Party), Arcade Mode, Player vs Player (1-on-1), Player vs Player (Party). There is room on the screen below the last row for a sixth and a seventh. Training is drawn below slot 0, as Party already is when Labyrinth is open |
 
@@ -276,7 +276,7 @@ rather than writes every frame.
    - **The pickers** are Quick Battle's own: your character, then the opponent ("CPU Select", on controller 1).
      The set-up screen takes Player vs Player's rows (Stage, Rules, Judgment) but keeps the red "CPU" badge: the
      opponent's level and equipment come from your save, so the CPU rows would mean nothing there. The CPU's strength
-     and behaviour go on the Training menu's Opponent page instead (battle 0x08B2F274, 7.2).
+     and type go on the Training menu's Opponent page instead (step 3).
    - **Builds, rewards, records, replays:** as Player vs Player (`run_build_cpu_side`, `run_give_rewards`,
      `run_list_rewards`, `guard_save`, `no_replay_reason`). Checked: "the opponent's 31 from player 1's save: level 5",
      "no rewards for a Training battle", and the save's changed bytes put back after a forfeit.
@@ -321,20 +321,58 @@ rather than writes every frame.
    - With four rows taken, three are left for the pages (steps 3 to 7): a page opens as a list of its own in the
      same panel, with Back, as the list can be cleared and filled again while the pause is open.
    - Settings kept between runs and Restore defaults come with the first page that has settings (step 3).
-3. **The opponent.**
-   - **Dummy:** AI mode 1 through battle 0x08B2F2E4, and an idle pad fed to raw pad 1 each read (`feed_raw_pad1`,
-     `d012_versus.cpp:410-421`). The "Jump again on landing" stance presses Cross when the dummy lands.
-   - **CPU:** AI mode 0 through the same call. The battle's intro and outro (0x08B0DF38 / 0x08B0E04C) hand mode-1
-     fighters to the CPU and back, so Training sets the mode after the intro.
-   - **Controller 2:** AI mode 1, with pad 2 fed to raw pad 1, the Player vs Player path. The option is greyed out,
-     with a note, when no second controller is set in Controls.
-   - **Defence:** block is R and dodge is R + Cross pressed within 2 frames of each other.
-     - Holding R does not keep a guard up (7.2): a press guards for 34 frames. So the dummy presses R as each of
-       your attacks starts (the attack record at `+0x101C`, or your motion reaching 10000 and up) within reach.
-       Pressing R through controller 2's feed guarded in the check.
-     - If that does not hold up, the fallback drives the CPU's own guard choice (battle 0x08A6C568) with its other
-       actions turned off.
-     - Defence is the riskiest R1 item.
+3. **The opponent.** Built 7 December (runs o1 to o3, s1 to s3 and c1).
+   - **The Opponent page.** The pause's Top page reads Return to Game, Retry, **Opponent**, Change fighters, Exit
+     Training. Opponent opens a page in the same panel: **Opponent** (Dummy, CPU, Controller 2), **Stance** (Stand,
+     Jump), **Defence** (None, Block, Dodge, Block after a hit, Dodge after a hit, Random), **CPU strength**
+     (Minimal, Very Low, Low, Average, High, Very High, Maximum), **CPU type** (Random, Tactician, Valiant,
+     Survivor, Cautious, Calm, Extreme, Conservative, Vicious), **Restore defaults**, **Back**: seven rows, as many
+     as the list takes. Confirm steps a setting to its next value; Back, or the back button, returns to the Top
+     page. A page is the same list filled again while the pause stays open: battle 0x08B1EBE8 called again with the
+     pause (main 0x089D683C points at it, on the heap: +0xC its fighter, +0x30 the list, +0x38 the AP Chance band)
+     and its fighter's pad (+0x5A0). The choice is taken from the list's status (main 0x088D75D4, run from battle
+     0x08B1F538): the list is filled again and the pause told nothing happened. A setting's help has an id for each
+     value (Opponent 0xB0 on, Stance 0xB4 on, Defence 0xB8 on, CPU strength 0xC0 on, CPU type 0xC8 on), as the
+     help line asks again only when the id changes. Should a list not fill again, the pause closes rather than wait
+     on a choice. The rows' strings are at 0x08801800 (labels, 0x40 bytes each) and 0x08801A80 (help, 0x80 each),
+     up to the lobby's string at 0x08802000.
+   - **Settings** are kept in settings.ini: `training.opponent` (dummy, cpu, controller2), `training.stance` (stand,
+     jump), `training.defence` (none, block, dodge, block_after_hit, dodge_after_hit, random),
+     `training.cpu_strength` (minimal, very_low, low, average, high, very_high, maximum), `training.cpu_type`
+     (random, tactician, valiant, survivor, cautious, calm, extreme, conservative, vicious). Restore defaults puts
+     back Dummy, Stand, None, Average, Random.
+   - **The opponent's AI mode** is its AI's `+0x54` (as battle 0x08A64078 stores it: battle 0x08A976E4 only writes
+     it), set at every pad read of the fight: 0 for CPU, 1 for Dummy and Controller 2. A reset's snapshot has the
+     CPU's, and the next read sets it again.
+   - **The CPU's strength and type** are its AI's `+0x34` and `+0x30`, written at every pad read while the opponent
+     is the CPU. The AI's part at `+0x24` holds them at its `+0x10` and `+0xC` (battle 0x08A64100 and 0x08A640CC
+     store them there once its first byte is set); the field setup (main 0x0888BA0C) stores the side set-up's
+     `+0xF38` and `+0xF36` so. Quick Battle's CPU side is built by main 0x088FA2AC: TYPE (CPU) is 0 to 7 in the
+     set-up's order (Tactician to Vicious), Random a pick of the eight; STRENGTH (CPU) is a pick in a range of a
+     table (`*0x089D7304`, 0x14 bytes a step: the lowest and highest value, then the step's equipment and level
+     offsets). Read in run s1, the set-up's nine steps are Minimal 10, Very Low 9, Low (Actions) 8 to 9, Low
+     (Equipment) 8, Average 6 to 7, High (Equipment) 5, High (Actions) 3 to 4, Very High 1 to 2, Maximum 0: 0 is the
+     CPU at its best. Training's opponent keeps the level and equipment of your save, so its seven steps are the
+     play's alone, each the strongest of its range: 10, 9, 8, 6, 3, 1, 0. CPU type Random keeps the type the game
+     picked for the fight, read as its snapshot is saved.
+   - **Dummy and Controller 2** feed raw pad 1 (0x08C15BF0: +0x44 the buttons, +0x48 and +0x49 the stick, +0x50 1),
+     as Player vs Player does. Controller 2 is player 2's pad without Start and Select; the port keeps a second
+     gamepad for player 2 while it is chosen (`training::wants_second_pad`, in `d012_versus.cpp`'s pad read, with
+     local versus on or off).
+   - **The dummy's presses.** Defence, at each new attack of the player's (its motion becomes another of 10000 and
+     up): R for 3 reads (block) or R + Cross (dodge). "After a hit": once one of the player's hits has landed (the
+     dummy's motion 500 to 799), until it has stood for a second. Random: none, block or dodge, a third each.
+     Stance Jump: Cross for 3 reads whenever it stands (motion 1), at most every 20 reads.
+   - Checked (o1 to o3): the dummy standing still (AI mode 1, idle, the same place for minutes); Block, guarding
+     the read after the attack starts (motion 470, the attack bounces off, motion 901); Dodge (400 on the ground,
+     440 in the air, every attack missed); Jump (1, 100, 101, 102, again every 36 reads); Block after a hit (the
+     first attack lands, the next is blocked); CPU (AI mode 0, it attacks); Controller 2 (the script's second pad's
+     Circle is the opponent's attack); Restore defaults and settings.ini.
+   - Checked (c1), Lightning as the CPU against an idle Jecht: the seven rows and their help; Vicious and Minimal
+     gave the AI 7 and 10 and held; at Minimal the CPU began 7 attacks of 2 kinds in about 1,400 reads, at Maximum
+     13 attacks of 8 kinds in about 1,300; CPU type Random put back the fight's own type (5); after Retry the next
+     read set the strength again; Restore defaults and settings.ini. Not checked: whether the type changes how the
+     CPU plays.
 4. **Gauges.**
    - They are written every pad read into the status block (not on the 77 ms cheat timer).
      - **HP:** Infinite holds damage at 0, Refill puts it back at the chosen time, and Set maximum writes `+0x0C`.

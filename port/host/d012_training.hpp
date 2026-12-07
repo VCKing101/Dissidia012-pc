@@ -20,6 +20,9 @@ namespace d012::training {
 // start menu comes back.
 [[nodiscard]] bool active();
 void set_chosen(bool chosen);
+// A Training battle whose opponent is played on a second controller: the
+// port keeps a second gamepad for player 2 then (d012_versus.cpp).
+[[nodiscard]] bool wants_second_pad();
 
 // The winner decision (battle 0x08B09D88) of a knockout, not a forfeit: in a
 // Training battle the fight starts again instead, from its snapshot; true
