@@ -54,6 +54,7 @@
 #include "ui/ui.hpp"
 #endif
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cmath>
@@ -65,6 +66,7 @@
 #include <fstream>
 #include <memory>
 #include <optional>
+#include <span>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -120,7 +122,7 @@ std::uint32_t as_bits(float f) {
 }
 
 enum class Leave { None, Exit, Change };
-enum class Page { Top, Opponent };
+enum class Page { Top, Opponent, Gauges, YourGauges, TheirGauges };
 
 struct State {
     bool chosen = false;
@@ -129,6 +131,10 @@ struct State {
     // The pause's page, and whether the port is filling its list again.
     Page page = Page::Top;
     bool rebuilding = false;
+    // Since the list was last filled again: Cross or Circle not yet let go,
+    // and the row it opened on.
+    bool pause_held = false;
+    std::int32_t pause_row = 0;
     // The opponent: raw pad 1 fed, the player's last motion, the dummy's press.
     bool fed = false;
     std::int32_t player_motion = -1;
@@ -138,6 +144,14 @@ struct State {
     std::uint32_t rng = 0x2545F491u;
     // The CPU's type the game picked for this fight (-1 until it starts).
     std::int32_t own_type = -1;
+    // The gauges: reads with no hit's reaction, a set-once ask, each
+    // fighter's build's maximum HP and whether Training wrote another, the
+    // Assist gauge held from draining (-1 none).
+    unsigned quiet_reads = 0;
+    bool gauges_once = false;
+    std::int32_t own_max[2] = {-1, -1};
+    bool max_written[2] = {false, false};
+    float assist_held[2] = {-1.0f, -1.0f};
     unsigned leave_step = 0;   // the way out's step (kLeaveSteps)
     unsigned leave_reads = 0;  // reads in that step
     // The fight's start, for the reset after a knockout.
@@ -333,6 +347,12 @@ void watch_start(const psprecomp::GuestMemory &m, State &t, std::uint32_t one, s
         // CPU type Random.
         const std::uint32_t ai = m.load32(two + 0x5C4u);
         t.own_type = ram(ai) ? static_cast<std::int32_t>(m.load32(ai + 0x30u)) : -1;
+        // Each fighter's maximum HP from its build, for Max HP Normal.
+        for (int side = 0; side < 2; ++side) {
+            const std::uint32_t status = m.load32((side == 0 ? one : two) + 0x52Cu);
+            t.own_max[side] = ram(status) ? static_cast<std::int32_t>(m.load32(status + 0x0Cu)) : -1;
+            t.max_written[side] = false;
+        }
     }
 }
 
@@ -387,13 +407,27 @@ constexpr std::uint32_t kPauseApBand = 0xB0u;  // on FIELD
 // The game's rows: their ids.
 constexpr std::int32_t kRowReturn = 0, kRowRetry = 1, kRowForfeit = 2;
 
-// ---- Training's settings (docs/port/training-mode.md 3.3), kept in settings.ini ----
+// ---- Training's settings (docs/port/training-mode.md 3.3, 3.4), kept in settings.ini ----
 
 enum class Control { Dummy, Cpu, Controller2 };
 enum class Stance { Stand, Jump };
 enum class Defence { None, Block, Dodge, BlockAfterHit, DodgeAfterHit, Random };
 enum class Strength { Minimal, VeryLow, Low, Average, High, VeryHigh, Maximum };
 enum class CpuType { Random, Tactician, Valiant, Survivor, Cautious, Calm, Extreme, Conservative, Vicious };
+// The gauges, for each fighter (3.4).
+enum class Hp { Normal, Refill, Infinite };
+enum class Refill { RightAway, ComboEnds, OnReset };
+
+struct Gauges {
+    Hp hp = Hp::Normal;
+    int max_hp = 0;   // kMaxHpValues
+    int bravery = 0;  // kBraveryValues
+    int ex = 0;       // Normal, Full, Empty
+    int assist = 0;   // Normal, Level 1, Full, Empty, Does not drain
+    Refill refill = Refill::RightAway;
+};
+constexpr int kExFull = 1, kExEmpty = 2;
+constexpr int kAssistLevel1 = 1, kAssistFull = 2, kAssistEmpty = 3, kAssistNoDrain = 4;
 
 struct Settings {
     Control control = Control::Dummy;
@@ -401,32 +435,190 @@ struct Settings {
     Defence defence = Defence::None;
     Strength strength = Strength::Average;
     CpuType type = CpuType::Random;
+    Gauges gauges[2];  // yours, the opponent's
 };
 
 constexpr const char *kControlNames[] = {"Dummy", "CPU", "Controller 2"};
 constexpr const char *kControlKeys[] = {"dummy", "cpu", "controller2"};
+constexpr const char *kControlHelps[] = {"A dummy that does only what this page says.", "The game's CPU fights you.",
+                                         "A second controller plays the opponent."};
 constexpr const char *kStanceNames[] = {"Stand", "Jump"};
 constexpr const char *kStanceKeys[] = {"stand", "jump"};
+constexpr const char *kStanceHelps[] = {"The dummy stays where it is.", "The dummy jumps again each time it lands."};
 constexpr const char *kDefenceNames[] = {"None", "Block", "Dodge", "Block after a hit", "Dodge after a hit", "Random"};
 constexpr const char *kDefenceKeys[] = {"none", "block", "dodge", "block_after_hit", "dodge_after_hit", "random"};
+constexpr const char *kDefenceHelps[] = {"The dummy lets your attacks land.",
+                                         "The dummy blocks your attacks.",
+                                         "The dummy dodges your attacks.",
+                                         "The dummy blocks once one of your hits lands.",
+                                         "The dummy dodges once one of your hits lands.",
+                                         "The dummy blocks, dodges or does nothing."};
 constexpr const char *kStrengthNames[] = {"Minimal", "Very Low", "Low", "Average", "High", "Very High", "Maximum"};
 constexpr const char *kStrengthKeys[] = {"minimal", "very_low", "low", "average", "high", "very_high", "maximum"};
+constexpr const char *kStrengthHelps[] = {"The CPU plays at its weakest.", "The CPU plays very weakly.",
+                                          "The CPU plays weakly.",         "The CPU plays as it usually does.",
+                                          "The CPU plays well.",           "The CPU plays very well.",
+                                          "The CPU plays at its best."};
 // The set-up's TYPE (CPU) names, in its order.
 constexpr const char *kTypeNames[] = {"Random", "Tactician", "Valiant",      "Survivor", "Cautious",
                                       "Calm",   "Extreme",   "Conservative", "Vicious"};
 constexpr const char *kTypeKeys[] = {"random", "tactician", "valiant",      "survivor", "cautious",
                                      "calm",   "extreme",   "conservative", "vicious"};
-constexpr const char *kControlKey = "training.opponent";
-constexpr const char *kStanceKey = "training.stance";
-constexpr const char *kDefenceKey = "training.defence";
-constexpr const char *kStrengthKey = "training.cpu_strength";
-constexpr const char *kTypeKey = "training.cpu_type";
+constexpr const char *kTypeHelps[] = {"The CPU's type is the one the game picked.",
+                                      "The CPU fights as the Tactician type.",
+                                      "The CPU fights as the Valiant type.",
+                                      "The CPU fights as the Survivor type.",
+                                      "The CPU fights as the Cautious type.",
+                                      "The CPU fights as the Calm type.",
+                                      "The CPU fights as the Extreme type.",
+                                      "The CPU fights as the Conservative type.",
+                                      "The CPU fights as the Vicious type."};
+constexpr const char *kHpNames[] = {"Normal", "Refill", "Infinite"};
+constexpr const char *kHpKeys[] = {"normal", "refill", "infinite"};
+constexpr const char *kHpHelps[] = {"HP as in a battle. A KO starts the fight again.",
+                                    "HP fills again at the refill time and never reaches 0.", "HP stays full."};
+constexpr const char *kMaxHpNames[] = {"Normal", "1,000", "3,000", "5,000", "9,999"};
+constexpr const char *kMaxHpKeys[] = {"normal", "1000", "3000", "5000", "9999"};
+constexpr const char *kMaxHpHelps[] = {"The maximum HP of the fighter's build.", "The maximum HP is 1,000.",
+                                       "The maximum HP is 3,000.", "The maximum HP is 5,000.",
+                                       "The maximum HP is 9,999."};
+constexpr std::int32_t kMaxHpValues[] = {0, 1000, 3000, 5000, 9999};
+constexpr const char *kBraveryNames[] = {"Normal", "0", "100", "500", "1,000", "2,000", "5,000", "9,999"};
+constexpr const char *kBraveryKeys[] = {"normal", "0", "100", "500", "1000", "2000", "5000", "9999"};
+constexpr const char *kBraveryHelps[] = {"Bravery as in a battle.",
+                                         "Bravery is set to 0 at the refill time.",
+                                         "Bravery is set to 100 at the refill time.",
+                                         "Bravery is set to 500 at the refill time.",
+                                         "Bravery is set to 1,000 at the refill time.",
+                                         "Bravery is set to 2,000 at the refill time.",
+                                         "Bravery is set to 5,000 at the refill time.",
+                                         "Bravery is set to 9,999 at the refill time."};
+constexpr std::int32_t kBraveryValues[] = {-1, 0, 100, 500, 1000, 2000, 5000, 9999};
+constexpr const char *kExNames[] = {"Normal", "Full", "Empty"};
+constexpr const char *kExKeys[] = {"normal", "full", "empty"};
+constexpr const char *kExHelps[] = {"The EX gauge as in a battle.", "The EX gauge fills at the refill time.",
+                                    "The EX gauge empties at the refill time."};
+constexpr const char *kAssistNames[] = {"Normal", "Level 1", "Full", "Empty", "Does not drain"};
+constexpr const char *kAssistKeys[] = {"normal", "level1", "full", "empty", "no_drain"};
+constexpr const char *kAssistHelps[] = {"The Assist gauge as in a battle.",
+                                        "The Assist gauge is set to one level at the refill time.",
+                                        "The Assist gauge fills at the refill time.",
+                                        "The Assist gauge empties at the refill time.",
+                                        "The Assist gauge does not drain over time."};
+constexpr const char *kRefillNames[] = {"Right away", "When the combo ends", "Only on reset"};
+constexpr const char *kRefillKeys[] = {"right_away", "combo_ends", "on_reset"};
+constexpr const char *kRefillHelps[] = {"The gauges are set again at once.",
+                                        "The gauges are set again once a combo ends.",
+                                        "The gauges are set only when the fight starts again."};
 
-template <typename E, std::size_t N> E from_key(const std::string &text, const char *const (&keys)[N], E fallback) {
-    for (std::size_t i = 0; i < N; ++i)
-        if (text == keys[i]) return static_cast<E>(i);
-    return fallback;
+// ---- Training's rows in the pause, on pages ------------------------------------
+//
+// Training's rows (ids from 0x80) and their help (from 0x9F) are past the
+// messages the battle's lists use (0 to 0x5F), and are made only for the
+// pause's own list: a label asked for one of its rows, a help asked for a
+// help one of its rows has. A page is the same list, cleared and filled
+// again while the pause stays open (battle 0x08B1EBE8 called again, as the
+// game does after the forfeit question's NO): the Top page is the game's
+// Return to Game and Retry with Training's rows after them; the other pages
+// are Training's alone, with Back. A row's text follows its setting's value.
+constexpr std::int32_t kRowChange = 0x80, kRowExit = 0x81, kRowOpponent = 0x82;
+constexpr std::int32_t kRowControl = 0x83, kRowStance = 0x84, kRowDefence = 0x85, kRowStrength = 0x86, kRowType = 0x87;
+constexpr std::int32_t kRowDefaults = 0x88, kRowBack = 0x89;
+constexpr std::int32_t kRowGauges = 0x8A, kRowYourGauges = 0x8B, kRowTheirGauges = 0x8C;
+constexpr std::int32_t kRowHp = 0x8D, kRowMaxHp = 0x8E, kRowBravery = 0x8F, kRowEx = 0x90, kRowAssist = 0x91;
+constexpr std::int32_t kRowRefill = 0x92;
+constexpr std::int32_t kFirstRow = 0x80, kLastRow = 0x92;
+constexpr std::int32_t kHelpRetry = 0x9F;
+constexpr std::int32_t kHelpOf = 0x20;  // a page row's help is its id + 0x20 (0xA0 to 0xB2)
+
+// A setting's row. Its help has an id for each value (from `help`, all past
+// the rows' own), as the help line asks again only when the id changes. A
+// gauge's is set for the fighter of its page, kept in settings.ini as
+// training.gauges.you.KEY and training.gauges.opponent.KEY.
+struct Option {
+    std::int32_t row;
+    const char *label;
+    const char *key;
+    const char *const *names;
+    const char *const *keys;
+    const char *const *helps;
+    int count;
+    std::int32_t help;
+    bool gauge;
+};
+
+#define D012_OPTION(row, label, key, list, help, gauge)                                                              \
+    Option {                                                                                                         \
+        row, label, key, k##list##Names, k##list##Keys, k##list##Helps,                                              \
+            static_cast<int>(sizeof k##list##Names / sizeof k##list##Names[0]), help, gauge                         \
+    }
+constexpr Option kOptions[] = {
+    D012_OPTION(kRowControl, "Opponent", "training.opponent", Control, 0xC0, false),
+    D012_OPTION(kRowStance, "Stance", "training.stance", Stance, 0xC3, false),
+    D012_OPTION(kRowDefence, "Defence", "training.defence", Defence, 0xC5, false),
+    D012_OPTION(kRowStrength, "CPU strength", "training.cpu_strength", Strength, 0xCB, false),
+    D012_OPTION(kRowType, "CPU type", "training.cpu_type", Type, 0xD2, false),
+    D012_OPTION(kRowHp, "HP", "hp", Hp, 0xDB, true),
+    D012_OPTION(kRowMaxHp, "Max HP", "max_hp", MaxHp, 0xDE, true),
+    D012_OPTION(kRowBravery, "Bravery", "bravery", Bravery, 0xE3, true),
+    D012_OPTION(kRowEx, "EX gauge", "ex", Ex, 0xEB, true),
+    D012_OPTION(kRowAssist, "Assist gauge", "assist", Assist, 0xEE, true),
+    D012_OPTION(kRowRefill, "Refill", "refill", Refill, 0xF3, true),
+};
+#undef D012_OPTION
+constexpr std::int32_t kLastHelp = 0xF5;
+constexpr const char *kGaugeKeys[] = {"training.gauges.you.", "training.gauges.opponent."};
+
+const Option *option_of_row(std::int32_t row) {
+    for (const Option &o : kOptions)
+        if (o.row == row) return &o;
+    return nullptr;
 }
+
+const Option *option_of_help(std::int32_t help) {
+    for (const Option &o : kOptions)
+        if (help >= o.help && help < o.help + o.count) return &o;
+    return nullptr;
+}
+
+// A setting's value, for side 0 (you) or 1 (the opponent) on a gauge's.
+int value_of(const Settings &s, std::int32_t row, int side) {
+    const Gauges &g = s.gauges[side & 1];
+    switch (row) {
+    case kRowControl: return static_cast<int>(s.control);
+    case kRowStance: return static_cast<int>(s.stance);
+    case kRowDefence: return static_cast<int>(s.defence);
+    case kRowStrength: return static_cast<int>(s.strength);
+    case kRowType: return static_cast<int>(s.type);
+    case kRowHp: return static_cast<int>(g.hp);
+    case kRowMaxHp: return g.max_hp;
+    case kRowBravery: return g.bravery;
+    case kRowEx: return g.ex;
+    case kRowAssist: return g.assist;
+    case kRowRefill: return static_cast<int>(g.refill);
+    default: return 0;
+    }
+}
+
+void set_value(Settings &s, std::int32_t row, int side, int v) {
+    Gauges &g = s.gauges[side & 1];
+    switch (row) {
+    case kRowControl: s.control = static_cast<Control>(v); break;
+    case kRowStance: s.stance = static_cast<Stance>(v); break;
+    case kRowDefence: s.defence = static_cast<Defence>(v); break;
+    case kRowStrength: s.strength = static_cast<Strength>(v); break;
+    case kRowType: s.type = static_cast<CpuType>(v); break;
+    case kRowHp: g.hp = static_cast<Hp>(v); break;
+    case kRowMaxHp: g.max_hp = v; break;
+    case kRowBravery: g.bravery = v; break;
+    case kRowEx: g.ex = v; break;
+    case kRowAssist: g.assist = v; break;
+    case kRowRefill: g.refill = static_cast<Refill>(v); break;
+    default: break;
+    }
+}
+
+std::string key_of(const Option &o, int side) { return o.gauge ? std::string(kGaugeKeys[side & 1]) + o.key : o.key; }
 
 Settings load_settings() {
     Settings s;
@@ -434,15 +626,11 @@ Settings load_settings() {
         const std::filesystem::path dir = portablekit::install::user_data_directory();
         if (!std::filesystem::exists(dir / portablekit::install::kSettingsFile)) return s;
         const portablekit::install::SettingsEntries entries = portablekit::install::read_settings_file(dir);
-        if (const auto f = entries.find(kControlKey); f != entries.end())
-            s.control = from_key(f->second, kControlKeys, s.control);
-        if (const auto f = entries.find(kStanceKey); f != entries.end())
-            s.stance = from_key(f->second, kStanceKeys, s.stance);
-        if (const auto f = entries.find(kDefenceKey); f != entries.end())
-            s.defence = from_key(f->second, kDefenceKeys, s.defence);
-        if (const auto f = entries.find(kStrengthKey); f != entries.end())
-            s.strength = from_key(f->second, kStrengthKeys, s.strength);
-        if (const auto f = entries.find(kTypeKey); f != entries.end()) s.type = from_key(f->second, kTypeKeys, s.type);
+        for (const Option &o : kOptions)
+            for (int side = 0; side < (o.gauge ? 2 : 1); ++side)
+                if (const auto f = entries.find(key_of(o, side)); f != entries.end())
+                    for (int i = 0; i < o.count; ++i)
+                        if (f->second == o.keys[i]) set_value(s, o.row, side, i);
     } catch (const std::exception &e) {
         std::fprintf(stderr, "[training] settings.ini not read: %s\n", e.what());
     }
@@ -459,126 +647,91 @@ void save_settings() {
     try {
         const std::filesystem::path dir = portablekit::install::user_data_directory();
         portablekit::install::SettingsEntries entries = portablekit::install::read_settings_file(dir);
-        entries[kControlKey] = kControlKeys[static_cast<int>(s.control)];
-        entries[kStanceKey] = kStanceKeys[static_cast<int>(s.stance)];
-        entries[kDefenceKey] = kDefenceKeys[static_cast<int>(s.defence)];
-        entries[kStrengthKey] = kStrengthKeys[static_cast<int>(s.strength)];
-        entries[kTypeKey] = kTypeKeys[static_cast<int>(s.type)];
+        for (const Option &o : kOptions)
+            for (int side = 0; side < (o.gauge ? 2 : 1); ++side) entries[key_of(o, side)] = o.keys[value_of(s, o.row, side)];
         portablekit::install::write_settings_file(dir, entries);
     } catch (const std::exception &e) {
         std::fprintf(stderr, "[training] settings.ini not written: %s\n", e.what());
     }
 }
 
-template <typename E, std::size_t N> E next_value(E value, const char *const (&)[N]) {
-    return static_cast<E>((static_cast<std::size_t>(value) + 1u) % N);
-}
-
-// ---- Training's rows in the pause, on pages ------------------------------------
-//
-// Training's rows (ids from 0x80) and their help (from 0x9F) are past the
-// messages the battle's lists use (0 to 0x5F), and only ever asked for by the
-// list's label and the help line. A page is the same list, cleared and filled
-// again while the pause stays open (battle 0x08B1EBE8 called again, as the
-// game does after the forfeit question's NO): the Top page is the game's
-// Return to Game and Retry with Training's rows after them; the Opponent page
-// is Training's alone, with Back. A row's text follows its setting's value.
-constexpr std::int32_t kRowChange = 0x80, kRowExit = 0x81, kRowOpponent = 0x82;
-constexpr std::int32_t kRowControl = 0x83, kRowStance = 0x84, kRowDefence = 0x85, kRowStrength = 0x86, kRowType = 0x87;
-constexpr std::int32_t kRowDefaults = 0x88, kRowBack = 0x89;
-constexpr std::int32_t kHelpRetry = 0x9F;
-constexpr std::int32_t kHelpOf = 0x20;  // a row's help is its id + 0x20
-constexpr std::int32_t kFirstRow = 0x80, kLastRow = 0x89;
-// A setting's help has an id for each value: Opponent 0xB0 on, Stance 0xB4 on,
-// Defence 0xB8 on, CPU strength 0xC0 on, CPU type 0xC8 on.
-constexpr std::int32_t kHelpControl = 0xB0, kHelpStance = 0xB4, kHelpDefence = 0xB8;
-constexpr std::int32_t kHelpStrength = 0xC0, kHelpType = 0xC8;
-constexpr std::int32_t kLastHelp = kHelpType + 8;
-constexpr std::int32_t kTopRows[] = {kRowOpponent, kRowChange, kRowExit};
-// Seven rows: as many as the list takes.
+// The pages: their rows (seven at most, as the list takes), the page Back
+// goes to, and the row it lands on there.
+constexpr std::int32_t kTopRows[] = {kRowOpponent, kRowGauges, kRowChange, kRowExit};
 constexpr std::int32_t kOpponentRows[] = {kRowControl, kRowStance,   kRowDefence, kRowStrength,
                                           kRowType,    kRowDefaults, kRowBack};
-// The messages' strings, in UTF-16 below the EBOOT, up to the lobby's string
-// at 0x08802000: labels 0x40 bytes each (10 rows), help 0x80 (10 rows' and
-// Retry's).
-constexpr std::uint32_t kLabelStrings = 0x08801800u, kHelpStrings = 0x08801A80u;
+constexpr std::int32_t kGaugesRows[] = {kRowYourGauges, kRowTheirGauges, kRowDefaults, kRowBack};
+constexpr std::int32_t kFighterRows[] = {kRowHp, kRowMaxHp, kRowBravery, kRowEx, kRowAssist, kRowRefill, kRowBack};
+
+std::span<const std::int32_t> page_rows(Page page) {
+    switch (page) {
+    case Page::Opponent: return kOpponentRows;
+    case Page::Gauges: return kGaugesRows;
+    case Page::YourGauges:
+    case Page::TheirGauges: return kFighterRows;
+    default: return kTopRows;
+    }
+}
+
+Page parent_of(Page page, std::int32_t &row) {
+    switch (page) {
+    case Page::Opponent: row = kRowOpponent; return Page::Top;
+    case Page::Gauges: row = kRowGauges; return Page::Top;
+    case Page::YourGauges: row = kRowYourGauges; return Page::Gauges;
+    case Page::TheirGauges: row = kRowTheirGauges; return Page::Gauges;
+    default: row = kRowOpponent; return Page::Top;
+    }
+}
+
+// The fighter a gauge row is for: the page's.
+int page_side(Page page) { return page == Page::TheirGauges ? 1 : 0; }
 
 // The text of one of Training's messages, or none.
-std::optional<std::string> pause_text(std::int32_t id) {
+std::optional<std::string> pause_text(std::int32_t id, Page page) {
     const Settings &s = settings();
+    if (const Option *o = option_of_row(id))
+        return std::string(o->label) + ": " + o->names[value_of(s, id, page_side(page))];
+    if (const Option *o = option_of_help(id)) return std::string(o->helps[id - o->help]);
     switch (id) {
     case kRowChange: return "Change fighters";
     case kRowExit: return "Exit Training";
     case kRowOpponent: return "Opponent";
-    case kRowControl: return std::string("Opponent: ") + kControlNames[static_cast<int>(s.control)];
-    case kRowStance: return std::string("Stance: ") + kStanceNames[static_cast<int>(s.stance)];
-    case kRowDefence: return std::string("Defence: ") + kDefenceNames[static_cast<int>(s.defence)];
-    case kRowStrength: return std::string("CPU strength: ") + kStrengthNames[static_cast<int>(s.strength)];
-    case kRowType: return std::string("CPU type: ") + kTypeNames[static_cast<int>(s.type)];
+    case kRowGauges: return "Gauges";
+    case kRowYourGauges: return "Your gauges";
+    case kRowTheirGauges: return "The opponent's gauges";
     case kRowDefaults: return "Restore defaults";
     case kRowBack: return "Back";
     case kHelpRetry: return "Start the fight again from where it began.";
     case kRowChange + kHelpOf: return "Leave this fight for the character select.";
     case kRowExit + kHelpOf: return "Leave Training for the Battle Mode menu.";
     case kRowOpponent + kHelpOf: return "Who plays the opponent, and what it does.";
-    case kHelpControl + 0: return "A dummy that does only what this page says.";
-    case kHelpControl + 1: return "The game's CPU fights you.";
-    case kHelpControl + 2: return "A second controller plays the opponent.";
-    case kHelpStance + 0: return "The dummy stays where it is.";
-    case kHelpStance + 1: return "The dummy jumps again each time it lands.";
-    case kHelpDefence + 0: return "The dummy lets your attacks land.";
-    case kHelpDefence + 1: return "The dummy blocks your attacks.";
-    case kHelpDefence + 2: return "The dummy dodges your attacks.";
-    case kHelpDefence + 3: return "The dummy blocks once one of your hits lands.";
-    case kHelpDefence + 4: return "The dummy dodges once one of your hits lands.";
-    case kHelpDefence + 5: return "The dummy blocks, dodges or does nothing.";
-    case kHelpStrength + 0: return "The CPU plays at its weakest.";
-    case kHelpStrength + 1: return "The CPU plays very weakly.";
-    case kHelpStrength + 2: return "The CPU plays weakly.";
-    case kHelpStrength + 3: return "The CPU plays as it usually does.";
-    case kHelpStrength + 4: return "The CPU plays well.";
-    case kHelpStrength + 5: return "The CPU plays very well.";
-    case kHelpStrength + 6: return "The CPU plays at its best.";
-    case kHelpType + 0: return "The CPU's type is the one the game picked.";
+    case kRowGauges + kHelpOf: return "HP, Bravery, EX and Assist, for each fighter.";
+    case kRowYourGauges + kHelpOf: return "Your HP, Bravery, EX and Assist.";
+    case kRowTheirGauges + kHelpOf: return "The opponent's HP, Bravery, EX and Assist.";
     case kRowDefaults + kHelpOf: return "Set this page back as it first was.";
-    case kRowBack + kHelpOf: return "Back to the pause menu.";
+    case kRowBack + kHelpOf: return "Back to the previous menu.";
     default: break;
     }
-    if (id > kHelpType && id <= kLastHelp) return std::string("The CPU fights as the ") + kTypeNames[id - kHelpType] + " type.";
     return std::nullopt;
 }
 
-// A row's help message. A setting's help follows its value with an id of its
-// own, as the help line asks for a row's help again only when its id changes.
-std::int32_t help_of(std::int32_t row) {
-    const Settings &s = settings();
-    switch (row) {
-    case kRowControl: return kHelpControl + static_cast<std::int32_t>(s.control);
-    case kRowStance: return kHelpStance + static_cast<std::int32_t>(s.stance);
-    case kRowDefence: return kHelpDefence + static_cast<std::int32_t>(s.defence);
-    case kRowStrength: return kHelpStrength + static_cast<std::int32_t>(s.strength);
-    case kRowType: return kHelpType + static_cast<std::int32_t>(s.type);
-    default: return row + kHelpOf;
-    }
+// A row's help message.
+std::int32_t help_of(std::int32_t row, Page page) {
+    if (const Option *o = option_of_row(row)) return o->help + value_of(settings(), row, page_side(page));
+    return row + kHelpOf;
 }
 
-// The row a help message is for (Retry's: none, -1).
-std::int32_t row_of_help(std::int32_t help) {
-    if (help >= kHelpType) return kRowType;
-    if (help >= kHelpStrength) return kRowStrength;
-    if (help >= kHelpDefence) return kRowDefence;
-    if (help >= kHelpStance) return kRowStance;
-    if (help >= kHelpControl) return kRowControl;
-    if (help == kHelpRetry) return -1;
-    return help - kHelpOf;
-}
+// A message's string, in UTF-16 below the EBOOT (main's labyrinth rows are at
+// 0x08803800): a label's 0x40 bytes (19 rows from 0x08802400), a help's 0x80
+// (one for each row's, whatever its value, then Retry's: 20 from 0x08802900).
+constexpr std::uint32_t kLabelStrings = 0x08802400u, kHelpStrings = 0x08802900u;
 
-// A message's string: a label's 0x40 bytes, a help's 0x80 (one for each row's,
-// whatever its value; Retry's after them).
 gaddr pause_string(std::int32_t id) {
     if (id >= kFirstRow && id <= kLastRow) return kLabelStrings + static_cast<std::uint32_t>(id - kFirstRow) * 0x40u;
-    const std::int32_t row = row_of_help(id);
-    const std::uint32_t slot = row < 0 ? static_cast<std::uint32_t>(kLastRow - kFirstRow + 1) : static_cast<std::uint32_t>(row - kFirstRow);
+    std::int32_t row = id - kHelpOf;
+    if (const Option *o = option_of_help(id)) row = o->row;
+    const std::uint32_t slot = id == kHelpRetry ? static_cast<std::uint32_t>(kLastRow - kFirstRow + 1)
+                                                : static_cast<std::uint32_t>(row - kFirstRow);
     return kHelpStrings + slot * 0x80u;
 }
 
@@ -594,15 +747,22 @@ bool from_range(const decomp::CallState &in, std::uint32_t begin, std::uint32_t 
 }
 
 // The pause's list in a Training battle.
-bool training_pause_list(Guest *g, gaddr list) {
-    if (!active()) return false;
+gaddr pause_list(Guest *g) {
+    if (!active()) return 0u;
     const gaddr field = g_ld32(g, kBattleManager);
-    return ram(field) && list == field + kPauseList;
+    return ram(field) ? field + kPauseList : 0u;
 }
 
-// The list's rows (list +0x5C): from +4, 0x44 bytes each (+0x18 the id, +0x1C
-// the help), the count at +0x1E0. Until the list opens a row is only these.
+bool training_pause_list(Guest *g, gaddr list) { return list != 0u && list == pause_list(g); }
+
+// The list's rows (list +0x5C): from +4, 0x44 bytes each (+8 the label's
+// descriptor, +0x18 the id, +0x1C the help), the count at +0x1E0. Until the
+// list opens a row is only these.
 constexpr std::uint32_t kListRows = 0x5Cu, kListRowSize = 0x44u, kListRowId = 0x18u, kListRowHelp = 0x1Cu;
+constexpr std::uint32_t kListRowLabel = 0x8u, kListRowBar = 0x4u;
+// main 0x088D8A98 (row): its text let go; main 0x088DA060 (bar): a row's bar
+// let go.
+constexpr std::uint32_t kRowRelease = 0x088D8A98u, kBarRelease = 0x088DA060u;
 constexpr std::uint32_t kListRowCount = 0x1E0u;
 constexpr std::uint32_t kListMaxRows = 7u;
 
@@ -628,15 +788,24 @@ void run_list_finish(Guest *g, const decomp::CallState &in, GuestRegs &out) {
                 g_st32(g, counter, count);
                 g_st32(g, list_row(list, 1u) + kListRowHelp, static_cast<std::uint32_t>(kHelpRetry));
             }
-            for (const std::int32_t id : kTopRows)
-                if (count++ < kListMaxRows)
-                    g_call8(g, kListAdd, list, static_cast<std::uint32_t>(id), static_cast<std::uint32_t>(help_of(id)),
-                            0u, 0u, 0u, 0u, 0u);
         } else {
-            g_st32(g, counter, 0u);
-            for (const std::int32_t id : kOpponentRows)
-                g_call8(g, kListAdd, list, static_cast<std::uint32_t>(id), static_cast<std::uint32_t>(help_of(id)), 0u,
-                        0u, 0u, 0u, 0u);
+            count = 0u;
+            g_st32(g, counter, count);
+        }
+        for (const std::int32_t id : page_rows(t.page))
+            if (count++ < kListMaxRows)
+                g_call8(g, kListAdd, list, static_cast<std::uint32_t>(id),
+                        static_cast<std::uint32_t>(help_of(id, t.page)), 0u, 0u, 0u, 0u, 0u);
+        // The rows past this page's, still drawn from the page before (the
+        // list's clear only counts them out): their text and bar let go, as
+        // the row's update does once the list is shut (main 0x088D8BF0).
+        for (std::uint32_t i = std::min(count, kListMaxRows); i < kListMaxRows; ++i) {
+            const gaddr row = list_row(list, i);
+            const gaddr bar = g_ld32(g, row + kListRowBar);
+            if (bar == 0u) continue;
+            g_call1(g, kRowRelease, row);
+            g_call1(g, kBarRelease, bar);
+            g_st32(g, row + kListRowBar, 0u);
         }
     }
     GuestRegs regs = regs_of(in);
@@ -663,16 +832,33 @@ void write_utf16(Guest *g, gaddr at, const std::string &text, std::uint32_t room
     g_st16(g, at + 2u * i, 0u);
 }
 
+// Whether a message is asked for the pause's own list: a row's label (its
+// descriptor is the row's +8), or a help one of its rows has.
+bool asked_for_pause(Guest *g, const decomp::CallState &in, std::int32_t id) {
+    const gaddr list = pause_list(g);
+    if (list == 0u) return false;
+    if (from_range(in, kRowLabel, kRowLabelEnd)) {
+        for (std::uint32_t i = 0; i < kListMaxRows; ++i)
+            if (in.gpr[4] == list_row(list, i) + kListRowLabel) return true;
+        return false;
+    }
+    if (!from_range(in, kHelpLine, kHelpLineEnd)) return false;
+    const std::uint32_t count = std::min(g_ld32(g, list + kListRows + kListRowCount), kListMaxRows);
+    for (std::uint32_t i = 0; i < count; ++i)
+        if (g_ld32s(g, list_row(list, i) + kListRowHelp) == id) return true;
+    return false;
+}
+
 // main 0x0887A3C8 (descriptor, message file, message): a message's text. For
-// a list row's label or the help line, in a Training battle, Training's own
-// messages are texts the port makes from its strings, owned by the descriptor
-// as one made from a message is (+4 the text, +8 0: not the message cache's).
+// the pause's list in a Training battle, Training's own messages are texts
+// the port makes from its strings, owned by the descriptor as one made from a
+// message is (+4 the text, +8 0: not the message cache's).
 void run_label(Guest *g, const decomp::CallState &in, GuestRegs &out) {
     const gaddr descriptor = in.gpr[4];
     const std::int32_t id = static_cast<std::int32_t>(in.gpr[6]);
-    const bool asker = from_range(in, kRowLabel, kRowLabelEnd) || from_range(in, kHelpLine, kHelpLineEnd);
-    const std::optional<std::string> message =
-        asker && active() && id >= kFirstRow && id <= kLastHelp ? pause_text(id) : std::nullopt;
+    const std::optional<std::string> message = id >= kFirstRow && id <= kLastHelp && asked_for_pause(g, in, id)
+                                                   ? pause_text(id, state().page)
+                                                   : std::nullopt;
     if (!message) {
         GuestRegs regs = regs_of(in);
         decomp::call_original(g, kLabelLookup, regs);
@@ -715,13 +901,31 @@ bool rebuild(Guest *g, gaddr list, std::int32_t row) {
     t.rebuilding = true;
     g_call3(g, kPauseBuild, pause, pad, static_cast<std::uint32_t>(row));
     t.rebuilding = false;
+    t.pause_held = true;
+    t.pause_row = row;
     return true;
+}
+
+// A change of the settings: the gauges are set once at the next read, and a
+// combo's end counted again.
+void gauges_changed(State &t) {
+    t.gauges_once = true;
+    t.quiet_reads = 0u;
+}
+
+void print_settings(const Settings &s) {
+    std::string line = "[training] settings:";
+    for (const Option &o : kOptions)
+        for (int side = 0; side < (o.gauge ? 2 : 1); ++side)
+            line += std::string(" ") + (o.gauge ? (side == 0 ? "you." : "opponent.") : "") + o.key + "=" +
+                    o.keys[value_of(s, o.row, side)];
+    std::printf("%s\n", line.c_str());
 }
 
 // main 0x088D75D4 (list): the list's status, for the pause's answer (battle
 // 0x08B1F538). In Training a choice of a page's or a setting's row is taken
 // here, the list filled again, and the pause told nothing happened; backing
-// out of a page goes back to the Top page.
+// out of a page goes to the page before.
 void run_status(Guest *g, const decomp::CallState &in, GuestRegs &out) {
     GuestRegs regs = regs_of(in);
     decomp::call_original(g, kListStatus, regs);
@@ -730,39 +934,67 @@ void run_status(Guest *g, const decomp::CallState &in, GuestRegs &out) {
     if (!from_range(in, kPauseChoice, kPauseChoiceEnd) || !training_pause_list(g, list)) return;
     State &t = state();
     const std::int32_t status = static_cast<std::int32_t>(regs.v0);
+    // A list filled again takes a back button still held from the press
+    // that filled it as a new one (run g1: one press went two pages back).
+    // Until Cross and Circle are let go, the list is filled again instead.
+    if ((status == 1 || status == 2) && t.pause_held) {
+        if (tracing()) std::printf("[training] pause: a held press (status %d) not taken\n", status);
+        if (rebuild(g, list, t.pause_row)) out.v0 = 0u;
+        return;
+    }
     if (status == 2 && t.page != Page::Top) {
-        t.page = Page::Top;
+        std::int32_t row = kRowOpponent;
+        t.page = parent_of(t.page, row);
         g_call1(g, kMenuSound, 2u);
-        if (rebuild(g, list, kRowOpponent)) out.v0 = 0u;
+        if (rebuild(g, list, row)) out.v0 = 0u;
         return;
     }
     if (status != 1) return;
     const std::int32_t id = static_cast<std::int32_t>(g_call1(g, kListSelected, list));
     Settings &s = settings();
     std::int32_t row = id;
-    switch (id) {
-    case kRowOpponent:
-        t.page = Page::Opponent;
-        row = kRowControl;
-        break;
-    case kRowControl: s.control = next_value(s.control, kControlNames); break;
-    case kRowStance: s.stance = next_value(s.stance, kStanceNames); break;
-    case kRowDefence: s.defence = next_value(s.defence, kDefenceNames); break;
-    case kRowStrength: s.strength = next_value(s.strength, kStrengthNames); break;
-    case kRowType: s.type = next_value(s.type, kTypeNames); break;
-    case kRowDefaults: s = Settings{}; break;
-    case kRowBack:
-        t.page = Page::Top;
-        row = kRowOpponent;
-        break;
-    default: return;  // the game's rows, and Training's that leave: run_selected
+    bool changed = false;
+    if (const Option *o = option_of_row(id)) {
+        const int side = page_side(t.page);
+        set_value(s, id, side, (value_of(s, id, side) + 1) % o->count);
+        changed = true;
+    } else {
+        switch (id) {
+        case kRowOpponent:
+            t.page = Page::Opponent;
+            row = kRowControl;
+            break;
+        case kRowGauges:
+            t.page = Page::Gauges;
+            row = kRowYourGauges;
+            break;
+        case kRowYourGauges:
+        case kRowTheirGauges:
+            t.page = id == kRowYourGauges ? Page::YourGauges : Page::TheirGauges;
+            row = kRowHp;
+            break;
+        case kRowDefaults: {
+            const Settings defaults;
+            if (t.page == Page::Gauges) {
+                s.gauges[0] = defaults.gauges[0];
+                s.gauges[1] = defaults.gauges[1];
+            } else {
+                const Gauges kept[2] = {s.gauges[0], s.gauges[1]};
+                s = defaults;
+                s.gauges[0] = kept[0];
+                s.gauges[1] = kept[1];
+            }
+            changed = true;
+            break;
+        }
+        case kRowBack: t.page = parent_of(t.page, row); break;
+        default: return;  // the game's rows, and Training's that leave: run_selected
+        }
     }
-    if (id >= kRowControl && id <= kRowDefaults) {
+    if (changed) {
         save_settings();
-        std::printf("[training] opponent: %s, stance %s, defence %s, CPU strength %s, CPU type %s\n",
-                    kControlNames[static_cast<int>(s.control)], kStanceNames[static_cast<int>(s.stance)],
-                    kDefenceNames[static_cast<int>(s.defence)], kStrengthNames[static_cast<int>(s.strength)],
-                    kTypeNames[static_cast<int>(s.type)]);
+        print_settings(s);
+        gauges_changed(t);
     }
     g_call1(g, kMenuSound, id == kRowBack ? 2u : 1u);
     // Should the list not fill again, the pause closes (backed out) rather
@@ -1040,6 +1272,135 @@ void feed_opponent(psprecomp::GuestMemory &m, State &t, std::uint32_t one, std::
     t.fed = true;
 }
 
+// ---- The gauges (7.3 step 4) -----------------------------------------------------
+//
+// Written at each pad read of the fight (once its snapshot is saved, in phase
+// 0, the pause too) into each fighter's status block *(fighter +0x52C):
+// +0x08 the HP damage, +0x0C the maximum HP, the short at +0x14 the Bravery,
+// the floats at +0x18 the EX gauge (0 to 10,000) and +0x1C the Assist gauge
+// (two levels of 5,000: battle 0x08B3418C and 0x08B341E8; only with an
+// assist, fighter +0x12AC). Max HP, HP Infinite and Assist "Does not drain"
+// hold at every read; the rest are set at the refill time: at once, when a
+// combo ends (neither fighter in a hit's reaction, motions 500 to 999, for
+// kQuietReads), or on a reset (the fight's snapshot saved or loaded). A
+// change of the settings sets them all once.
+constexpr std::uint32_t kStatus = 0x52Cu, kDamage = 0x08u, kMaxHp = 0x0Cu, kBraveryField = 0x14u;
+constexpr std::uint32_t kExGauge = 0x18u, kAssistGauge = 0x1Cu, kHasAssist = 0x12ACu;
+constexpr std::int32_t kMotionReactFirst = 500, kMotionReactLast = 999;
+constexpr unsigned kQuietReads = 40u;
+// A drop of the Assist gauge in one read below this is its drain; more is a
+// level spent or broken.
+constexpr float kAssistDrainStep = 1000.0f;
+
+bool reacting(std::int32_t motion) { return motion >= kMotionReactFirst && motion <= kMotionReactLast; }
+
+void apply_gauges(psprecomp::GuestMemory &m, State &t, std::uint32_t one, std::uint32_t two) {
+    const Settings &s = settings();
+    t.quiet_reads = reacting(motion(m, one)) || reacting(motion(m, two)) ? 0u : t.quiet_reads + 1u;
+    const bool combo_ended = t.quiet_reads == kQuietReads;
+    const bool once = t.gauges_once;
+    t.gauges_once = false;
+    for (int side = 0; side < 2; ++side) {
+        const Gauges &g = s.gauges[side];
+        const std::uint32_t status = m.load32((side == 0 ? one : two) + kStatus);
+        if (!ram(status)) continue;
+        const bool now = once || g.refill == Refill::RightAway || (g.refill == Refill::ComboEnds && combo_ended);
+        // Max HP: the chosen one at every read; back to the build's once
+        // the setting is Normal again.
+        std::int32_t max = static_cast<std::int32_t>(m.load32(status + kMaxHp));
+        if (g.max_hp != 0) {
+            const std::int32_t want = kMaxHpValues[g.max_hp];
+            if (max != want) m.store32(status + kMaxHp, static_cast<std::uint32_t>(want));
+            max = want;
+            t.max_written[side] = true;
+        } else if (t.max_written[side]) {
+            if (t.own_max[side] > 0) {
+                m.store32(status + kMaxHp, static_cast<std::uint32_t>(t.own_max[side]));
+                max = t.own_max[side];
+            }
+            t.max_written[side] = false;
+        }
+        const std::int32_t damage = static_cast<std::int32_t>(m.load32(status + kDamage));
+        if (g.hp == Hp::Infinite || (g.hp == Hp::Refill && now)) {
+            if (damage != 0) m.store32(status + kDamage, 0u);
+        } else if (max > 0 && damage >= max && g.max_hp != 0) {
+            m.store32(status + kDamage, static_cast<std::uint32_t>(max - 1));  // a lower max: 1 HP left
+        }
+        if (g.bravery != 0 && now) {
+            const auto want = static_cast<std::uint16_t>(kBraveryValues[g.bravery]);
+            if (m.load16(status + kBraveryField) != want) m.store16(status + kBraveryField, want);
+        }
+        if (g.ex != 0 && now) m.store32(status + kExGauge, as_bits(g.ex == kExFull ? 10000.0f : 0.0f));
+        if (m.load8((side == 0 ? one : two) + kHasAssist) == 0u) continue;
+        const float assist = as_float(m.load32(status + kAssistGauge));
+        if (g.assist == kAssistNoDrain) {
+            float &held = t.assist_held[side];
+            if (held < 0.0f || assist >= held || held - assist >= kAssistDrainStep) {
+                held = assist;
+            } else {
+                m.store32(status + kAssistGauge, as_bits(held));
+            }
+        } else {
+            t.assist_held[side] = -1.0f;
+            if (g.assist != 0 && now) {
+                const float want = g.assist == kAssistLevel1 ? 5000.0f : g.assist == kAssistFull ? 10000.0f : 0.0f;
+                m.store32(status + kAssistGauge, as_bits(want));
+            }
+        }
+    }
+}
+
+// Battle 0x08AF02C0 (handler, kind, {target, &attacker}, data): a hit's
+// event, called through the handler's table. Kinds 0x1D (an HP attack's
+// damage) and 0x0A, 0x0B (damage over time) apply HP damage through battle
+// 0x08AEFF40, where damage that leaves no HP decides the knockout there and
+// then (fighter +0x388), before any pad read (7.3 step 1). A fighter whose HP
+// is Refill or Infinite has its maximum HP raised for the call, so no hit is
+// a knockout; after it the maximum is put back and the damage held below it
+// (Refill: 1 HP at least; Infinite: none). The damage the hit shows and
+// counts is the hit's own.
+constexpr std::uint32_t kHitEvent = 0x08AF02C0u;
+constexpr std::uint32_t kHitRoom = 0x10000000u;
+
+void run_hit_event(Guest *g, const decomp::CallState &in, GuestRegs &out) {
+    const std::uint32_t kind = in.gpr[5];
+    gaddr status = 0u;
+    std::uint32_t max = 0u;
+    Hp hp = Hp::Normal;
+    if (active() && (kind == 0x1Du || kind == 0x0Au || kind == 0x0Bu) && ram(in.gpr[6])) {
+        const gaddr target = g_ld32(g, in.gpr[6]);
+        const gaddr field = g_ld32(g, kBattleManager);
+        const int side = !ram(field) || !ram(target) ? -1
+                         : target == g_ld32(g, field + 0x38u) ? 0
+                         : target == g_ld32(g, field + 0x3Cu) ? 1
+                                                               : -1;
+        if (side >= 0) hp = settings().gauges[side].hp;
+        if (hp != Hp::Normal) {
+            status = g_ld32(g, target + kStatus);
+            if (ram(status)) {
+                max = g_ld32(g, status + kMaxHp);
+                g_st32(g, status + kMaxHp, max + kHitRoom);
+            } else {
+                status = 0u;
+            }
+        }
+    }
+    GuestRegs regs = regs_of(in);
+    decomp::call_original(g, kHitEvent, regs);
+    out.v0 = regs.v0;
+    if (status == 0u) return;
+    g_st32(g, status + kMaxHp, max);
+    const std::int32_t damage = g_ld32s(g, status + kDamage);
+    if (hp == Hp::Infinite) {
+        g_st32(g, status + kDamage, 0u);
+    } else if (damage >= static_cast<std::int32_t>(max)) {
+        g_st32(g, status + kDamage, max - 1u);
+    }
+    if (tracing())
+        std::printf("[training] hit kind %u: damage %d of %u, %s\n", kind, damage, max,
+                    hp == Hp::Infinite ? "held at 0" : "kept below the maximum");
+}
+
 void update(psprecomp::GuestMemory &m, std::uint32_t buffer, std::uint32_t count) {
     State &t = state();
     ++t.reads;
@@ -1060,12 +1421,15 @@ void update(psprecomp::GuestMemory &m, std::uint32_t buffer, std::uint32_t count
         }
     }
     t.last_buttons = buttons;
+    if ((buttons & (kCross | kCircle)) == 0u) t.pause_held = false;
     commands(m, t, one, two);
     watch_start(m, t, one, two, phase);
     if (t.leave != Leave::None) leave_read(m, t, buffer, count, phase, ram(one) && ram(two));
-    if (enabled())
-        feed_opponent(m, t, one, two, active() && ram(one) && ram(two) && t.start != nullptr && phase == 0 &&
-                                          t.leave == Leave::None);
+    if (enabled()) {
+        const bool live = active() && ram(one) && ram(two) && t.start != nullptr && phase == 0 && t.leave == Leave::None;
+        feed_opponent(m, t, one, two, live);
+        if (live) apply_gauges(m, t, one, two);
+    }
 
     if (!tracing() || !ram(one) || !ram(two)) return;
     std::string stable, moving;
@@ -1147,6 +1511,12 @@ void after_dispatch(psprecomp::Runtime &rt) {
             portablekit::snapshot::restore(rt, *t.start);
         }
         t.want_load_start = false;
+        // The gauges set once on the fight's start, and the held Assist and
+        // the maximum HP taken again from what the snapshot has.
+        t.gauges_once = true;
+        t.quiet_reads = 0u;
+        t.assist_held[0] = t.assist_held[1] = -1.0f;
+        if (load) t.max_written[0] = t.max_written[1] = true;
         std::printf("[training] the fight's snapshot %s at read %llu in %.2f ms\n", load ? "loaded" : "saved",
                     static_cast<unsigned long long>(t.reads),
                     std::chrono::duration<double, std::milli>(Clock::now() - began).count());
@@ -1248,6 +1618,16 @@ struct PauseHooks {
         decomp::add_overrides(overrides, sizeof overrides / sizeof overrides[0], true);
     }
 } pause_hooks;
+
+struct GaugeHooks {
+    GaugeHooks() {
+        if (!enabled()) return;
+        static const decomp::Override overrides[] = {
+            {kHitEvent, "training_hit_event", decomp::Module::BattleOverlay, decomp::Returns::Nothing, &run_hit_event},
+        };
+        decomp::add_overrides(overrides, sizeof overrides / sizeof overrides[0], true);
+    }
+} gauge_hooks;
 
 struct Install {
     Install() {

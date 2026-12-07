@@ -334,8 +334,7 @@ rather than writes every frame.
      0x08B1F538): the list is filled again and the pause told nothing happened. A setting's help has an id for each
      value (Opponent 0xB0 on, Stance 0xB4 on, Defence 0xB8 on, CPU strength 0xC0 on, CPU type 0xC8 on), as the
      help line asks again only when the id changes. Should a list not fill again, the pause closes rather than wait
-     on a choice. The rows' strings are at 0x08801800 (labels, 0x40 bytes each) and 0x08801A80 (help, 0x80 each),
-     up to the lobby's string at 0x08802000.
+     on a choice. The rows' strings: see step 4.
    - **Settings** are kept in settings.ini: `training.opponent` (dummy, cpu, controller2), `training.stance` (stand,
      jump), `training.defence` (none, block, dodge, block_after_hit, dodge_after_hit, random),
      `training.cpu_strength` (minimal, very_low, low, average, high, very_high, maximum), `training.cpu_type`
@@ -373,15 +372,59 @@ rather than writes every frame.
      13 attacks of 8 kinds in about 1,300; CPU type Random put back the fight's own type (5); after Retry the next
      read set the strength again; Restore defaults and settings.ini. Not checked: whether the type changes how the
      CPU plays.
-4. **Gauges.**
-   - They are written every pad read into the status block (not on the 77 ms cheat timer).
-     - **HP:** Infinite holds damage at 0, Refill puts it back at the chosen time, and Set maximum writes `+0x0C`.
-     - **Brave, EX and Assist:** Brave is the short at `+0x14` (the short at `+0x16` is the base Brave), EX the
-       float at `+0x18` (0 to 10,000), and Assist the float at `+0x1C`. "Does not drain" holds the Assist value.
-   - "When the combo ends" means the fighter who was hit has been out of its hit motions (500 and up, below
-     1000, at `+0x180`) for a moment (7.2).
-   - With HP on Normal, a fighter at 0 HP sets off a Reset. Battle cheats that write the same gauges are ignored in
-     Training.
+4. **Gauges.** Built 7 December (runs g1 and g2).
+   - **The pages.** The Top page reads Return to Game, Retry, Opponent, **Gauges**, Change fighters, Exit Training:
+     six of the list's seven rows, so one is left for the pages of steps 5 to 7 (see the note below). Gauges opens
+     **Your gauges**, **The opponent's gauges**, Restore defaults (both fighters' gauges) and Back. Each fighter's
+     page: **HP** (Normal, Refill, Infinite), **Max HP** (Normal, 1,000, 3,000, 5,000, 9,999), **Bravery** (Normal,
+     0, 100, 500, 1,000, 2,000, 5,000, 9,999), **EX gauge** (Normal, Full, Empty), **Assist gauge** (Normal, Level
+     1, Full, Empty, Does not drain), **Refill** (Right away, When the combo ends, Only on reset) and Back. Back,
+     or the back button, goes up one page. Kept in settings.ini as `training.gauges.you.KEY` and
+     `training.gauges.opponent.KEY` (hp, max_hp, bravery, ex, assist, refill).
+   - **The writes**, at each pad read of the fight (the pause too), into the status block `*(fighter +0x52C)`:
+     `+0x08` the HP damage, `+0x0C` the maximum HP, the short `+0x14` Bravery, the floats `+0x18` EX (0 to
+     10,000) and `+0x1C` Assist (5,000 a level: battle 0x08B3418C and 0x08B341E8; only for a fighter with an
+     assist, fighter `+0x12AC`). Max HP, HP Infinite and Assist "Does not drain" hold at every read; the rest are
+     set at the refill time. Max HP Normal puts back the build's maximum, read as the fight's snapshot is saved.
+     A lower Max HP than the damage leaves 1 HP.
+   - **The refill time.** Right away: every read. When the combo ends: once neither fighter has been in a hit's
+     reaction (motions 500 to 999: hits, knocked away) for 40 reads; a knocked-away fighter falling (101) counts
+     as out of it. Only on reset: when the fight's snapshot is saved or loaded (Retry, a knockout). A change of
+     the settings sets them all once.
+   - **No knockout with HP Refill or Infinite.** Battle 0x08AEFF40 applies HP damage, and damage that leaves no
+     HP decides the knockout there (fighter `+0x388`, before any pad read; its fourth argument makes a hit leave
+     1 HP instead, as damage over time does). It and its callers share one 16 KiB unit, so it cannot be
+     overridden from them, but their caller, battle 0x08AF02C0 (handler, kind, {target, &attacker}, data), is
+     reached only through the handler's table. Training overrides it: for kinds 0x1D (an HP attack's damage),
+     0x0A and 0x0B (damage over time) on a fighter whose HP is Refill or Infinite, the fighter's `+0x0C` is
+     raised by 0x10000000 for the call and put back after it, and the damage is then held at 0 (Infinite) or
+     below the maximum (Refill). The hit shows and counts its own damage.
+   - **The pause's list, two fixes.** A shorter page left the page before's last rows drawn: the list's clear
+     (main 0x088D727C) only counts them out. After the page's rows are added, the rows past them have their text
+     (main 0x088D8A98) and bar (main 0x088DA060) let go, as the row's update (main 0x088D8BF0) does once the list
+     is shut; a later page makes them again. And a list filled again took the back button still held from the
+     press that filled it as a new press (run g1: one press went two pages back); until Cross and Circle are let
+     go, a press is not taken and the list is filled again instead (logged with D012_TRACE_TRAINING).
+   - **Texts only for the pause's list.** Training's labels and help (ids 0x80 to 0xF5) are made only for a label
+     whose descriptor is one of the pause list's rows (row +8) or a help one of its rows has, as other lists while
+     Training is chosen could ask for the same ids. A page row's help is its id + 0x20 (0xA0 to 0xB2); a
+     setting's help has an id for each value (Opponent 0xC0, Stance 0xC3, Defence 0xC5, CPU strength 0xCB, CPU
+     type 0xD2, HP 0xDB, Max HP 0xDE, Bravery 0xE3, EX 0xEB, Assist 0xEE, Refill 0xF3). The strings are in UTF-16
+     below the EBOOT: labels at 0x08802400 (0x40 bytes, 19 rows), help at 0x08802900 (0x80 bytes, 19 rows and
+     Retry's), clear of the lobby's string (0x08802000) and main's Labyrinth rows (0x08803800).
+   - Checked (g2), Jecht (9,999 Bravery) against the dummy Lightning: the pages and their help; Back one page at
+     a time; Bravery 9,999 and EX Full for you, Bravery 0 for the opponent (the game shows BREAK); HP Infinite
+     against a 9,999 HP attack ("damage 9999 of 1242, held at 0", no knockout, the HP bar full); HP Refill with
+     Max HP 3,000 and When the combo ends (damage 2,999, then 0 forty reads after the knock-away); Max HP back to
+     the build's 1,242; Restore defaults; Bravery 500 with Only on reset (a Bravery attack took it to 5,445, Retry
+     back to 500).
+   - **Not checked or not built:** the Assist rows (neither fighter in the test save has an assist); battle
+     cheats that write the same gauges still run in Training (the cheat engine has no switch Training could use:
+     it needs a PortableKit change). An HP hit in Training still shows the game's "Received EXP" line; whether
+     that EXP reaches the save is still to check (Training gives no rewards, and the save guard puts back what a
+     battle changed, step 1).
+   - **Rows left on the Top page: one.** Display (step 6), the move list (7) and a Position page (5) need more:
+     a later step has to group rows (for example Change fighters and Exit Training under one Leave row).
 5. **Reset and Swap sides.**
    - Training saves a snapshot at the first fighting frame: the first frame where both fighters leave the intro's
      pose (motion 1110) for idle (1). Phase 0 alone is too early: it already counts on the Opponent Info screen. The rollback driver in `d012_rollback.cpp:59-108` shows how to save a snapshot after a
