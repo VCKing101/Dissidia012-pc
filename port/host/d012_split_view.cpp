@@ -152,6 +152,13 @@ struct State {
     // `ex_burst_since` counts split-task frames in state 1.
     std::uint32_t ex_burst = 0;
     std::uint32_t ex_burst_since = 0;
+    // Player 2's EX Burst banner (banner2_*, issue 33): its bar and text, and
+    // the EX Burst object they were made for. Whose fighter's prompt passed a
+    // banner gate last (run_local_test): 1 or 2, 0 none.
+    gaddr banner2_bar = 0;
+    gaddr banner2_text = 0;
+    gaddr banner2_burst = 0;
+    std::uint32_t banner_asker = 0;
     // Player 2 won this fight (run_winner_decision); player 2's fighter is
     // made the local one from the white flash (`player2_local`, ending_local).
     // Both cleared when a fight starts again (a rematch, a party battle's
@@ -232,6 +239,9 @@ void add_task(Guest *g) {
                      kSplitTaskName);
     s.owner = owner;
     s.ex_burst = 0u;
+    // A banner left from the last battle went with its layouts.
+    s.banner2_bar = s.banner2_text = s.banner2_burst = 0u;
+    s.banner_asker = 0u;
     s.player2_won = false;
     s.player2_local = false;
     s.last_phase = 0xFFFFFFFFu;
@@ -1415,6 +1425,257 @@ void run_ex_burst_start(Guest *g, const decomp::CallState &in, GuestRegs &) {
     s.ex_burst_since = 0u;
 }
 
+// ---- EX Burst banners for both players (issue 33) -------------------------
+//
+// An EX Burst's instructions are a banner across the screen: "Enter the
+// commands shown!" for the attacker, "Rapidly tap (circle) to boost defense!"
+// for the defender. The EX Burst object (*0x08A405E0) has one: a bar (+0x228,
+// a part of the burst's layout at +0x220, animation 0xA) and its text
+// (+0x24C). Battle 0x08A3DBD0 (object, message) shows it unless it is up (a
+// message of the attacker's message file, or -1 for the text the object built
+// at +0x288); 0x08A3DCA8 (object) closes it (animation 0xC); 0x08A3DCD4
+// (object), from the object's update (0x08A3FE10), places the text on the bar
+// each frame and frees both once the bar has closed; the burst's end (battle
+// 0x08A3E960) frees them at once.
+//
+// Each burst's stages ask for the banner for their fighter, and the object's
+// defence prompt for the defender, only when that fighter is the local player
+// (vtable +0x140, battle 0x08B2EF74: fighter +0x5B0 bit 4), so in versus only
+// player 1 had one: the commands when player 1 bursts, the defence when
+// player 2 does. At those gates (the return addresses below), both fighters
+// now pass, and player 2's banner is a second one: its bar and text are kept
+// here and put in the object's fields while the game's own banner code runs
+// for player 2's prompt (with_banner2), so both players' banners are up at
+// once, player 2's just above player 1's.
+//
+// The banner code is in one 16 KiB unit with the object's update and its
+// defence prompt, which call it without dispatch: overrides of the show and
+// the close take the stages' calls (other units), the defence prompt's two
+// gates do player 2's show and close themselves, the update's override places
+// player 2's text when the update places player 1's, the burst's finish
+// (0x08A3F448, which closes the banner without a gate) is seen from its call
+// of the cursor's switch (run_cursor_enable), and the burst's end from its
+// running flag (+0x278) going to 0 (banner2_check_end, each split task).
+//
+// D012_TRACE_BURST_BANNER=1 logs the gates, the banners and their places;
+// D012_BURST_BANNERS=0 leaves the gates as they were (player 1's banner only).
+constexpr gaddr kBurstObject = 0x08A405E0u;           // -> the EX Burst object
+constexpr std::uint32_t kBurstLayout = 0x220u;        // the burst's layout
+constexpr std::uint32_t kBurstBar = 0x228u;           // the banner's bar
+constexpr std::uint32_t kBurstText = 0x24Cu;          // its text
+constexpr std::uint32_t kBurstAttacker = 0x26Cu;
+constexpr std::uint32_t kBurstRunning = 0x278u;       // 0 once the burst has ended (0x08A3E960)
+constexpr std::uint32_t kLocalTest = 0x08B2EF74u;     // (fighter) -> its +0x5B0 bit 4
+constexpr std::uint32_t kBannerShow = 0x08A3DBD0u;    // (object, message)
+constexpr std::uint32_t kBannerClose = 0x08A3DCA8u;   // (object)
+constexpr std::uint32_t kBannerUpdate = 0x08A3DCD4u;  // (object)
+constexpr std::uint32_t kBurstUpdate = 0x08A3FE10u;   // (object), each frame
+// The defence prompt's gates, in the banner's unit: show(object, -1), close.
+constexpr std::uint32_t kDefenceShowGate = 0x08A40178u;
+constexpr std::uint32_t kDefenceCloseGate = 0x08A401FCu;
+// The burst's finish returns from the cursor's switch here, after closing the
+// banner.
+constexpr std::uint32_t kBurstFinishCursor = 0x08A3F524u;
+// The update places the text (0x08A3FEB0) while the attacker has none of the
+// flags in this mask (+0x388, +0x38C), as 0x08A3FE3C tests.
+constexpr gaddr kBannerUpdateMask = 0x08A405A8u;
+// main
+constexpr std::uint32_t kTextFree = 0x0887BA5Cu;  // (text)
+// The return addresses of the local-player tests that guard a banner's show
+// or close: each stage's (battle 0x08A2F824 to 0x08A4F6AC) and the defence
+// prompt's: every call of the show and the close but the finish's guarded by
+// one (the jalr through +0x140 just before). Sorted.
+constexpr std::array<std::uint32_t, 48> kBannerGates = {
+    0x08A2F880u, 0x08A2F97Cu, 0x08A2FD08u, 0x08A2FDE8u, 0x08A3127Cu, 0x08A313B4u, 0x08A33EBCu, 0x08A34B04u,
+    0x08A35340u, 0x08A353ACu, 0x08A362A8u, 0x08A36338u, 0x08A37B28u, 0x08A37B74u, 0x08A38764u, 0x08A387FCu,
+    0x08A39C1Cu, 0x08A3A00Cu, 0x08A3B668u, 0x08A3B958u, 0x08A3C0D8u, 0x08A3CDECu, 0x08A3CE58u, 0x08A40178u,
+    0x08A401FCu, 0x08A415F8u, 0x08A4164Cu, 0x08A41868u, 0x08A418BCu, 0x08A4196Cu, 0x08A41A1Cu, 0x08A42398u,
+    0x08A4324Cu, 0x08A44254u, 0x08A44E08u, 0x08A4571Cu, 0x08A457A0u, 0x08A4747Cu, 0x08A47584u, 0x08A48784u,
+    0x08A4896Cu, 0x08A4AB94u, 0x08A4ACC8u, 0x08A4C7DCu, 0x08A4C864u, 0x08A4DBECu, 0x08A4DC84u, 0x08A4F674u,
+};
+
+// D012_BURST_BANNERS=0: one banner, player 1's, as before.
+bool banner_gate(std::uint32_t ra) {
+    static const bool off = [] {
+        const char *text = std::getenv("D012_BURST_BANNERS");
+        return text != nullptr && std::strcmp(text, "0") == 0;
+    }();
+    return !off && std::binary_search(kBannerGates.begin(), kBannerGates.end(), ra);
+}
+
+bool trace_banners() {
+    static const bool on = [] {
+        const char *text = std::getenv("D012_TRACE_BURST_BANNER");
+        return text != nullptr && *text != '\0' && std::strcmp(text, "0") != 0;
+    }();
+    return on;
+}
+
+float load_float(Guest *g, gaddr at) {
+    float value;
+    std::memcpy(&value, g_ptr(g, at, 4u), 4u);
+    return value;
+}
+
+// Player 2's banner, where player 1's is: just above it.
+void place_banner2(Guest *g, gaddr bar) {
+    static const int lift = [] {
+        const char *text = std::getenv("D012_BURST_BANNER_LIFT");
+        return text != nullptr && *text != '\0' ? std::atoi(text) : 24;
+    }();
+    const float x = load_float(g, bar + 0x10u), y = load_float(g, bar + 0x14u);
+    g_call3(g, kSetPosition, bar, static_cast<std::uint32_t>(static_cast<std::int32_t>(x)),
+            static_cast<std::uint32_t>(static_cast<std::int32_t>(y) - lift));
+    if (trace_banners())
+        std::printf("[banner] player 2's bar %08X from (%.1f, %.1f) to (%.1f, %.1f)\n", bar, x, y,
+                    load_float(g, bar + 0x10u), load_float(g, bar + 0x14u));
+}
+
+// Runs `work` with player 2's banner in the EX Burst object's fields, and
+// player 1's back afterwards.
+template <class Work> void with_banner2(Guest *g, gaddr burst, Work &&work) {
+    State &s = state();
+    if (burst == 0u) return;
+    if (s.banner2_burst != burst) {
+        s.banner2_bar = s.banner2_text = 0u;
+        s.banner2_burst = burst;
+    }
+    const gaddr bar1 = g_ld32(g, burst + kBurstBar), text1 = g_ld32(g, burst + kBurstText);
+    const gaddr before = s.banner2_bar;
+    g_st32(g, burst + kBurstBar, s.banner2_bar);
+    g_st32(g, burst + kBurstText, s.banner2_text);
+    work();
+    s.banner2_bar = g_ld32(g, burst + kBurstBar);
+    s.banner2_text = g_ld32(g, burst + kBurstText);
+    g_st32(g, burst + kBurstBar, bar1);
+    g_st32(g, burst + kBurstText, text1);
+    if (before == 0u && s.banner2_bar != 0u) place_banner2(g, s.banner2_bar);
+    if (before != 0u && s.banner2_bar == 0u && trace_banners())
+        std::printf("[banner] player 2's banner closed and freed by the game (bar %08X)\n", before);
+}
+
+void banner_show(Guest *g, gaddr burst, std::uint32_t message, bool player2) {
+    GuestRegs regs{};
+    regs.a[0] = burst;
+    regs.a[1] = message;
+    if (trace_banners())
+        std::printf("[banner] show %d for player %d (player 1's bar %08X, player 2's %08X)\n",
+                    static_cast<std::int32_t>(message), player2 ? 2 : 1, g_ld32(g, burst + kBurstBar),
+                    state().banner2_bar);
+    if (player2) with_banner2(g, burst, [&] { decomp::call_original(g, kBannerShow, regs); });
+    else decomp::call_original(g, kBannerShow, regs);
+}
+
+void banner_close(Guest *g, gaddr burst, bool player2) {
+    GuestRegs regs{};
+    regs.a[0] = burst;
+    if (trace_banners())
+        std::printf("[banner] close for player %d (player 1's bar %08X, player 2's %08X)\n", player2 ? 2 : 1,
+                    g_ld32(g, burst + kBurstBar), state().banner2_bar);
+    if (player2) with_banner2(g, burst, [&] { decomp::call_original(g, kBannerClose, regs); });
+    else decomp::call_original(g, kBannerClose, regs);
+}
+
+// battle 0x08B2EF74 (fighter): the local-player test, as the game has it,
+// but at a banner gate in versus, where both fighters pass.
+void run_local_test(Guest *g, const decomp::CallState &in, GuestRegs &out) {
+    const gaddr fighter = in.gpr[4];
+    out.v0 = (g_ld8(g, fighter + 0x5B0u) & 4u) != 0u ? 1u : 0u;
+    const std::uint32_t ra = in.gpr[31];
+    if (!versus::active() || !banner_gate(ra)) return;
+    const gaddr field = g_ld32(g, kBattleManager);
+    const std::uint32_t player = field == 0u                               ? 0u
+                                 : fighter == g_ld32(g, field + 0x38u) ? 1u
+                                 : fighter == g_ld32(g, field + 0x3Cu) ? 2u
+                                                                        : 0u;
+    if (trace_banners())
+        std::printf("[banner] gate %08X fighter %08X: player %u, local %u\n", ra, fighter, player, out.v0);
+    if (player == 0u) return;
+    if (player == 2u && (ra == kDefenceShowGate || ra == kDefenceCloseGate)) {
+        // Inside the banner's unit: done here, on player 2's banner, and the
+        // call the gate guards is left out.
+        const gaddr burst = g_ld32(g, kBurstObject);
+        if (ra == kDefenceShowGate) banner_show(g, burst, 0xFFFFFFFFu, true);
+        else banner_close(g, burst, true);
+        out.v0 = 0u;
+        return;
+    }
+    state().banner_asker = player;
+    out.v0 = 1u;
+}
+
+// battle 0x08A3DBD0 (object, message), from the stages: on the banner of the
+// player whose gate passed.
+void run_banner_show(Guest *g, const decomp::CallState &in, GuestRegs &) {
+    State &s = state();
+    const bool player2 = versus::active() && s.banner_asker == 2u;
+    s.banner_asker = 0u;
+    banner_show(g, in.gpr[4], in.gpr[5], player2);
+}
+
+// battle 0x08A3DCA8 (object), from the stages: the same.
+void run_banner_close(Guest *g, const decomp::CallState &in, GuestRegs &) {
+    State &s = state();
+    const bool player2 = versus::active() && s.banner_asker == 2u;
+    s.banner_asker = 0u;
+    banner_close(g, in.gpr[4], player2);
+}
+
+// Player 2's banner freed, as the burst's end (battle 0x08A3E960) frees the
+// object's: the text taken off the bar's list of texts, then both.
+void free_banner2(Guest *g) {
+    State &s = state();
+    const gaddr bar = s.banner2_bar, text = s.banner2_text;
+    if (trace_banners()) std::printf("[banner] player 2's banner freed (bar %08X, text %08X)\n", bar, text);
+    if (bar != 0u && text != 0u) {
+        g_st32(g, text + 0x10u, g_ld32(g, text + 0x10u) & 0xFFFF7FFFu);
+        const gaddr previous = g_ld32(g, text + 0x54u), next = g_ld32(g, text + 0x4Cu);
+        if (previous == 0u) g_st32(g, bar + 0x30u, next);
+        else g_st32(g, previous + 0x4Cu, next);
+        if (next == 0u) g_st32(g, bar + 0x34u, previous);
+        else g_st32(g, next + 0x54u, previous);
+        g_st32(g, text + 0x54u, 0u);
+        g_st32(g, text + 0x4Cu, 0u);
+        g_st32(g, bar + 0x38u, g_ld32(g, bar + 0x38u) - 1u);
+    }
+    if (text != 0u) g_call1(g, kTextFree, text);
+    if (bar != 0u) g_call1(g, kSpriteRelease, bar);
+    s.banner2_bar = s.banner2_text = 0u;
+}
+
+// Each split task: player 2's banner goes once the burst it was made for has
+// ended.
+void banner2_check_end(Guest *g) {
+    State &s = state();
+    if (s.banner2_bar == 0u && s.banner2_text == 0u) return;
+    const gaddr burst = g_ld32(g, kBurstObject);
+    if (burst != s.banner2_burst) {
+        s.banner2_bar = s.banner2_text = 0u;
+        return;
+    }
+    if (g_ld32(g, burst + kBurstRunning) == 0u) free_banner2(g);
+}
+
+// battle 0x08A3FE10 (object): the EX Burst object's update. Player 2's text
+// is placed on its bar (or both freed once the bar has closed) whenever the
+// update does player 1's.
+void run_burst_update(Guest *g, const decomp::CallState &in, GuestRegs &) {
+    const gaddr burst = in.gpr[4];
+    State &s = state();
+    bool place = false;
+    if (versus::active() && s.banner2_bar != 0u && s.banner2_burst == burst &&
+        g_ld32(g, burst + kBurstRunning) != 0u) {
+        const gaddr attacker = g_ld32(g, burst + kBurstAttacker);
+        place = attacker != 0u && ((g_ld32(g, attacker + 0x388u) & g_ld32(g, kBannerUpdateMask)) |
+                                   (g_ld32(g, attacker + 0x38Cu) & g_ld32(g, kBannerUpdateMask + 4u))) == 0u;
+    }
+    GuestRegs regs{};
+    regs.a[0] = burst;
+    decomp::call_original(g, kBurstUpdate, regs);
+    if (place && s.banner2_bar != 0u && s.banner2_burst == burst)
+        with_banner2(g, burst, [&] { g_call1(g, kBannerUpdate, burst); });
+}
+
 // main 0x088D9AF4 (sprite, &colour): a HUD sprite's colour (+0x28) set, and
 // the sprite brought up to date. An EX Burst fades the prompts of the side
 // that is not the player's: the attacker's commands when the attacker is not
@@ -2158,10 +2419,13 @@ void run_cursor_release(Guest *g, const decomp::CallState &in, GuestRegs &) {
 }
 
 // battle 0x08B41B40, the cursor shown or hidden (battle intros, EX Bursts):
-// player 2's follows player 1's.
+// player 2's follows player 1's. From the EX Burst's finish, which has just
+// closed player 1's banner, player 2's closes too.
 void run_cursor_enable(Guest *g, const decomp::CallState &in, GuestRegs &) {
     const gaddr part = in.gpr[4];
     const std::uint32_t shown = in.gpr[5] & 0xFFu;
+    if (in.gpr[31] == kBurstFinishCursor && versus::active() && state().banner2_bar != 0u)
+        banner_close(g, g_ld32(g, kBurstObject), true);
     const gaddr parts[2] = {part, state().cursor2 ? kPlayer2Cursor : 0u};
     for (gaddr p : parts) {
         if (p == 0u || g_ld8(g, p) != 1u) continue;
@@ -2285,6 +2549,7 @@ void run_split_task(Guest *g, const decomp::CallState &in, GuestRegs &) {
     if (versus::active()) trace_freerun_markers(g);
     trace_effect_pools(g);
     if (versus::active()) ending_local(g);
+    if (versus::active()) banner2_check_end(g);
     if (!versus::active() || manager == 0u || graphics == 0u) return;
     // When the frame stays one full view, with player 2's cursor hidden:
     // - an EX Burst, from its start (run_ex_burst_start) until the
@@ -2809,6 +3074,14 @@ struct Install {
             {kSplitTask, "versus_split_view_task", decomp::Module::Main, decomp::Returns::Nothing, &run_split_task},
             {kExBurstStart, "versus_ex_burst_start", decomp::Module::BattleOverlay, decomp::Returns::Nothing,
              &run_ex_burst_start},
+            {kLocalTest, "versus_local_test", decomp::Module::BattleOverlay, decomp::Returns::Integer,
+             &run_local_test},
+            {kBannerShow, "versus_banner_show", decomp::Module::BattleOverlay, decomp::Returns::Nothing,
+             &run_banner_show},
+            {kBannerClose, "versus_banner_close", decomp::Module::BattleOverlay, decomp::Returns::Nothing,
+             &run_banner_close},
+            {kBurstUpdate, "versus_burst_update", decomp::Module::BattleOverlay, decomp::Returns::Nothing,
+             &run_burst_update},
             {kWinnerDecision, "versus_winner_decision", decomp::Module::BattleOverlay, decomp::Returns::Nothing,
              &run_winner_decision},
             {kSlotWon, "versus_slot_won", decomp::Module::Main, decomp::Returns::Integer, &run_slot_won},

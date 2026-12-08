@@ -1592,6 +1592,59 @@ the same day (the effect-heap traces below come from the second). V unless marke
   `bisect150.sh` (150 s) fight Onion Knight against Kain and print the heap's use; Old Chaos Shrine starts player 1 at
   (-7, 0, 9.5), and the route's stage pick lands elsewhere about half the time, so they try again.
 
+## 7.22 Issue 33: player 2's EX Burst banner (8 December 2026)
+
+Issue 33: when player 2 bursts, only "Press ○ to defend" shows; player 2 gets no "Enter the commands shown!" banner.
+The reporter asked for player 2's banner, or for both banners. Both are now shown. V unless marked.
+
+- **The banner.** An EX Burst's instructions are a bar across the screen with one line of text: the attacker's
+  ("Enter the commands shown!", Jecht's "Watch your timing and press ○!") and the defender's ("Rapidly tap ○ to boost
+  defense!"). The EX Burst object (`*0x08A405E0`) holds one: the bar at `+0x228` (a part of the burst's layout at
+  `+0x220`, animation 0xA) and its text at `+0x24C`. Battle `0x08A3DBD0` (object, message) shows it unless one is up
+  (message -1: the text the object built at `+0x288`); `0x08A3DCA8` closes it (animation 0xC); `0x08A3DCD4`, from the
+  object's update (`0x08A3FE10`), places the text on the bar each frame, and once the bar has closed, frees both and
+  clears the two fields. The burst's end (`0x08A3E960`) frees them at once.
+- **Why only player 1.** Every show and close is guarded by the fighter's local-player test (vtable `+0x140`, battle
+  `0x08B2EF74`: fighter `+0x5B0` & 4), 48 guards in all (the burst types' stages, `0x08A2F824` to `0x08A4F6AC`, and the
+  object's defence prompt), and in versus only player 1's fighter is local. So player 1 had the commands when bursting
+  and the defence when player 2 burst, and player 2 had nothing. The one unguarded call is the burst's finish
+  (`0x08A3F448`), which closes the banner.
+- **The port** (`d012_split_view.cpp`, "EX Burst banners for both players"): an override of `0x08B2EF74` that, in
+  versus and only at those 48 call sites, passes both fighters. Player 2's banner is a second bar and text kept in the
+  port. While the game's own banner code runs for player 2, they sit in the object's two fields with player 1's put
+  back afterwards (`with_banner2`). The banner code shares a 16 KiB unit with the object's update and its defence
+  prompt, which call it without dispatch. So:
+  - overrides of the show and the close take the stages' calls;
+  - the defence prompt's two guards (return addresses `0x08A40178`, `0x08A401FC`) do player 2's show and close
+    themselves;
+  - the update's override runs `0x08A3DCD4` on player 2's banner whenever the update places player 1's text (the
+    attacker's `+0x388`/`+0x38C` against the mask at `0x08A405A8`, as `0x08A3FE3C` tests);
+  - the finish is seen from its call of the cursor switch (return address `0x08A3F524`);
+  - the burst's end is seen from the object's running flag (`+0x278`) going to 0, checked each split task.
+
+  Player 2's bar is placed 24 pixels above where the game puts it (`D012_BURST_BANNER_LIFT=N` to change).
+- **What shows now.** When the burst's type opens the commands at once (Lightning's), both banners are up together:
+  the attacker's and the defender's, player 2's on top. When it opens them after the defence window (Jecht's), they
+  come one after the other: the defender's, then the attacker's.
+- `D012_BURST_BANNERS=0` leaves the guards as the game has them (player 1's banner only).
+  `D012_TRACE_BURST_BANNER=1` logs the guards passed, each show and close, player 2's bar's place and its freeing.
+- **Checked** (`build/port/issue33/`, Jecht for player 1 against Lightning for player 2, `D012_TEST_EX_FULL=2`):
+  - Player 1's burst (`p1final`): player 2's "Rapidly tap ○ to boost defense!", then player 1's "Watch your timing
+    and press ○!", each freed after closing. The burst played to the final blow.
+  - Player 2's burst (`p2final`, `p2m2`): "Enter the commands shown!" above "Rapidly tap ○ to boost defense!" from the
+    first hit, both closing when the commands start, then the burst's own prompts and the battle back in split
+    view. Player 2's bar was freed by the game's update.
+  - The same burst with `D012_BURST_BANNERS=0` (`p2off`): player 1's defence banner only, as reported.
+  - The build without the change (`old1`): the same.
+  - `d012_tests` passed.
+- **Scripted pad 2.** Player 2's burst took three R + □ presses 60 frames apart: EX Mode, then Razor Gale (an HP
+  attack that knocks player 1 back), then Gestalt Drive, which opens the burst on player 1 while still knocked back.
+  That held on the build without the change too. Both fighters' logical pads (fighter `+0x5A0`; layout in
+  `docs/research/battle-camera.md` on the decompile branch) read the same words for the press (`00001320:00428000`),
+  so it is not player 2's input. The stage is random per run, so the run is tried again until the burst lands.
+- **Not checked:** the other 18 burst types (types in `docs/research/battle-moveset.md` section 6 on the decompile
+  branch), real controllers, the Deck. Online battles are not local versus, so their banners are as before (I).
+
 ## 8. For later: two copies over the game's ad hoc versus
 
 The owner wants this route for online play and matchmaking, much later. What was found:
