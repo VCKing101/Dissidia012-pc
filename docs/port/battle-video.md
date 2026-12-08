@@ -19,6 +19,7 @@ to MP4 can reuse the same recorder later (step 8 below).
   Where no H.264 encoder opens (Linux, the Deck and Android for now) the row is locked, "Not available on this system
   yet". `D012_RECORD_BATTLES` (below) decides instead, and locks the row.
 - **Video > Open videos folder** opens the data folder's `videos\`.
+- **Training** battles are not recorded: they never end.
 - **At the battle's end**, with the results on screen:
   - Where the game offers Save Replay (Options > Save Battle Replays On), square saves the replay as always, and the
     video with it. "Video Saved" then shows above the game's own "Replay Saved".
@@ -77,7 +78,8 @@ Nothing here knows the game. A port says when to start, stop, keep and throw awa
 
 - `port/host/d012_battle_video.{hpp,cpp}`: `poll()` runs from the pad's dead-zone hook (`d012_replay.cpp`, every
   frame, the menus too). It first checks that the battle overlay is loaded (as `d012_discord.cpp` does), then reads
-  FIELD's mode and phase and the replay's state. A replay playing (mode 9) is not recorded. The fighters' names come
+  FIELD's mode and phase and the replay's state. A replay playing (mode 9) is not recorded, and neither is a
+  Training battle (`training::active()`). The fighters' names come
   from each side's set-up (`0x09AFB8A0 + side * 0x1060 + 0x1058`, as the Discord status reads them; FIELD `+0x54` is
   the player's side) when the fight starts.
 - **The results:** the ending, battle `0x08B07324`, runs once as they come up. Nothing calls it directly: it sits in

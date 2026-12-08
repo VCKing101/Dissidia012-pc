@@ -593,10 +593,42 @@ rather than writes every frame.
        1,779 left her full, no knockout and no load, the fight on.
      - **Tests and tools:** D012_TRAINING_CMD now has peekf, poke and pokef; D012_TRACE_TRAINING logs every hit
        event and every status the pause's list reports.
-8. **Platforms and release.**
+8. **Platforms and release.** Started 8 December (runs l1 to l3).
    - Windows, Linux (the Deck) and Android. On Android, Start and Select must be on the touch layer.
    - Deck tests go to the test install only, and only when the owner asks.
    - A short player page in the port docs.
+   - **Linux.** The native build of the branch (`tools/port/linux_build.sh` in WSL, its own root, PortableKit
+     eb24290 with patch 0145, corpus recomp-issue19) built with no errors, and `d012_tests` all passed. Runs l1 to
+     l3 played it in a WSL window on Mesa's software Vulkan (about 40 % speed; the script counts frames, so it only
+     takes longer): the Training row; the fight's snapshot saved at read 4369, as on Windows; Select starting the
+     fight again with the music kept through the load ("the music plays on through the load"); the pause's pages
+     with their headings and the move list (Xbox symbols: the run's pad is a virtual one); Bravery hits on the
+     dummy (placed with `place 2`) shown as Last hit, Combo with Brave Break, EX gained and Best combo; an HP hit
+     of 8,048 on Lightning's 1,242 HP filled again with the fight going on; Exit Training on Battle Mode's
+     Training row. Tool: `build/port/training/tt_linux.py start NAME ROUTE` runs the Linux build in WSL with
+     tt.py's folders, so `tt.py send`, `wait` and `last` work on it; a WSL path given with `--env` from Git Bash
+     needs `MSYS_NO_PATHCONV=1`, or Git Bash makes it a Windows path (run l2). Not checked: the Deck itself, the
+     sound by ear.
+   - **On main.** 8 December the branch was rebased on main 5a329857 (battle videos, Labyrinth save, prompts over
+     texture packs, issues 33 and 34). Main had taken patch number 0145 (issue 34), so Training's is now 0146, on
+     PortableKit 630e520 as a1de3c9. The Linux build made again: no errors, `d012_tests` all passed, and run r1
+     played the same route (snapshot at read 4369), hits with the damage info, Select with the music kept, the
+     pause's pages and Exit Training on the Training row. That build went to the Deck's test install for the
+     owner's test before a release; the owner: "Works great on the deck".
+   - **Battle videos skip Training.** A Training fight never ends, so with Video > Record battles on it was recorded
+     until it was left, and then thrown away. On the owner's word, `battle_video::poll` starts no recording while
+     `training::active()`; the log says "a Training battle: not recorded". Checked on Windows (the rebased branch
+     built again, `d012_tests` all passed) with `D012_RECORD_BATTLES=720`: run v1, Training, nothing recorded, not
+     after Select either, no `videos\` folder made; run v2, a Quick Battle, recorded as before and Save Video
+     offered at the results. Linux, the Deck and Android record nothing yet (the row is locked there).
+   - **Android.** PortableKit's touch layer already has START and SELECT, small buttons at the top middle of the
+     screen (`host/input/touch_controls.cpp`), and Training takes Select from the pad's samples whatever made the
+     press, so nothing had to change. The developer's app of the branch (`tools/port/android_build.sh`,
+     app id ...dissidia012.dev, its own data) built with no errors (sha256 4a88c291...). Not checked on the phone
+     yet. To look at there: the input display sits at the picture's left edge, and on a screen wider than 16:9
+     the touch D-pad may cover it.
+   - **The player page:** [training.md](training.md), linked from the README's features and from
+     [the port's notes](README.md).
 
 ### 7.4 Risks
 
