@@ -29,7 +29,9 @@
      5551 frame as CLUT16 with index shifts 0, 5, 10. The renderer decodes guest memory instead of the render: the
      whole scene turns flat grey for the effect's length (`evidence/ex_revenge_grey.png`). **Fixed 21 October**
      (section 9): decoded on the GPU at the internal scale; the stage now shows as the game's high-contrast
-     greyscale negative (`evidence/ex_revenge_fixed.png`).
+     greyscale negative (`evidence/ex_revenge_fixed.png`). **8 December** (issue 34, section 13): its three channel
+     passes now take their material-colour weights; the port had drawn them white, so most of a bright stage went
+     black.
   2. **Lines are not drawn** (`prim.lines`, 25,063 draws, every battle from the intro on): additive (factor 6/FIX)
      orange line segments, two vertices each.
   3. **Environment mapping** (`texmap.env_map`, 24,696 draws, Orphan's Cradle only): drawn with the vertex UVs.
@@ -369,6 +371,11 @@ was not needed: every step runs on the GPU at the internal scale.
   clock), as for the lines fix in section 8.
 - The 21 framework tests pass and `portablekit_host_check` builds (`tools/local/port/build-framework-exrevenge`).
 
+**Later (8 December, issue 34).** Passes 1-3 did not get the material colour in the port: the lighting enable
+(`0x17`) is still on from the stage, and the renderer took white for every draw without vertex colour while it was
+on, through mode included. The weights were therefore 1, 1, 1, and on brighter stages the sum clipped and the
+inverted ramp left most of the stage black. Fixed by PortableKit patch 0145: section 13.
+
 **Not verified.** The look on a PSP. Palette views with indices smaller than a pixel (CLUT4/8 over a framebuffer),
 over 5650, 4444 or 8888 targets, and CLUTs read from a render target: implemented, but this game uses none of them
 on the toured routes. The hardware rounds each pass to 5 bits before the next blend reads it; the port adds in 8
@@ -566,3 +573,62 @@ frame pairs around a dropped glow primitive captured to `D012_SCREENSHOT_DIR`). 
 matter for other games (a narrower MINZ/MAXZ, depth past the far plane inside 0..65535, `0x1C` off with vertices out
 of range on screen) are checked by the unit tests only. Per-vertex against per-pixel clamping; the near plane with
 `0x1C` on when it lies beyond 0..65535 (the window stops at the end of the range instead of clamping).
+
+## 13. Through-mode draws and the lighting enable: fixed (issue 34)
+
+> 8 December 2026, GitHub issue 34 (Windows, v0.9.1: during EX Revenge most of the stage goes black). PortableKit
+> patch 0145 (branch `through-material-color` in the worktree `tools/local/port/PortableKit-throughcolor`, commit
+> `630e520` on `dissidia` at `611e312`). Build `tools/local/port/build-d012-throughcolor` (a copy of
+> `build-d012-promptspack`, the build before, reconfigured); data `build/port/data-gfx-tour-issue34` (a copy of
+> `build/port/data-gfx-tour` with `video.present_mode=immediate`); tours in `build/port/gfx-tour-issue34-before/` and
+> `-after/` (never committed).
+
+**Cause.** A vertex without a colour takes the material ambient colour (`0x55`, alpha `0x58`) when unlit and white
+when lit. The renderer decided that by the lighting enable (`0x17`) alone. The GE never lights a through-mode draw,
+but the game leaves `0x17` on from the stage into its 2D draws, so those came out white. EX Revenge's passes 1-3
+(section 9) are such draws: their weights 0.596, 1.0 and 0.227 became 1, 1, 1, the sum of a pixel's red, green and
+blue clipped at 31 wherever the stage was bright, and the inverted ramp drew that as black. The per-draw trace showed
+`c ffffffff` for those passes.
+
+**Reference.** PPSSPP (the `mod-camera-v1` session), in its GPU renderer and its software renderer, draws the
+effect as a light grey negative. With the effect's red ramp at `0x089D6050` set to one constant colour (index 8 in
+every entry) both gave 149 through the game's inverted ramp and 139 through a plain one: a sum of 15, plus about two
+levels from a later overlay. Weights of 1, 1, 1 would give 24. PPSSPP's own code
+(`GPU/Common/SoftwareTransformCommon.cpp`) gives a through-mode vertex without colour the material ambient colour
+and never lights it. The test copies of the CLUTs were restored and the recordings deleted.
+
+**Fix** (`host/gpu/vulkan_renderer.cpp`, game-agnostic). A through-mode draw without vertex colour takes the
+material colour whatever `0x17` says, on the expanded and the raw-vertex (GPU-decoded) paths alike. Off switch
+`D012_LIGHTING_FLAG_WHITE` (white whenever the enable is on, as before). Census: `color.through_material_lighting_on`
+(info), and `color.through_lit_white` (medium) with the switch.
+
+**What it changes.** Across the tour, 14,803 draws: about one a frame in the boot screens (352 in 379 frames, then
+699 in 1,420), a few dozen in the menus, 1,442 in the EX Revenge battle (its three passes a frame), 19 at the start
+of most battles, 52 in the results route's battle and 1 in an EX Burst. No other battle draw is affected, the bloom
+included.
+
+- **The boot notice.** Behind the autosave dialog the game draws a full-screen sprite, through mode, no texture,
+  material `0x000000` at alpha `0x2C` rising to `0xDC` (traced with `D012_TRACE_GE_LIST` and `D012_TRACE_MATERIAL`).
+  It is a dim in black; drawn white it was a light grey wash. Now the background is near black (9, 8, 24 instead of
+  144, 143, 159). PPSSPP draws its own panel over the frame (`0xC0C8B2AC` after a `0x20000000` dim, in
+  `Core/Dialog/PSPMsgDialog.cpp` and `PSPDialog.cpp`); its 129, 134, 151 works back to a frame of about 0 under it.
+- **EX Revenge.** The stage is a light grey negative instead of mostly black: in `revenge3` and `revenge4` of the
+  tour (same frame before and after), the area of the right-hand pillar averages 167 and 191 instead of 91 and 122.
+
+`evidence/issue34_through_material.png`: EX Revenge before and after, the boot notice before and after, and PPSSPP's.
+
+**Verified.**
+
+- The whole tour, base variant, before (build `build-d012-promptspack`) and after: 12 runs, 174 captures each, no run
+  with problems, no interpreter fallback, replay checks 0.00% in colour. Every capture compared: the boot notice
+  differs in every route (96% of pixels); EX Revenge in the three captures inside the effect; other differences are
+  where the timing differs (the play time, menu animation, battles on other timelines). Screens checked by eye:
+  title, Battle Mode, CPU Select, the versus screen, the start of an EX Burst battle.
+- The switch: the boot notice with `D012_LIGHTING_FLAG_WHITE=1` on the new build matches the build before (0.17% of
+  pixels differ, the dialog's animation); without the switch it matches the new build's tour capture (0.17%).
+- The game build compiles both files (clang, MinGW). The framework tests were not run: they do not build the
+  renderer or the census.
+
+**Not verified.** The look on a PSP. The stage from the issue (the reporter's stage is not named; the tour's is Old
+Chaos Shrine). Linux, Android, other games: any game that leaves lighting on into 2D draws without vertex colour
+changes the same way.

@@ -1,0 +1,103 @@
+From 630e52079f885999a06f0bc5790d14530e681344 Mon Sep 17 00:00:00 2001
+From: VCKing101 <59761021+VCKing101@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 10:47:04 +1030
+Subject: [PATCH] Renderer: through-mode draws take the material colour with
+ lighting on
+
+A vertex without a colour takes the material ambient colour (0x55, alpha
+0x58) when unlit and white when lit, but the renderer asked only the
+lighting enable (0x17), and games leave it on from their 3D draws into
+their 2D ones. The GE never lights a through-mode draw, so those take the
+material colour too. The raw-vertex path reads the same flag.
+
+Two things a game showed wrong: a full-screen sprite in black at 86%
+alpha, a dim behind a system dialog, came out as a white wash; and a
+greyscale that adds a frame's red, green and blue through palette views,
+each weighted by the material colour (0.596, 1.0, 0.227), added all three
+whole, which an inverted ramp turned to black over most of the frame.
+
+<prefix>_LIGHTING_FLAG_WHITE takes white whenever the enable is on, as
+before. The census counts color.through_material_lighting_on (info) and,
+with the switch, color.through_lit_white.
+
+Checked on Windows (clang build, Dissidia 012 USA, test data, 4x): the
+whole graphics tour (12 routes, 174 captures) before and after, no run
+with problems, replay checks 0.00% in colour. Draws changed: about one a
+frame on the boot screens, the effect's three passes a frame, and a few
+at the start of battles. The boot dialog's background is near black
+(9,8,24) instead of light grey; PPSSPP shows its own 75% panel over a
+frame that works back to near black. The effect is a light grey negative
+over the stage instead of mostly black, as PPSSPP's GPU and software
+renderers show it. Menus and battles otherwise differ only where their
+timing does. The switch gives back the old frame (0.17% of pixels differ,
+the dialog's animation). The framework tests were not run: they do not
+build the renderer. Not run: Linux, Android, another game.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ host/gpu/ge_census.cpp       |  3 +++
+ host/gpu/vulkan_renderer.cpp | 17 +++++++++++++++--
+ 2 files changed, 18 insertions(+), 2 deletions(-)
+
+diff --git a/host/gpu/ge_census.cpp b/host/gpu/ge_census.cpp
+index 3613212..399639c 100644
+--- a/host/gpu/ge_census.cpp
++++ b/host/gpu/ge_census.cpp
+@@ -55,6 +55,9 @@ constexpr FeatureInfo kFeatures[] = {
+     {"viewport.z_scale_zero", "depth", "low", "Viewport z scale 0 on a transformed draw: the renderer keeps the default depth range"},
+     {"viewport.depth_clamped", "depth", "medium", "Viewport z range beyond 0..65535: clamped into Vulkan's 0..1, which changes the depth mapping"},
+     {"target.beyond_480x272", "target", "medium", "A draw that reaches past 480x272 of its target (scissor or vertices): cut off, every target holds 480x272"},
++    // Colour.
++    {"color.through_material_lighting_on", "color", "info", "A through-mode draw without vertex colour while the lighting enable (0x17) is on: drawn in the material colour, as the GE does (through mode is never lit)"},
++    {"color.through_lit_white", "color", "medium", "A through-mode draw without vertex colour while lighting is on, with <prefix>_LIGHTING_FLAG_WHITE: drawn white instead of the material colour"},
+     // Blending.
+     {"blend.abs_diff", "blend", "high", "Blend equation ABS (5): drawn as ADD"},
+     {"blend.doubled_alpha_factor", "blend", "high", "Blend factors 2x source alpha (6, 7) with <prefix>_NO_DOUBLE_ALPHA, or 2x destination alpha (8, 9): drawn as the single-alpha factors"},
+diff --git a/host/gpu/vulkan_renderer.cpp b/host/gpu/vulkan_renderer.cpp
+index af8b7ed..22241f3 100644
+--- a/host/gpu/vulkan_renderer.cpp
++++ b/host/gpu/vulkan_renderer.cpp
+@@ -9149,9 +9149,19 @@ void VulkanRenderer::submit(const DrawCall &call, const GuestMemory &memory) {
+     // <prefix>_NO_LIGHTING leaves lit geometry with the old white stand-in and
+     // turns fog off too, which is how everything was drawn before either
+     // existed; <prefix>_NO_FOG turns off fog alone.
++    //
++    // A through-mode draw is never lit, whatever the lighting enable says: the
++    // GE skips transform and lighting for it, so it takes the material colour
++    // like any unlit draw. Games leave lighting on from their 3D draws into
++    // their 2D passes, and taking white for those turned a full-screen dim in
++    // black into a white wash, and a greyscale that weights a frame's red,
++    // green and blue by the material colour (through palette views) into a
++    // plain sum of all three that clipped to the darkest level of its ramp.
++    // <prefix>_LIGHTING_FLAG_WHITE keeps white whenever the enable is on, as before.
+     static const bool no_material_color = portablekit::env("NO_MATERIAL_COLOR") != nullptr;
+     static const bool no_lighting = portablekit::env("NO_LIGHTING") != nullptr;
+     static const bool no_fog = no_lighting || portablekit::env("NO_FOG") != nullptr;
++    static const bool lighting_flag_white = portablekit::env("LIGHTING_FLAG_WHITE") != nullptr;
+     const bool lit = call.lighting_enabled && !no_lighting && !call.through && !call.clear_mode;
+     // Texture map mode 2, environment (shade) mapping: the vertex shader makes
+     // the texture coordinates from the normal and the lights 0xC1 names
+@@ -9203,7 +9213,10 @@ void VulkanRenderer::submit(const DrawCall &call, const GuestMemory &memory) {
+                       << " colour 0x" << std::hex << vertex.color << std::dec << "\n";
+         }
+     }
+-    const bool use_material_color = !no_material_color && !call.has_vertex_color && !call.lighting_enabled;
++    const bool lighting_takes_color = call.lighting_enabled && (lighting_flag_white || !call.through);
++    const bool use_material_color = !no_material_color && !call.has_vertex_color && !lighting_takes_color;
++    if (!call.has_vertex_color && call.lighting_enabled && call.through)
++        census::note_renderer(lighting_flag_white ? "color.through_lit_white" : "color.through_material_lighting_on");
+     const auto to_gpu = [&](const Vertex &vertex) {
+         GpuVertex out{};
+         out.x = vertex.position[0];
+@@ -9743,7 +9756,7 @@ void VulkanRenderer::submit(const DrawCall &call, const GuestMemory &memory) {
+                             field(format.color_offset) << 16u | field(format.normal_offset) << 24u,
+                         format.position_offset};
+         // A vertex without a colour is drawn with the material colour when
+-        // unlit, white when lit (to_gpu).
++        // unlit (through-mode draws included), white when lit (to_gpu).
+         block.extra = {use_material_color ? call.material_color : 0xFFFFFFFFu, 0u, 0u, 0u};
+         std::size_t bytes = kRawHeaderBytes;
+         if (((call.vertex_type >> 9u) & 3u) != 0u && call.bone_matrices != nullptr) {
+-- 
+2.53.0.windows.1
+
