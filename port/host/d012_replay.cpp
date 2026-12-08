@@ -17,6 +17,7 @@
 #include "d012_net.hpp"
 #include "d012_replay_track.hpp"
 #include "d012_decomp_harness.hpp"
+#include "d012_training.hpp"
 #include "d012_versus.hpp"
 
 #include "../decomp/battle_camera.h"
@@ -242,10 +243,14 @@ void log_line(const std::string &text) {
 // - in a local versus battle: a replay keeps the battle's set-up, whose slot 1
 //   is the CPU's, so played back player 2 would be the CPU and fight another
 //   fight (local-versus.md 5).
+// - in a Training battle (training-mode.md 7.3 step 1).
 // Every other call is the game's. Whatever D012_REPLAY_TRACK says.
 constexpr std::uint32_t kSetItemState = 0x08B05040u;
 constexpr std::uint32_t kSaveReplayItem = 0x08B05258u;
-const char *no_replay_reason() { return versus::active() ? "a versus battle" : nullptr; }
+const char *no_replay_reason() {
+    if (versus::active()) return "a versus battle";
+    return training::active() ? "a Training battle" : nullptr;
+}
 
 void run_set_item_state(Guest *g, const decomp::CallState &in, GuestRegs &out) {
     if (in.gpr[4] == g_ld32(g, kSaveReplayItem)) {

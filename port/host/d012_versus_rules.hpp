@@ -145,4 +145,18 @@ inline constexpr std::uint32_t kSetupWaitReads = 30u;
 // character before it opens.
 [[nodiscard]] bool setup_took_customize(std::uint32_t flags_before, std::uint32_t flags_now, std::uint32_t back_to);
 
+// Battle Mode's port rows (d012_versus_menu.cpp): the menu's frame has five
+// row slots (4 to 0), and the game's own rows take the first three or four.
+// The i-th port row goes in the next free slot, or `below` rows under slot 0
+// once there is none (slot 0 then).
+struct RowPlace {
+    std::uint32_t slot;
+    std::uint32_t below;
+};
+[[nodiscard]] constexpr RowPlace port_row_place(bool four_game_rows, std::uint32_t i) {
+    const std::uint32_t free = four_game_rows ? 1u : 2u;
+    if (i < free) return {free - 1u - i, 0u};
+    return {0u, i - free + 1u};
+}
+
 } // namespace d012::versus_rules

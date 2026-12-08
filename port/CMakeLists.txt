@@ -154,6 +154,7 @@ portablekit_add_game(D012Native ${d012_corpus}
             "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_ap_cheat.cpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_skill_pages.cpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_jecht_timing.cpp"
+            "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_training.cpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_title_quit.cpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_labyrinth.cpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_labyrinth_rules.cpp"

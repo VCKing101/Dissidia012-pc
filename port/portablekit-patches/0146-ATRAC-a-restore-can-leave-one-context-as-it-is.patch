@@ -1,0 +1,114 @@
+From a1de3c94df2a59242c7f2d433724d7b772bf9c86 Mon Sep 17 00:00:00 2001
+From: VCKing101 <59761021+VCKing101@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 21:23:22 +1030
+Subject: [PATCH] ATRAC: a restore can leave one context as it is
+
+keep_atrac_through_restore(id) in the extension interface (now 9): the
+next restore of a save state leaves that ATRAC context as it is, its
+decoder, the stream data it holds and where it plays; every other context
+is put back as usual, and the restore after that puts back them all.
+
+For a port that restores a save state in the middle of play and wants the
+music to go on: Dissidia 012's Training starts a fight again by loading a
+snapshot of its start, and the battle music, an ATRAC stream, started
+again from where it was then. The port puts the game's own player state
+right itself (its next read seeks to where the kept context is).
+
+Checked on Windows with Dissidia 012: three loads in a fight, the music's
+context decoding on from where it was each time (D012_TRACE_ATRAC), its
+stream read on, no ATRAC errors, the music heard on in an audio dump.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ host/hle/hle_atrac.cpp                | 17 +++++++++++++++++
+ include/portablekit/hle_extension.hpp |  9 ++++++++-
+ 2 files changed, 25 insertions(+), 1 deletion(-)
+
+diff --git a/host/hle/hle_atrac.cpp b/host/hle/hle_atrac.cpp
+index e84881c..80d886b 100644
+--- a/host/hle/hle_atrac.cpp
++++ b/host/hle/hle_atrac.cpp
+@@ -25,6 +25,7 @@
+ #include "audio/host_audio.hpp"
+ 
+ #include "psprecomp/common.hpp"
++#include "portablekit/hle_extension.hpp"
+ 
+ #include <algorithm>
+ #include <array>
+@@ -35,6 +36,7 @@
+ #include <memory>
+ #include <optional>
+ #include <span>
++#include <utility>
+ #include <sstream>
+ #include <vector>
+ 
+@@ -968,6 +970,13 @@ void register_atrac_functions(HleRegistrar &hle) {
+     });
+ }
+ 
++// The context the next restore leaves as it is (keep_atrac_through_restore),
++// or -1.
++int &kept_through_restore() {
++    static int id = -1;
++    return id;
++}
++
+ // A context as a save state keeps it (host/snapshot.hpp): everything but the
+ // decoder, which stays where it is. A restored context takes the frames the
+ // decoder already made from `recent` until it is back at its next frame, so
+@@ -1015,8 +1024,10 @@ void add_atrac_to_snapshots() {
+         },
+         [](const std::any &any) {
+             const Saved &saved = std::any_cast<const Saved &>(any);
++            const int kept = std::exchange(kept_through_restore(), -1);
+             for (std::size_t id = 0; id < kMaxAtracIds; ++id) {
+                 std::unique_ptr<AtracContext> &slot = contexts()[id];
++                if (static_cast<int>(id) == kept && slot) continue;
+                 if (!saved[id]) {
+                     slot.reset();
+                     continue;
+@@ -1070,6 +1081,12 @@ void add_atrac_to_snapshots() {
+ 
+ } // namespace
+ 
++namespace hle_extension {
++
++void keep_atrac_through_restore(int id) { kept_through_restore() = id; }
++
++} // namespace hle_extension
++
+ void register_atrac(HleRegistrar &hle) {
+     static const bool added = (add_atrac_to_snapshots(), true);
+     (void)added;
+diff --git a/include/portablekit/hle_extension.hpp b/include/portablekit/hle_extension.hpp
+index 50715df..3462e4b 100644
+--- a/include/portablekit/hle_extension.hpp
++++ b/include/portablekit/hle_extension.hpp
+@@ -44,7 +44,8 @@
+ // 6: want_second_pad, second_pad.
+ // 7: first_pad_connected.
+ // 8: second_player_playing, SecondPad::keyboard.
+-#define PORTABLEKIT_HLE_EXTENSION_INTERFACE 8
++// 9: keep_atrac_through_restore.
++#define PORTABLEKIT_HLE_EXTENSION_INTERFACE 9
+ 
+ namespace portablekit::hle_extension {
+ 
+@@ -346,6 +347,12 @@ void set_simulate_only(bool on);
+ // set_simulate_only that went past real time (a spectator skipping ahead to
+ // a live game): without it the game would wait for real time to catch up.
+ void resync_real_time();
++// The next restore of a save state (snapshot::restore) leaves ATRAC
++// context `id` as it is: its decoder, the stream data it holds and where
++// it plays. For a port that keeps a game's music playing through a load;
++// the game's own player state is the port's to put right. That restore
++// only; every other context is put back as usual.
++void keep_atrac_through_restore(int id);
+ 
+ } // namespace portablekit::hle_extension
+ 
+-- 
+2.53.0.windows.1
+

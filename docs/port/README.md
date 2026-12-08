@@ -269,6 +269,14 @@ disassembler and the new `tools/port/` scripts cover the analysis.
   Otherwise it is thrown away. At 720p it cost the render thread 0.35 ms a frame on an RX 9070 XT. The plan for
   Linux, the Deck and Android is there.
 
+## Training (6 December 2026)
+
+- [Training](training.md): the players' page. A Training row in Battle Mode: an endless 1-on-1 battle against a
+  dummy, the CPU or a second controller, with pages in the game's own pause (opponent, gauges, display, move list,
+  leave), Select to start again, an input display and damage info.
+- [Training mode](training-mode.md): the feature set (what other fighting games offer, what Dissidia adds, the
+  owner's decisions) and how R1 was built, step by step, with the game facts each step found.
+
 ## Next steps
 
 1. ~~Read PortableKit's sources.~~ Done; see above.

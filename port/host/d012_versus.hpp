@@ -9,6 +9,9 @@
 namespace portablekit {
 class HleRegistrar;
 }
+namespace psprecomp {
+class GuestMemory;
+}
 
 namespace d012::versus {
 
@@ -65,5 +68,9 @@ constexpr int kSplitFovMax = 150;
 // pad while the opponent is picked. The opponent's AI-mode override goes in
 // from this file's static initialiser.
 void install(portablekit::HleRegistrar &hle);
+// The character room's state while it is up (docs/port/local-versus.md 7.16:
+// 4 to 7 player 1's pick, 8 to 11 the opponent's, 12 to 15 the battle
+// setup), or -1: for Training's way out (d012_training.cpp).
+[[nodiscard]] int room_state(psprecomp::GuestMemory &memory);
 
 } // namespace d012::versus

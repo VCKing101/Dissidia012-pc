@@ -78,6 +78,9 @@ Get **one file** from the [latest release](https://github.com/VCKing101/Dissidia
 - **Manikin look**: every character the game has a manikin of (all but Chaos and Feral Chaos) has one more look,
   Manikin, after its others: Square on Player Select, Triangle in Customization
   ([notes](docs/port/manikin-look.md)).
+- **Training** in Battle Mode: a battle that never ends, against an opponent that stands still, blocks, dodges or
+  fights back, with gauges you set, an input display, damage and combo counts, the move list, and Select to start
+  the fight again ([guide](docs/port/training.md)).
 - **Cheats** on the menu's Cheats page: gil, KP, PP, AP, items, 10 Skills, battle cheats, Jecht timing, and PPSSPP cheat files
   ([below](#cheats)).
 - **Save a Labyrinth run**: when you leave the Labyrinth, choose **Save run and exit**. The next time you choose

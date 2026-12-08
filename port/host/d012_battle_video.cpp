@@ -6,6 +6,7 @@
 #include "d012_dialogs.hpp"
 #include "d012_discord_rules.hpp"
 #include "d012_input.hpp"
+#include "d012_training.hpp"
 
 #include "../decomp/pad_types.h"
 #include "../decomp/replay_types.h"
@@ -503,7 +504,11 @@ void poll(Guest *g) {
         // A new fight: a recording not kept from the one before goes first.
         recorder.discard();
         g_this_battle = false;
-        if (size) {
+        // Not a Training battle: it never ends, so it would be recorded until
+        // it is left, and then thrown away.
+        if (size && training::active()) {
+            std::cout << "[battle video] a Training battle: not recorded" << std::endl;
+        } else if (size) {
             recorder.start(videos_folder(), *size);
             g_this_battle = recorder.holding();
             g_title = fighters(g);
