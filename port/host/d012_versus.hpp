@@ -57,6 +57,17 @@ void note_split_frame(bool split);
 // A versus battle drawn split within the last few pad reads.
 [[nodiscard]] bool split_recently();
 
+// The EX Burst banners (d012_split_view.cpp, issue 33), each with a 1P or 2P
+// tag at its left end (issue 37): where each player's banner text is, in the
+// PSP's pixels, and how strong (0 when that player has no banner up), as the
+// split task last saw them.
+struct BurstBanner {
+    float x = 0.0f;
+    float y = 0.0f;
+    float alpha = 0.0f;
+};
+void note_burst_banners(const BurstBanner &player1, const BurstBanner &player2);
+
 // The split halves' field of view, in percent of the game's own: the menu's
 // Video page, kept as settings.ini's game.versus_fov (100 when it is not
 // there). D012_VERSUS_FOV overrides it for a run.

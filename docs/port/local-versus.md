@@ -1645,6 +1645,132 @@ The reporter asked for player 2's banner, or for both banners. Both are now show
 - **Not checked:** the other 18 burst types (types in `docs/research/battle-moveset.md` section 6 on the decompile
   branch), real controllers, the Deck. Online battles are not local versus, so their banners are as before (I).
 
+## 7.23 Issue 35: Army of One tearing into player 2's half (9 December 2026)
+
+Issue 35 (v0.10.0): in split-screen versus, Lightning's Ravager Brave attack Army of One has a screen effect that
+plays only on player 1's side and tears into player 2's half while it lasts. Fixed. V unless marked.
+
+- **The effect.** Army of One draws a full-screen strip (10 vertices, a triangle strip over 0,0 to 480,272) textured
+  with a half-size copy of the screen and blended at about 29%: an afterimage trail of the frames before. It is an
+  effect object in the effect library; its class (vtable `0x089DBC80`, 8-byte entries) writes the strip's texture
+  coordinates in its per-frame calculation (slot `+0x08`, main `0x0895B98C`), on the update path only, and draws it in
+  slot `+0x10` (main `0x08959770`, which calls the draw `0x0895BDD4` with the object, `*a3`).
+- **The screen copies.** The effect manager (`*0x089D6D80`) keeps a capture object, `*(*(manager + 8) + 0x14)`,
+  with two 256x128 5551 buffers back to back in VRAM (`0x089416B4` allocates `0x22000`; `+0x08`, and `+0x0C` 64 KiB
+  on). Each pass copies the screen into `+0x08` before the effects and the finished screen into `+0x0C` after them;
+  an effect binds `+0x0C` (main `0x0897371C`; `+0x08` while `+0x40` is set), the frame before.
+- **Cause 1: one copy for two views.** Both passes wrote and read the same `+0x0C`. View 2's strip bent view 1's
+  finished picture of this frame, and view 1's bent view 2's of the frame before: each half showed the other's scene.
+- **Cause 2: two vertex buffers.** The draw keeps its vertices in two buffers and flips between them after each draw
+  (`index = 1 - index`, the object's `+0x08`). The coordinates are written once a frame into the buffer the index
+  names, and the draw runs in each pass, so the second pass drew the other buffer, last written two frames before
+  for another place: its texture coordinates ran from 0 to 1.9 across the screen instead of 0 to 1. View 2 showed
+  the 256-wide copy stretched over its first 256 pixels, with a hard edge there. The same flip is in main
+  `0x0895C37C` (`+0x08`) and `0x08960478` (`+0x18`).
+- **The port** (`d012_split_view.cpp`, "The screen copy that refraction effects bend"):
+  - For the second pass `+0x0C` points at `+0x08`: view 2's effects bend view 2's own picture of this frame, taken
+    before its effects, and its after-effects copy lands there too, leaving the first pass's copy at `+0x0C` for view
+    1. Put back after the pass.
+  - Overrides of the three classes' draw slots (`0x08959770`, `0x0895A7B0`, `0x0895A978`), which turn the index back
+    for the second pass's call and restore it after, so view 2 draws the buffer view 1 drew. An override of the draw
+    itself was never reached: its slot calls it inside one 16 KiB unit, without dispatch. The slots are called
+    through the vtable, so they reach the runtime's lookup.
+- **No trail in view 2.** A trail of its own would need a second 64 KiB previous-frame copy in VRAM. During a battle
+  the largest free block is about 40 KiB (measured with the game's own allocator, main `0x08866528` and free
+  `0x08866560`). So view 2's strip is this frame's picture at 29%: the effect's pull with no afterimage. View 1 keeps
+  its trail.
+- `D012_SPLIT_CAPTURE=0` leaves one copy for both views; `D012_SPLIT_RING=0` leaves the buffer flip as it was.
+- **Checked** (`build/port/issue35/`, Jecht for player 1 against Lightning for player 2 doing Army of One):
+  - Without the change (`r7c`): view 2 shows the stretched band ending at x 256, as reported.
+  - With both fixes (`f11`): view 2 whole and clean through the attack; view 1's trail as before.
+  - The strip's vertices in each pass (`f10`, with a temporary probe since removed): the same buffer, coordinates 0
+    to 1, in both.
+  - `D012_SPLIT_RING=0` (`f12`): the band and its edge back in view 2.
+  - `d012_tests` passed.
+- **Not checked:** which effects use the other two draws (`0x0895C37C`, `0x08960478`) and how they look in view 2;
+  the other screen-copy effects; real controllers; Linux; the Deck. The final blow's haze (7.20) also covers view 2
+  only up to x 256, but it is drawn by the screen filter (task 85000), not by these classes, and is not looked at
+  again here.
+
+**The golden bands** (the owner, after the fix above: in a single-player Quick Battle, Army of One puts a yellow glow
+along the top and bottom of the screen, which player 2's half did not have).
+
+- **Not a shrunk picture.** Each half is the middle 240 columns of a full 480-wide render with full screen's
+  projection (x 1.2152, y 2.1445, from the trace below), so a half shows the middle of what full screen shows, at
+  full screen's scale. Player 1's half matched the middle of a full-screen capture; player 2's did not.
+- **The effect.** The glow is long golden ribbons (36 to 40, texture `0415CC40` 128x64; effect handle 6, descriptor
+  `0x0B989B20`) 2.4 units straight ahead of the camera. The effect hangs from the effect library's camera anchor:
+  handle `+0xD0` is an object of class `0x089CB1B0` (read at `+0x2C`) whose matrix (main `0x088A81A8`) is the inverse
+  of the effect camera's view. The effect manager's update places such an effect in front of the camera it holds at
+  the time, player 1's. Drawn again through player 2's camera, the ribbons were thin white lines far off in player 2's
+  half, and the glow was missing.
+- **The port** (`d012_split_view.cpp`, "The effects on the camera"): before view 2, each live handle in the pool (64
+  of `0x280` bytes at `*0x09B4D434`; skipped when the handles come from the heap, `*0x089D6D94`) on the camera
+  anchor, with its particle system at its place and not on the free stack, is moved as the chase lines are (7.15):
+  its world matrix and the system's two copies go to the same place and turn in front of player 2's camera. Each is
+  put back after the view, where nothing else has changed it. The chase lines keep their own rule.
+- `D012_SPLIT_CAMERA_EFFECTS=0` leaves these effects where the update put them.
+- **Checked** (`build/port/issue35/`, the same battle):
+  - Full screen (`G`) against split screen before (`F`) and after (`F2`): player 2's half now has the gold glow
+    along its bottom, like the middle of full screen, where it had white lines. Player 1's half as before.
+  - A GE trace of both passes (`F9`): the ribbons' matrices the same in each camera's space, with the same projection
+    as full screen. A trace of the moved effects (`F3`, with a temporary probe since removed): only handle 6 moved;
+    the chase lines (handle 8) left to their own rule.
+  - `d012_tests` passed.
+- **Not checked:** other effects on the camera anchor (other EX Bursts, summons); the Deck.
+
+## 7.24 Issue 37: whose EX Burst banner is whose (9 December 2026)
+
+Issue 37 (a suggestion): since issue 33 both players can have an EX Burst banner up at once, and nothing says whose
+is whose. The reporter asked for P1 / P2 marks at the left of the banners, or the banners coloured blue and red. Each
+banner now has a 1P or 2P tag at its left end, and player 2's bar is red (the owner's choice: player 1's stays the
+game's blue). V unless marked.
+
+- **Where the banners are.** Each split task reads both banners' texts (player 1's in the EX Burst object, player
+  2's kept by the port, 7.22). The update places each text on its bar: the bar's middle in the PSP's pixels at
+  `+0x14` and `+0x16` (through main `0x0887B778`), the colour with its alpha in the top byte at `+0x0C` (main
+  `0x0887B828`), and `+0x10` bit `0x8000` once it is on the bar. A bar that has closed (`+0x20` bit `0x20`) is
+  skipped.
+- **The tags** (`d012_versus.cpp`, `hud_draw`): the same blue 1P and red 2P tags as over the portraits, 38 pixels from
+  the screen's left edge, in line with the text, fading with it. They show while a banner is up (seen in the last
+  150 ms; not when the game is paused, nor once a fighter has fallen). The portraits' tags stay as they were: only
+  while the frame is split.
+- **Player 2's bar in red** (`d012_split_view.cpp`, "Player 2's banner in red"):
+  - The bar is gradient quads from the burst layout's pictures: a texture rectangle and four ABGR vertex colours each,
+    blue, the same pictures for both banners. Its element colour (`+0x28`) is `FF808080`.
+  - A layout list's draw (main `0x088D16F4`: context `*0x089D7830`, the list) goes through it holder by holder (a
+    layout instance; the burst's, `08B89980`, holds the bars, linked by `+0x3C`). For each holder, it walks each
+    element's animation nodes (main `0x088DBE64`, called from `0x088D1874` with the holder, the animation, and the
+    element in `a3`; returns the element's vertex count) into 0x50-byte draw entries. It then takes one vertex buffer
+    for the holder and writes each entry's quads (16-byte vertices: UV, colour at `+4`, position, vtype `0x80011E`).
+    It draws them in batches with sceGuDrawArrayN (main `0x089A05F0`: prim 4, vtype, 4, quads, 0, vertices); one
+    batch can hold both bars.
+  - A vertex's colour is the picture's scaled per channel by the element's (`(picture × k) >> 7`), so no element
+    colour can turn blue into red.
+  - Instead, an override of the walk counts the vertices of the elements before player 2's bar and of the bar itself.
+    The holder's first batch gives the buffer. An override of the batch draw then turns the hue of the bar's vertices
+    in each batch by 130 degrees before the batch goes to the GE, keeping brightness, saturation and alpha. The bar's
+    blue becomes the red of the 2P tag. Only while player 2's banner is up for the running burst.
+- `D012_BURST_BANNER_TAGS=0` leaves the banners untagged; `D012_BURST_BANNER_RED=0` leaves player 2's bar blue.
+  `D012_TRACE_BURST_BANNER=1` also logs both banners' places every 10 frames, and the vertices turned red.
+- **Checked** (`build/port/issue35/`):
+  - Player 2's burst (`g1`, Lightning's Gestalt Drive): 2P on "Enter the commands shown!" above 1P on "Rapidly tap ○
+    to boost defense!", both fading out together.
+  - Player 1's burst (`g5`, Jecht's): 2P on "Rapidly tap ○ to boost defense!", then 1P on "Watch your timing and press
+    ○!". No tags on the burst's own gauges after.
+  - `D012_BURST_BANNER_TAGS=0` (`g4`): the banners without tags.
+  - The red bar:
+    - Player 2's burst (`b7`): player 2's "Enter the commands shown!" bar red above player 1's blue one. The trace
+      shows 24 vertices turned: either the holder's only ones, or 24..48 of 48 when both bars share it.
+    - Player 1's burst (`b10`, Jecht's Blitz King): player 2's "Rapidly tap ○ to boost defense!" bar red.
+    - `D012_BURST_BANNER_RED=0` (`b12`): both bars blue, no vertices turned.
+    - Every turned vertex was logged: all of them were in the burst holder (`b7`, `b8`). Player 2's red HP bar and
+      portrait in `b8` and `b10` are the game's own BREAK look.
+    - An override of the element draw (`0x088D16F4`) was tried first: it is the whole list's draw, so it can't tell
+      the bars apart.
+  - `d012_tests` passed.
+- **Not checked:** the other 18 burst types; the Deck.
+
 ## 8. For later: two copies over the game's ad hoc versus
 
 The owner wants this route for online play and matchmaking, much later. What was found:
