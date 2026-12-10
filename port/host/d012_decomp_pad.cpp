@@ -23,6 +23,7 @@
 // battle (on by default; settings.ini game.analog_battle):
 // D012_SMOOTH_STICK_BATTLE=0 or 1 sets it instead, and the row shows so.
 
+#include "d012_combo_moves.hpp"
 #include "d012_comm_battle.hpp"
 #include "d012_decomp_harness.hpp"
 #include "d012_decomp_pad.hpp"
@@ -133,9 +134,12 @@ void run_dead_zone_smooth(Guest *g, const CallState &in, GuestRegs &out) {
     if (verifying() && stick_pushed(g, a(in, 1)))
         verify_probe("pad_apply_dead_zone (stick pushed)", F_PAD_APPLY_DEAD_ZONE, Returns::Integer64, run_dead_zone, in,
                      args_of(in));
-    // The bytes this call reads, kept with a battle's replay (d012_replay.cpp).
-    replay::dead_zone_call(g, a(in, 0), a(in, 1));
+    // The bytes this call reads, kept with a battle's replay (d012_replay.cpp);
+    // played back, the moves its track holds, which the poll ORs into its
+    // button word with the direction bits (main 0x08871F60).
+    const std::uint32_t moves = replay::dead_zone_call(g, a(in, 0), a(in, 1));
     run_dead_zone(g, in, out);
+    out.v0 |= moves;
     Stick &s = sticks()[a(in, 0)];
     std::memcpy(s.game.data(), g_ptr(g, a(in, 0), 16), 16);
     // A replay playing with its track: the dead zone it was recorded with.
@@ -580,9 +584,23 @@ void trace_stick(const char *kind, Guest *g, const CallState &in) {
                 a(in, 1), v[0], v[1], v[3]);
 }
 
+// D012_TRACE_COMBO_MOVES=1: each yes that a move's own key gave (d012_combo_moves.hpp).
+void trace_move(std::uint32_t field, const CallState &in) {
+    static const bool on = flag("D012_TRACE_COMBO_MOVES");
+    static int lines = 0;
+    if (!on || ++lines > 5000) return;
+    std::printf("[move] t=%.3f %s ra=%08X pad=%08X mask=%08X:%08X\n", trace_time(), field_name(field), ra(in), a(in, 0),
+                a(in, 3), a(in, 2));
+}
+
 template <std::uint32_t Field>
 void run_logical_test(Guest *g, const CallState &in, GuestRegs &out) {
     out.v0 = logical_pad_test(g, a(in, 0), Field, a(in, 2), a(in, 3));
+    // A battle move's own key: its action bits, as the two buttons together would give them.
+    if (out.v0 == 0u && combo_moves::answers(g, a(in, 0), Field, a(in, 2), a(in, 3))) {
+        out.v0 = 1u;
+        trace_move(Field, in);
+    }
     if (tracing_calls()) trace_test("logical", Field, in, out.v0);
 }
 template <std::uint32_t Field>
@@ -611,6 +629,14 @@ const Override kAccessors[] = {
     {0x08872854u, "logical_pad_repeat", Module::Main, Returns::Integer, run_logical_test<PAD_REPEAT>},
     {0x088728B0u, "logical_pad_get_stick", Module::Main, Returns::Nothing, run_logical_stick},
 };
+// The battle moves' own keys need only the four LogicalPad queries (the
+// game reaches them through the pad's vtable, so no corpus change).
+const Override kLogicalQueries[] = {
+    {0x08872740u, "logical_pad_held", Module::Main, Returns::Integer, run_logical_test<PAD_HELD>},
+    {0x0887279Cu, "logical_pad_pressed", Module::Main, Returns::Integer, run_logical_test<PAD_PRESSED>},
+    {0x088727F8u, "logical_pad_released", Module::Main, Returns::Integer, run_logical_test<PAD_RELEASED>},
+    {0x08872854u, "logical_pad_repeat", Module::Main, Returns::Integer, run_logical_test<PAD_REPEAT>},
+};
 
 // The two the port changes. The dead zone's guest-visible behaviour is the
 // game's either way (the port's stick is kept host-side); the walk takes the
@@ -635,6 +661,8 @@ struct Install {
         const bool decompiled = flag("D012_DECOMP_PAD");
         if (decompiled || tracing_calls())
             for (const Override &o : kAccessors) wanted.push_back(o);
+        else if (combo_moves::on())
+            for (const Override &o : kLogicalQueries) wanted.push_back(o);
         if (smooth()) {
             for (const Override &o : kSmooth) wanted.push_back(o);
             std::printf("[pad] smooth stick on: radial dead zone %.2f (D012_NO_SMOOTH_STICK=1 for the game's)\n",

@@ -42,6 +42,7 @@
 //       for four Battle Mode rows).
 #include "d012_training.hpp"
 
+#include "d012_combo_moves.hpp"
 #include "d012_decomp_harness.hpp"
 #include "d012_input.hpp"
 #include "d012_versus.hpp"
@@ -2019,9 +2020,11 @@ void read_display(const psprecomp::GuestMemory &m, const State &t, std::uint32_t
     }
     if (gathering) {
         const input::Pad &p1 = input::current().player1;
-        add_input(d.lines[0], d.buttons[0], stick_dir(p1.buttons, p1.lx, p1.ly), p1.buttons);
+        // A move key's own bit shows as the two buttons it stands for (d012_combo_moves.hpp).
+        add_input(d.lines[0], d.buttons[0], stick_dir(p1.buttons, p1.lx, p1.ly), combo_moves::as_buttons(p1.buttons));
         if (t.fed) {
-            add_input(d.lines[1], d.buttons[1], stick_dir(t.fed_buttons, t.fed_lx, t.fed_ly), t.fed_buttons);
+            add_input(d.lines[1], d.buttons[1], stick_dir(t.fed_buttons, t.fed_lx, t.fed_ly),
+                      combo_moves::as_buttons(t.fed_buttons));
         } else {
             d.lines[1].clear();
             d.buttons[1] = 0u;

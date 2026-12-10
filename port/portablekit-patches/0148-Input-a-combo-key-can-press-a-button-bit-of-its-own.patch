@@ -1,0 +1,121 @@
+From ef36d67acadb468e0b1e3a931690a03491853f0e Mon Sep 17 00:00:00 2001
+From: VCKing101 <59761021+VCKing101@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 21:22:23 +1030
+Subject: [PATCH] Input: a combo key can press a button bit of its own
+
+ComboControl::own_bit: a SceCtrlButtons bit the game never reads, which
+the combo's key presses in place of its two buttons. A port that makes
+the move from that bit itself (by answering the game's pad queries) gets
+a key that is the move and nothing else: the game's menus never see the
+buttons, so a stray key press no longer confirms, goes back or opens a
+screen. A combo with no own bit presses its buttons as before.
+
+combo_presses(combo) says what a combo's key presses; combo_buttons()
+uses it for the keyboard, and the touch controls' combo buttons now go
+through it too (the touch layout keeps the PSP's 16 bits, so a combo with
+an own bit adds it where the pad is read). <prefix>_COMBOS_AS_BUTTONS=1
+makes every key press its buttons again.
+
+Checked on Windows with Dissidia 012, scripted: each of the six keys
+pressed only its own bit, menus did not move, and the port's moves came
+out as the two buttons make them on a pad; with the switch set, the dodge
+key confirmed a menu again. The touch controls were not run.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ host/gpu/vulkan_renderer.cpp | 16 +++++++++++++---
+ host/profile.cpp             |  7 ++++++-
+ host/profile.hpp             | 12 +++++++++++-
+ 3 files changed, 30 insertions(+), 5 deletions(-)
+
+diff --git a/host/gpu/vulkan_renderer.cpp b/host/gpu/vulkan_renderer.cpp
+index 22241f3..2ea3903 100644
+--- a/host/gpu/vulkan_renderer.cpp
++++ b/host/gpu/vulkan_renderer.cpp
+@@ -1355,11 +1355,16 @@ struct VulkanRenderer::Impl {
+         insets.right += margin;
+         insets.bottom += margin;
+         // A button for each of the game's moves made from two buttons
+-        // together (GameProfile::combos).
++        // together (GameProfile::combos). The layout holds the PSP's 16
++        // buttons; a combo's own bit, past them, is added where the pad is
++        // read (combo_buttons).
+         std::array<std::uint16_t, input::touch::kMaxCombos> combos{};
+         std::size_t combo_count = 0;
+-        for (const ComboControl &combo : portablekit::game().combos)
+-            if (combo_count < combos.size()) combos[combo_count++] = static_cast<std::uint16_t>(combo.buttons);
++        for (const ComboControl &combo : portablekit::game().combos) {
++            const std::uint32_t presses = portablekit::combo_presses(combo);
++            if (combo_count < combos.size())
++                combos[combo_count++] = presses <= 0xFFFFu ? static_cast<std::uint16_t>(presses) : 0u;
++        }
+         touch.set_layout(input::touch::make_layout(
+             static_cast<float>(width), static_cast<float>(height), insets, size, dpad,
+             (portablekit::active_extra_buttons() & (input::kExtraL2 | input::kExtraR2)) != 0u,
+@@ -8187,6 +8192,11 @@ void VulkanRenderer::Impl::sample_pad(bool focused) {
+     // So do the on-screen controls.
+     if (impl_->touch_visible) {
+         pad.buttons |= impl_->touch.buttons();
++        // The combo buttons held, with their own bits (the layout's 16 cannot hold them).
++        std::uint32_t touched_combos = 0u;
++        for (std::size_t i = 0; i < input::touch::kMaxCombos; ++i)
++            if (impl_->touch.combo_held(i)) touched_combos |= 1u << i;
++        pad.buttons |= portablekit::combo_buttons(touched_combos);
+         pad.extra |= impl_->touch.extra();
+         // The on-screen stick moves in a circle too.
+         const input::touch::Point touched = impl_->touch.stick();
+diff --git a/host/profile.cpp b/host/profile.cpp
+index b29606a..06daa71 100644
+--- a/host/profile.cpp
++++ b/host/profile.cpp
+@@ -32,11 +32,16 @@ const ComboControl *combo_control(input::Action action) {
+     return &combos[index];
+ }
+ 
++std::uint32_t combo_presses(const ComboControl &combo) {
++    static const bool as_buttons = env_set("COMBOS_AS_BUTTONS");
++    return combo.own_bit != 0u && !as_buttons ? combo.own_bit : combo.buttons;
++}
++
+ std::uint32_t combo_buttons(std::uint32_t combos) {
+     std::uint32_t buttons = 0u;
+     for (std::size_t i = 0; i < input::kCombos && combos != 0u; ++i, combos >>= 1u)
+         if ((combos & 1u) != 0u)
+-            if (const ComboControl *combo = combo_control(input::combo_action(i))) buttons |= combo->buttons;
++            if (const ComboControl *combo = combo_control(input::combo_action(i))) buttons |= combo_presses(*combo);
+     return buttons;
+ }
+ 
+diff --git a/host/profile.hpp b/host/profile.hpp
+index ce2876c..272153e 100644
+--- a/host/profile.hpp
++++ b/host/profile.hpp
+@@ -63,6 +63,12 @@ struct ComboControl {
+     std::uint32_t buttons;   // the PSP buttons it presses, as SceCtrlButtons bits
+     input::Binding first{};  // what presses it until the player says otherwise
+     input::Binding second{};
++    // A button bit of its own that the key presses in place of `buttons`, for
++    // a port that makes the move from it itself: one of the SceCtrlButtons
++    // bits the game never reads, so its menus never see R or cross from the
++    // key. 0: the key presses `buttons`. With <prefix>_COMBOS_AS_BUTTONS set,
++    // every key presses its `buttons` instead.
++    std::uint32_t own_bit{};
+ };
+ 
+ // A game played by tilting its world (LocoRoco tilts with L and R): what the
+@@ -624,7 +630,11 @@ void set_active_region_release(const RegionRelease *release);
+ // The game's combo a combo action stands for (GameProfile::combos), or null:
+ // not a combo action, or one the game does not name.
+ [[nodiscard]] const ComboControl *combo_control(input::Action action);
+-// The PSP buttons the combo actions in `combos` (input::PadInput::combos) press.
++// What a combo's key presses: its own bit, or its PSP buttons when it has
++// none or <prefix>_COMBOS_AS_BUTTONS is set.
++[[nodiscard]] std::uint32_t combo_presses(const ComboControl &combo);
++// What the combo actions in `combos` (input::PadInput::combos) press, each as
++// combo_presses says.
+ [[nodiscard]] std::uint32_t combo_buttons(std::uint32_t combos);
+ 
+ // getenv("<env_prefix>_" + name), so host code names the variable without the
+-- 
+2.53.0.windows.1
+

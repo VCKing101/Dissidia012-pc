@@ -16,6 +16,7 @@
 #include "d012_bloom.hpp"
 #include "d012_button_prompts.hpp"
 #include "d012_cheats.hpp"
+#include "d012_combo_moves.hpp"
 #include "d012_disc_mod.hpp"
 #include "d012_hle.hpp"
 #include "d012_no_window.hpp"
@@ -223,15 +224,20 @@ constexpr SharpTexture kSharpTextures[] = {
 
 // Battle moves made from two buttons together, one key each (Controls >
 // Keyboard and mouse): the dodge, dash, EX Mode, summon and the two assists.
-constexpr std::uint32_t kL = 0x0100u, kR = 0x0200u, kTriangle = 0x1000u, kCircle = 0x2000u, kCross = 0x4000u,
-                        kSquare = 0x8000u;
+// Each key presses a bit of its own that the port turns into the move, so
+// the game's menus never see R, L or a face button from it
+// (d012_combo_moves.hpp).
+constexpr ComboControl combo(std::size_t i, const char *label, input::Binding key) {
+    const d012::combo_moves::Move &move = d012::combo_moves::kMoves[i];
+    return {move.key, label, move.buttons, key, input::kNone, move.own_bit};
+}
 constexpr ComboControl kCombos[] = {
-    {"dodge", "Dodge (R + ×)", kR | kCross, input::key(6)},                  // C
-    {"dash", "Dash (R + △)", kR | kTriangle, input::key(21)},                // R
-    {"ex_mode", "EX Mode (R + □)", kR | kSquare, input::key(10)},            // G
-    {"summon", "Summon (R + ○)", kR | kCircle, input::key(25)},              // V
-    {"brave_assist", "Brave assist (L + ○)", kL | kCircle, input::key(29)},  // Z
-    {"hp_assist", "HP assist (L + □)", kL | kSquare, input::key(27)},        // X
+    combo(0, "Dodge (R + ×)", input::key(6)),          // C
+    combo(1, "Dash (R + △)", input::key(21)),          // R
+    combo(2, "EX Mode (R + □)", input::key(10)),       // G
+    combo(3, "Summon (R + ○)", input::key(25)),        // V
+    combo(4, "Brave assist (L + ○)", input::key(29)),  // Z
+    combo(5, "HP assist (L + □)", input::key(27)),     // X
 };
 
 // The mouse wheel moves through the game's lists, as D-pad up and down.

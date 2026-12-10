@@ -31,8 +31,14 @@ namespace d012::replay {
 
 // The dead-zone routine (main 0x08872138) is about to read the stick bytes at
 // `in` for the raw pad whose stick vector is `out`. While the game records a
-// battle, the bytes go into that fighter's slot at the recorder's clock.
-void dead_zone_call(Guest *g, gaddr out, gaddr in);
+// battle, the bytes go into that fighter's slot at the recorder's clock, and
+// the battle moves the poll's button word holds by their own keys
+// (d012_combo_moves.hpp) into its moves slot. While a saved replay plays with
+// its track, returns the own bits of the moves the track holds for that
+// fighter's frame: the routine's caller (main 0x08871E24) ORs what it returns
+// into the poll's button word, so they reach the raw pad as they did when the
+// battle was fought. 0 otherwise.
+[[nodiscard]] std::uint32_t dead_zone_call(Guest *g, gaddr out, gaddr in);
 
 // A battle camera the port drives took its input (d012_camera.cpp,
 // camera_stick): `owner` is the camera's owner (CAM_OWNER), `input` whether

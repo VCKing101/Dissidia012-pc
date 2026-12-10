@@ -16,6 +16,7 @@
 #include "d012_battle_cheat_codes.hpp"
 #include "d012_battle_relay.hpp"
 #include "d012_battle_report.hpp"
+#include "d012_combo_moves.hpp"
 #include "d012_data_install_rules.hpp"
 #include "d012_discord_rules.hpp"
 #include "d012_dlc_packs_plan.hpp"
@@ -3621,6 +3622,13 @@ void same_track(const d012::replay::Track &got, const d012::replay::Track &want,
         std::vector<d012::replay::CameraSlot> cameras = want.cameras[i];
         cameras.resize(want.frames);
         expect(got.cameras[i] == cameras, what + ": camera stream " + std::to_string(i));
+        // Moves only in a track with a move (format 2), padded the same way.
+        std::vector<d012::replay::MoveSlot> moves;
+        if (d012::replay::has_moves(want)) {
+            moves = want.moves[i];
+            moves.resize(want.frames);
+        }
+        expect(got.moves[i] == moves, what + ": moves stream " + std::to_string(i));
     }
 }
 
@@ -3633,6 +3641,50 @@ std::vector<std::uint8_t> with_frames(std::vector<std::uint8_t> bytes, std::uint
 }
 
 } // namespace replay_test
+
+// The battle moves' own keys (d012_combo_moves.hpp).
+void test_combo_moves() {
+    using namespace d012::combo_moves;
+    std::uint32_t all = 0u;
+    for (const Move &m : kMoves) {
+        expect((all & m.own_bit) == 0u && (m.own_bit & (m.own_bit - 1u)) == 0u, std::string("combo moves: ") + m.key +
+                                                                                    " has a bit of its own");
+        all |= m.own_bit;
+    }
+    // The PSP's buttons stop at 0x02000000 (the Memory Stick).
+    expect(all == kOwnBits && (kOwnBits & 0x03FFFFFFu) == 0u, "combo moves: the own bits are none of the PSP's");
+    expect(moves_of(kMoves[0].own_bit | kMoves[5].own_bit | kR | kCross) == 0x21u && bits_of(0x21u) == (kMoves[0].own_bit | kMoves[5].own_bit),
+           "combo moves: a frame's moves round trip, buttons left out");
+
+    // Table B's rows for R, L and the face buttons (docs/research/pad-module.md 3.2).
+    const Row rows[] = {
+        {kR | kCross, std::uint64_t{0x10} << 32},       // dodge
+        {kR | kTriangle, std::uint64_t{0x80} << 32},    // dash
+        {kR | kSquare, std::uint64_t{0x100} << 32},     // EX Mode
+        {kR | kCircle, std::uint64_t{0x40} << 32},      // summon
+        {kL | kCircle, std::uint64_t{0x40000} << 32},   // Brave assist
+        {kL | kSquare, std::uint64_t{0x80000} << 32},   // HP assist
+        {kR, std::uint64_t{0x20} << 32},                // block
+        {kCross, 0x00100000u | std::uint64_t{0x8} << 32},
+        {kCircle, std::uint64_t{0x1} << 32},
+        {kSquare, std::uint64_t{0x2} << 32},
+        {kTriangle, std::uint64_t{0x4} << 32},
+        {kL, std::uint64_t{0x400} << 32},
+    };
+    expect(translate(rows, kR | kCross) == (std::uint64_t{0x10 | 0x20 | 0x8} << 32 | 0x00100000u),
+           "combo moves: R and cross held give the dodge, the block and cross's bits");
+    expect(together_only(rows, kR | kCross) == std::uint64_t{0x10} << 32,
+           "combo moves: the dodge's key gives the dodge alone");
+    const std::uint64_t want[] = {0x10, 0x80, 0x100, 0x40, 0x40000, 0x80000};
+    for (std::size_t i = 0; i < kMoves.size(); ++i)
+        expect(together_only(rows, kMoves[i].buttons) == want[i] << 32,
+               std::string("combo moves: ") + kMoves[i].key + "'s key gives its move alone");
+    // A row of two that also gives a bit one of them gives alone: not the key's.
+    const Row overlap[] = {{kR | kCross, std::uint64_t{0x30} << 32}, {kR, std::uint64_t{0x20} << 32}};
+    expect(together_only(overlap, kR | kCross) == std::uint64_t{0x10} << 32,
+           "combo moves: a bit R gives alone is left out");
+    expect(together_only(std::span<const Row>(), kR | kCross) == 0u, "combo moves: no table, no move");
+}
 
 void test_replay_track() {
     using namespace d012::replay;
@@ -3764,6 +3816,38 @@ void test_replay_track() {
     Track empty;
     const DecodeResult none = decode(encode(empty));
     expect(none.status == Decoded::Ok && none.track.frames == 0u, "replay track: a track of no frames round trips");
+
+    // The battle moves' own keys (d012_combo_moves.hpp): format 2 only with a move.
+    expect(bytes[4] == 1u && !has_moves(t), "replay track: a track without a move is still format 1, for 0.10's copies");
+    Track moved = t;
+    moved.moves[1].assign(20u, MoveSlot{});
+    moved.moves[1][17].moves = 0x01u;  // a dodge
+    moved.moves[1][18].moves = 0x01u;
+    moved.moves[1][19].moves = 0x05u;  // and EX Mode
+    expect(has_moves(moved) && needed(moved, why) && why.find("fighter 1") != std::string::npos &&
+               why.find("frame 17") != std::string::npos,
+           "replay track: a move by its own key needs the track (" + why + ")");
+    const std::vector<std::uint8_t> moved_bytes = encode(moved);
+    expect(moved_bytes[4] == 2u, "replay track: a track with a move is format 2");
+    const DecodeResult moved_back = decode(moved_bytes);
+    expect(moved_back.status == Decoded::Ok, "replay track: format 2 decodes (" + moved_back.reason + ")");
+    replay_test::same_track(moved_back.track, moved, "replay track: moves round trip");
+    expect(moved_back.track.moves[0].size() == t.frames && moved_back.track.moves[0][3].moves == 0u,
+           "replay track: a fighter without a move gets a stream of none");
+    Track late = moved;
+    late.moves[1].assign(40u, MoveSlot{});
+    late.moves[1][38].moves = 0x02u;  // past the replay's 35 frames
+    expect(!has_moves(late) && encode(late)[4] == 1u, "replay track: a move past the replay's end is not one");
+    std::vector<std::uint8_t> moved_newer = moved_bytes;
+    moved_newer[4] = static_cast<std::uint8_t>(kFormatVersion + 1u);
+    expect(decode(moved_newer).status == Decoded::Newer, "replay track: a format past 2 is refused as newer");
+    std::vector<std::uint8_t> as_old = moved_bytes;
+    as_old[4] = 1u;
+    replay_test::put32(as_old, as_old.size() - 4u,
+                       crc32(std::span<const std::uint8_t>(as_old.data(), as_old.size() - 4u)));
+    const DecodeResult old_read = decode(as_old);
+    expect(old_read.status == Decoded::Broken && old_read.reason.find("after the last stream") != std::string::npos,
+           "replay track: format 1 does not read format 2's streams (" + old_read.reason + ")");
 
     // The key: what Camera Edit and Save data change is left out.
     const auto key = native_key(nat);
@@ -4052,6 +4136,7 @@ int main(int argc, char **argv) {
     test_original_moves();
     test_original_moves_looks();
     test_manikin_look();
+    test_combo_moves();
     test_replay_track();
     test_labyrinth_rules();
     if (g_failures == 0) std::cout << "all passed\n";
