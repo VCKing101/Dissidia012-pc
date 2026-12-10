@@ -176,6 +176,13 @@ struct State {
     gaddr chase_lines_system = 0;
     std::array<std::array<std::uint8_t, 0x40>, 3> chase_lines_saved{};
     std::uint16_t chase_lines_flags = 0;
+    // The matrices of the effects on the camera moved for view 2
+    // (camera_effects_view2): where, what was there, and what was put there.
+    struct MovedMatrix {
+        gaddr at = 0;
+        std::array<std::uint8_t, 0x40> was{}, now{};
+    };
+    std::vector<MovedMatrix> camera_effects_moved;
     // The freerun markers' nodes a view draws without (markers_hide): each
     // node and its flags to put back.
     std::vector<std::pair<gaddr, std::uint16_t>> markers_hidden;
@@ -397,9 +404,9 @@ gaddr chase_lines(Guest *g) {
     return manager != 0u ? g_ld32(g, manager + 0x0Cu) : 0u;
 }
 
-// The effect's particle system, when its two matrices are at the instance's
-// place; otherwise 0, and the lines are left alone.
-gaddr chase_lines_system(Guest *g, gaddr effect) {
+// An effect's particle system, when its two matrices are at the instance's
+// place; otherwise 0, and the effect is left alone.
+gaddr placed_system(Guest *g, gaddr effect) {
     const gaddr list = g_ld32(g, effect + 0xCCu);
     const gaddr system = list != 0u ? g_ld32(g, list + 0x10u) : 0u;
     if (system == 0u || g_ld8(g, system) != 0x65u) return 0u;
@@ -428,7 +435,7 @@ void chase_lines_back(Guest *g) {
 // Keeps what a view changes, to put back after it.
 gaddr chase_lines_keep(Guest *g, gaddr effect) {
     State &s = state();
-    const gaddr system = chase_lines_system(g, effect);
+    const gaddr system = placed_system(g, effect);
     if (system == 0u) return 0u;
     const auto matrices = chase_lines_matrices(effect, system);
     for (std::size_t i = 0; i < matrices.size(); ++i)
@@ -464,6 +471,37 @@ std::array<std::array<float, 3>, 3> camera_axes(const std::uint8_t *view) {
     return {right, cross(right, forward), forward};
 }
 
+// From one camera to another (a view's eye, look-at and up, as camera_axes
+// takes them): a world matrix (rows the axes and then the place) moved to the
+// same place and turn in front of the second camera as it had in front of
+// the first.
+struct ViewMove {
+    std::array<std::array<float, 3>, 3> from, to;
+    float eye1[3], eye2[3];
+    ViewMove(const std::uint8_t *view1, const std::uint8_t *view2)
+        : from(camera_axes(view1)), to(camera_axes(view2)) {
+        std::memcpy(eye1, view1 + 0x40u, 12u);
+        std::memcpy(eye2, view2 + 0x40u, 12u);
+    }
+    void turn(const float *v, float *out) const {
+        for (int k = 0; k < 3; ++k) out[k] = 0.0f;
+        for (int a = 0; a < 3; ++a) {
+            const float along = v[0] * from[a][0] + v[1] * from[a][1] + v[2] * from[a][2];
+            for (int k = 0; k < 3; ++k) out[k] += along * to[a][k];
+        }
+    }
+    void apply(const float *world, float *moved) const {
+        for (int row = 0; row < 3; ++row) {
+            turn(world + row * 4, moved + row * 4);
+            moved[row * 4 + 3] = world[row * 4 + 3];
+        }
+        const float off[3] = {world[12] - eye1[0], world[13] - eye1[1], world[14] - eye1[2]};
+        turn(off, moved + 12);
+        for (int k = 0; k < 3; ++k) moved[12 + k] += eye2[k];
+        moved[15] = world[15];
+    }
+};
+
 // Before player 1's view: the lines left out of it in player 2's chase. Only
 // when the last frame was split, as a chase's frames are.
 void chase_lines_view1(Guest *g) {
@@ -484,30 +522,12 @@ void chase_lines_view2(Guest *g, const std::uint8_t *view1, gaddr manager) {
         chase_lines_hide(g, system);
         return;
     }
-    const auto from = camera_axes(view1);
-    const auto to = camera_axes(static_cast<const std::uint8_t *>(g_ptr(g, manager, 0x70u)));
-    const auto turn = [&](const float *v, float *out) {
-        for (int k = 0; k < 3; ++k) out[k] = 0.0f;
-        for (int a = 0; a < 3; ++a) {
-            const float along = v[0] * from[a][0] + v[1] * from[a][1] + v[2] * from[a][2];
-            for (int k = 0; k < 3; ++k) out[k] += along * to[a][k];
-        }
-    };
-    float eye1[3], eye2[3];
-    std::memcpy(eye1, view1 + 0x40u, 12u);
-    std::memcpy(eye2, g_ptr(g, manager + 0x40u, 12u), 12u);
+    const ViewMove move(view1, static_cast<const std::uint8_t *>(g_ptr(g, manager, 0x70u)));
     const auto matrices = chase_lines_matrices(effect, system);
     for (std::size_t i = 0; i < matrices.size(); ++i) {
         float world[16], moved[16];
         std::memcpy(world, state().chase_lines_saved[i].data(), 0x40u);
-        for (int row = 0; row < 3; ++row) {
-            turn(world + row * 4, moved + row * 4);
-            moved[row * 4 + 3] = world[row * 4 + 3];
-        }
-        const float off[3] = {world[12] - eye1[0], world[13] - eye1[1], world[14] - eye1[2]};
-        turn(off, moved + 12);
-        for (int k = 0; k < 3; ++k) moved[12 + k] += eye2[k];
-        moved[15] = world[15];
+        move.apply(world, moved);
         std::memcpy(g_ptr(g, matrices[i], 0x40u), moved, 0x40u);
     }
 }
@@ -562,6 +582,9 @@ bool markers_off() {
 }
 
 bool guest_ram(gaddr address) { return address >= 0x08800000u && address < 0x0A000000u; }
+// The same with the 64 MiB the profile gives the game (d012_profile.cpp): the
+// effect manager's objects, for one, are above 0x0A000000.
+bool guest_ram64(gaddr address) { return address >= 0x08800000u && address < 0x0C000000u; }
 
 // An effect's nodes in the effect library: its library object at +0xCC (as
 // the chase lines' and main 0x088A6CB8's), whose +0x10 is the root node.
@@ -1045,6 +1068,68 @@ bool effect_given_back(Guest *g, gaddr effect) {
     for (std::int32_t i = 0; i < count; ++i)
         if (g_ld32(g, base + 0xA000u + 4u * static_cast<std::uint32_t>(i)) == effect) return true;
     return false;
+}
+
+// The effects on the camera. An effect can hang from the effect library's
+// camera anchor (handle +0xD0, an object of class main 0x089CB1B0, whose
+// matrix, main 0x088A81A8, is the inverse of the effect camera's view): the
+// effect manager's update places it each frame in front of the camera it
+// holds then, player 1's. Army of One (Lightning's Ravager Brave attack) is
+// one: long golden ribbons 2.4 units straight ahead of the camera, a soft
+// glow along the top and bottom of the screen. Drawn again through player
+// 2's camera, player 2's half had no glow, only the ribbons as thin lines far
+// off, in front of player 1's camera (issue 35). Now, before view 2, each live
+// effect on the camera anchor is moved the way the chase lines are (its world
+// matrix and its particle system's two copies) to the same place and turn in
+// front of player 2's camera, and put back after the view. The chase lines
+// keep their own rule (chase_lines_view2). D012_SPLIT_CAMERA_EFFECTS=0 leaves
+// the effects where the update put them.
+constexpr std::uint32_t kEffectCameraAnchorClass = 0x089CB1B0u;
+
+bool camera_effects_on() {
+    static const bool on = [] {
+        const char *text = std::getenv("D012_SPLIT_CAMERA_EFFECTS");
+        return text == nullptr || std::strcmp(text, "0") != 0;
+    }();
+    return on;
+}
+
+void camera_effects_view2(Guest *g, const std::uint8_t *view1, gaddr manager) {
+    State &s = state();
+    s.camera_effects_moved.clear();
+    if (!camera_effects_on() || g_ld32(g, 0x089D6D94u) != 0u) return;  // handles from a heap
+    const gaddr base = g_ld32(g, 0x09B4D434u);
+    if (!guest_ram64(base)) return;
+    const gaddr chase = chase_lines(g);
+    const ViewMove move(view1, static_cast<const std::uint8_t *>(g_ptr(g, manager, 0x70u)));
+    for (std::uint32_t i = 0; i < 64u; ++i) {
+        const gaddr effect = base + i * 0x280u;
+        if (effect == chase || (g_ld32(g, effect + 0xDCu) & 1u) == 0u) continue;
+        const gaddr anchor = g_ld32(g, effect + 0xD0u);
+        if (!guest_ram64(anchor) || g_ld32(g, anchor + 0x2Cu) != kEffectCameraAnchorClass) continue;
+        const gaddr system = placed_system(g, effect);
+        if (system == 0u || effect_given_back(g, effect)) continue;
+        for (const gaddr at : chase_lines_matrices(effect, system)) {
+            State::MovedMatrix m;
+            m.at = at;
+            std::memcpy(m.was.data(), g_ptr(g, at, 0x40u), 0x40u);
+            float world[16], moved[16];
+            std::memcpy(world, m.was.data(), 0x40u);
+            move.apply(world, moved);
+            std::memcpy(m.now.data(), moved, 0x40u);
+            std::memcpy(g_ptr(g, at, 0x40u), moved, 0x40u);
+            s.camera_effects_moved.push_back(m);
+        }
+    }
+}
+
+// Each moved matrix put back, unless something has written it since.
+void camera_effects_back(Guest *g) {
+    State &s = state();
+    for (auto it = s.camera_effects_moved.rbegin(); it != s.camera_effects_moved.rend(); ++it)
+        if (std::memcmp(g_ptr(g, it->at, 0x40u), it->now.data(), 0x40u) == 0)
+            std::memcpy(g_ptr(g, it->at, 0x40u), it->was.data(), 0x40u);
+    s.camera_effects_moved.clear();
 }
 
 // Why the arrows' effect a fighter holds is no longer its own, or nullptr.
@@ -1658,6 +1743,152 @@ void banner2_check_end(Guest *g) {
         return;
     }
     if (g_ld32(g, burst + kBurstRunning) == 0u) free_banner2(g);
+}
+
+// Each split task: where both players' banners are, for their 1P / 2P tags
+// (d012_versus.cpp, issue 37). The update puts each banner's text on its bar
+// (battle 0x08A3DCD4): the text gets the bar's place through main 0x0887B778
+// (+0x14 and +0x16, the PSP's pixels) and its colour through main 0x0887B828
+// (+0x0C, alpha in the top byte), and is marked as on the bar (+0x10 bit
+// 0x8000). A bar that has closed (+0x20 bit 0x20) is freed at the next update.
+void note_banner_places(Guest *g) {
+    const State &s = state();
+    versus::BurstBanner banners[2];
+    const gaddr burst = g_ld32(g, kBurstObject);
+    if (guest_ram64(burst) && g_ld32(g, burst + kBurstRunning) != 0u) {
+        const auto read = [&](gaddr bar, gaddr text, versus::BurstBanner &out) {
+            if (!guest_ram64(bar) || !guest_ram64(text)) return;
+            if ((g_ld16s(g, bar + 0x20u) & 0x20) != 0 || (g_ld32(g, text + 0x10u) & 0x8000u) == 0u) return;
+            out.x = static_cast<float>(g_ld16s(g, text + 0x14u));
+            out.y = static_cast<float>(g_ld16s(g, text + 0x16u));
+            out.alpha = static_cast<float>(g_ld32(g, text + 0x0Cu) >> 24u) / 255.0f;
+        };
+        read(g_ld32(g, burst + kBurstBar), g_ld32(g, burst + kBurstText), banners[0]);
+        if (s.banner2_burst == burst) read(s.banner2_bar, s.banner2_text, banners[1]);
+        static std::uint32_t frames = 0;
+        if (trace_banners() && (banners[0].alpha > 0.0f || banners[1].alpha > 0.0f) && frames++ % 10u == 0u)
+            std::printf("[banner] places: player 1's (%.0f, %.0f) alpha %.2f, player 2's (%.0f, %.0f) alpha %.2f\n",
+                        banners[0].x, banners[0].y, banners[0].alpha, banners[1].x, banners[1].y, banners[1].alpha);
+    }
+    versus::note_burst_banners(banners[0], banners[1]);
+}
+
+// Player 2's banner in red (issue 37). The bar is gradient quads from the
+// burst layout's pictures, each a texture rectangle and four ABGR vertex
+// colours, blue; both banners draw the same pictures. A layout list's draw
+// (main 0x088D16F4: context, &list) goes holder by holder (a layout
+// instance; the burst's holds both bars). For each, it walks each element's
+// animation nodes (main 0x088DBE64: holder, animation, ..., element; called
+// from 0x088D1874; returns the element's vertex count) into draw entries, takes
+// one vertex buffer for all of them, writes each entry's quads (16-byte
+// vertices: UV, colour at +4, position) and draws them in batches with
+// sceGuDrawArrayN (main 0x089A05F0: prim, vtype, 4, quads, 0, vertices). The
+// colours are the pictures' scaled by the element's, so no element colour can
+// make blue red. Instead the walk counts the vertices of the elements before
+// player 2's bar and of the bar itself, the holder's first batch gives the
+// buffer, and before each batch goes to the GE, the bar's vertices in it take
+// their colour with the hue turned 130 degrees: the bar's blue becomes the red
+// of the 2P tag. D012_BURST_BANNER_RED=0 leaves player 2's bar blue.
+constexpr std::uint32_t kLayoutWalk = 0x088DBE64u;
+constexpr std::uint32_t kLayoutWalkFromDraw = 0x088D1874u;
+constexpr std::uint32_t kGuDrawArrayN = 0x089A05F0u;
+constexpr std::uint32_t kLayoutDraw = 0x088D16F4u;
+constexpr std::uint32_t kLayoutDrawEnd = 0x088D2980u;
+constexpr float kBanner2Turn = 130.0f;
+
+// Player 2's bar's vertices in the holder the layout draw is on.
+struct Bar2Vertices {
+    gaddr holder = 0;           // the holder whose elements were walked last
+    std::uint32_t walked = 0;   // vertices of its elements walked so far
+    std::uint32_t before = 0;   // of those, the ones before player 2's bar
+    std::uint32_t count = 0;    // player 2's bar's; 0 while the bar is not in this holder
+    gaddr buffer = 0;           // the holder's vertex buffer, from its first batch; set, the
+                                // holder is drawn and the next walk starts another
+};
+Bar2Vertices &bar2_vertices() {
+    static Bar2Vertices b;
+    return b;
+}
+
+bool banner_red_on() {
+    static const bool on = [] {
+        const char *text = std::getenv("D012_BURST_BANNER_RED");
+        return text == nullptr || std::strcmp(text, "0") != 0;
+    }();
+    return on;
+}
+
+// An ABGR colour with its hue turned by `degrees`, its saturation, brightness
+// and alpha kept.
+std::uint32_t hue_turned(std::uint32_t abgr, float degrees) {
+    const float r = static_cast<float>(abgr & 0xFFu), gr = static_cast<float>((abgr >> 8u) & 0xFFu),
+                b = static_cast<float>((abgr >> 16u) & 0xFFu);
+    const float high = std::max({r, gr, b}), low = std::min({r, gr, b}), span = high - low;
+    if (span <= 0.0f) return abgr;
+    float hue = high == r ? 60.0f * std::fmod((gr - b) / span, 6.0f)
+                          : high == gr ? 60.0f * ((b - r) / span + 2.0f) : 60.0f * ((r - gr) / span + 4.0f);
+    hue = std::fmod(hue + degrees + 720.0f, 360.0f);
+    const float c = span, x = c * (1.0f - std::fabs(std::fmod(hue / 60.0f, 2.0f) - 1.0f));
+    float out[3];
+    switch (static_cast<int>(hue / 60.0f) % 6) {
+    case 0: out[0] = c, out[1] = x, out[2] = 0.0f; break;
+    case 1: out[0] = x, out[1] = c, out[2] = 0.0f; break;
+    case 2: out[0] = 0.0f, out[1] = c, out[2] = x; break;
+    case 3: out[0] = 0.0f, out[1] = x, out[2] = c; break;
+    case 4: out[0] = x, out[1] = 0.0f, out[2] = c; break;
+    default: out[0] = c, out[1] = 0.0f, out[2] = x; break;
+    }
+    const auto channel = [&](float v) {
+        return static_cast<std::uint32_t>(std::clamp(std::lround(v + low), 0L, 255L));
+    };
+    return (abgr & 0xFF000000u) | channel(out[2]) << 16u | channel(out[1]) << 8u | channel(out[0]);
+}
+
+bool banner2_red_now(Guest *g) {
+    const State &s = state();
+    return banner_red_on() && versus::active() && s.banner2_bar != 0u && s.banner2_burst == g_ld32(g, kBurstObject);
+}
+
+void run_layout_walk(Guest *g, const decomp::CallState &in, GuestRegs &out) {
+    GuestRegs regs{};
+    for (int i = 0; i < 8; ++i) regs.a[i] = in.gpr[4 + i];
+    for (int i = 0; i < 4; ++i) regs.f[i] = in.fpr[12 + i];
+    decomp::call_original(g, kLayoutWalk, regs);
+    out.v0 = regs.v0;
+    if (in.gpr[31] != kLayoutWalkFromDraw) return;  // a nested animation's walk
+    Bar2Vertices &b = bar2_vertices();
+    if (in.gpr[4] != b.holder || b.buffer != 0u) b = Bar2Vertices{in.gpr[4]};
+    if (in.gpr[7] == state().banner2_bar && banner2_red_now(g)) {
+        b.before = b.walked;
+        b.count = regs.v0;
+    }
+    b.walked += regs.v0;
+}
+
+void run_gu_draw_array_n(Guest *g, const decomp::CallState &in, GuestRegs &out) {
+    GuestRegs regs{};
+    for (int i = 0; i < 8; ++i) regs.a[i] = in.gpr[4 + i];
+    Bar2Vertices &b = bar2_vertices();
+    const std::uint32_t ra = in.gpr[31];
+    if (ra > kLayoutDraw && ra < kLayoutDrawEnd && in.gpr[5] == 0x0080011Eu && in.gpr[6] == 4u &&
+        b.buffer == 0u)
+        b.buffer = in.gpr[9];
+    if (b.count != 0u && ra > kLayoutDraw && ra < kLayoutDrawEnd && in.gpr[5] == 0x0080011Eu && in.gpr[6] == 4u) {
+        const gaddr vertices = in.gpr[9];
+        const gaddr from = std::max(vertices, b.buffer + b.before * 16u);
+        const gaddr to = std::min(vertices + in.gpr[7] * 4u * 16u, b.buffer + (b.before + b.count) * 16u);
+        for (gaddr v = from; v < to; v += 16u) g_st32(g, v + 4u, hue_turned(g_ld32(g, v + 4u), kBanner2Turn));
+        static std::uint32_t lines = 0;
+        if (trace_banners() && lines < 40u) {
+            ++lines;
+            std::printf("[banner] holder %08X batch %08X (%u quads): player 2's bar's vertices %u..%u of %u, %d "
+                        "turned red\n",
+                        b.holder, vertices, in.gpr[7], b.before, b.before + b.count, b.walked,
+                        to > from ? static_cast<int>((to - from) / 16u) : 0);
+        }
+    }
+    decomp::call_original(g, kGuDrawArrayN, regs);
+    out.v0 = regs.v0;
 }
 
 // battle 0x08A3FE10 (object): the EX Burst object's update. Player 2's text
@@ -2354,6 +2585,129 @@ void fighter_fade_back(Guest *g, const FighterFadeSaved &saved) {
     }
 }
 
+// ---- The screen copy that refraction effects bend (issue 35) ---------------
+//
+// The effect manager (*0x089D6D80) keeps half-size copies of the screen in a
+// capture object, *(*(manager + 8) + 0x14): two 256x128 5551 buffers, back to
+// back in VRAM (main 0x08941710 gives them to main 0x08973600). Its
+// CaptureBefore task (main 0x088A5D38 -> 0x089736B4) copies the screen into
+// +0x08 before the effects are drawn; CaptureAfter (main 0x088A5D58 ->
+// 0x089736E4) copies the finished screen into +0x0C, the picture the next
+// frame's refraction effects bend: Lightning's Water and Army of One, Razor
+// Gale's dome. An effect binds the buffer when it draws (main 0x0897371C: +0x0C,
+// or +0x08 while +0x40 is set). The two views shared +0x0C: view 2's effects
+// bent view 1's picture, copied at the end of the first pass, and view 1's
+// bent view 2's of the frame before, so each half showed the other's scene
+// through the effect (issue 35, Army of One). For the second pass +0x0C points
+// at +0x08: view 2's effects bend view 2's picture of this frame, taken before
+// its effects, and its CaptureAfter writes there, leaving the first pass's copy
+// at +0x0C to view 1. D012_SPLIT_CAPTURE=0: one copy for both views, as before.
+constexpr std::uint32_t kCaptureBefore = 0x08u, kCaptureAfter = 0x0Cu;
+
+struct CaptureSaved {
+    gaddr capture = 0;
+    std::uint32_t after = 0;
+};
+
+gaddr screen_capture(Guest *g) {
+    const gaddr effects = g_ld32(g, kEffectManager);
+    if (!guest_ram64(effects)) return 0u;
+    const gaddr owner = g_ld32(g, effects + 8u);
+    if (!guest_ram64(owner)) return 0u;
+    const gaddr capture = g_ld32(g, owner + 0x14u);
+    return guest_ram64(capture) ? capture : 0u;
+}
+
+CaptureSaved capture_to_view2(Guest *g) {
+    static const bool off = [] {
+        const char *text = std::getenv("D012_SPLIT_CAPTURE");
+        return text != nullptr && std::strcmp(text, "0") == 0;
+    }();
+    if (off) return {};
+    const gaddr capture = screen_capture(g);
+    if (capture == 0u) return {};
+    const std::uint32_t before = g_ld32(g, capture + kCaptureBefore);
+    const std::uint32_t after = g_ld32(g, capture + kCaptureAfter);
+    if (before == 0u || after == 0u || before == after) return {};
+    static bool told = false;
+    if (!told) {
+        told = true;
+        std::printf("[versus] view 2's refraction effects bend view 2's screen copy (0x%08X), view 1's keep 0x%08X\n",
+                    before, after);
+        std::fflush(stdout);
+    }
+    g_st32(g, capture + kCaptureAfter, before);
+    return {capture, after};
+}
+
+void capture_back(Guest *g, const CaptureSaved &saved) {
+    if (saved.capture != 0u) g_st32(g, saved.capture + kCaptureAfter, saved.after);
+}
+
+// The screen-copy draws keep their vertices in two buffers and flip between
+// them after each draw (`index = 1 - index`): main 0x0895BDD4 (Army of One's
+// full-screen strip, its object's index at +0x08), 0x0895C37C (+0x08) and
+// 0x08960478 (+0x18). The texture coordinates are written once a frame, on
+// the update path (slot +0x08 of the effect's class, for the strip
+// 0x0895B98C), into the buffer the index names; the draw runs in each pass.
+// So the second pass drew the other buffer, whose coordinates were never
+// brought up to date: the strip's ran 0 to 1.9 across the screen instead of
+// 0 to 1, a 256-wide copy stretched over view 2's first 256 pixels and
+// nothing beyond. In the second pass the index is turned back for the call,
+// so view 2 draws the buffer view 1 drew, then put back as view 1 left it.
+// The overrides are on the classes' draw slots (+0x10), which the effect
+// library calls through the vtable and which pass the object as *a3: a call
+// from the slot to the draw is inside one 16 KiB unit, which an override of
+// the draw itself would not see. D012_SPLIT_RING=0 leaves it.
+struct RingDraw {
+    gaddr slot;            // the class's draw slot: a0 = *a3, then the draw
+    std::uint32_t index;   // the object's buffer index
+};
+constexpr RingDraw kRingDraws[] = {{0x08959770u, 0x08u}, {0x0895A7B0u, 0x08u}, {0x0895A978u, 0x18u}};
+
+bool ring_fix_on() {
+    static const bool on = [] {
+        const char *v = std::getenv("D012_SPLIT_RING");
+        return v == nullptr || std::strcmp(v, "0") != 0;
+    }();
+    return on;
+}
+
+void run_ring_draw(Guest *g, const decomp::CallState &in, GuestRegs &out, gaddr function,
+                   std::uint32_t index_offset) {
+    GuestRegs regs{};
+    for (int i = 0; i < 8; ++i) regs.a[i] = in.gpr[4 + i];
+    for (int i = 0; i < 4; ++i) regs.f[i] = in.fpr[12 + i];
+    const gaddr object = guest_ram64(in.gpr[7]) ? g_ld32(g, in.gpr[7]) : 0u;
+    const bool turn = state().running && ring_fix_on() && guest_ram64(object);
+    const std::uint32_t index = turn ? g_ld32(g, object + index_offset) : 0u;
+    if (turn && index <= 1u) {
+        static bool told = false;
+        if (!told) {
+            told = true;
+            std::printf("[versus] view 2's screen-copy draws use the vertex buffer view 1 drew (%08X)\n", function);
+            std::fflush(stdout);
+        }
+        g_st32(g, object + index_offset, 1u - index);
+        decomp::call_original(g, function, regs);
+        g_st32(g, object + index_offset, index);
+        out.v0 = regs.v0;
+        return;
+    }
+    decomp::call_original(g, function, regs);
+    out.v0 = regs.v0;
+}
+
+void run_ring_draw0(Guest *g, const decomp::CallState &in, GuestRegs &out) {
+    run_ring_draw(g, in, out, kRingDraws[0].slot, kRingDraws[0].index);
+}
+void run_ring_draw1(Guest *g, const decomp::CallState &in, GuestRegs &out) {
+    run_ring_draw(g, in, out, kRingDraws[1].slot, kRingDraws[1].index);
+}
+void run_ring_draw2(Guest *g, const decomp::CallState &in, GuestRegs &out) {
+    run_ring_draw(g, in, out, kRingDraws[2].slot, kRingDraws[2].index);
+}
+
 // A model's draw (main 0x0886ACCC), as the game has it, but for the count at
 // model +0x128: a model that lets go of its buffer (main 0x0886CA58) keeps it
 // for two more draws, counted down here, then frees it (main 0x0886CAA0), so
@@ -2549,11 +2903,13 @@ void run_split_task(Guest *g, const decomp::CallState &in, GuestRegs &) {
     if (versus::active()) trace_guide(g);
     if (versus::active()) place_chase_prompt(g);
     chase_lines_back(g);
+    camera_effects_back(g);
     markers_back(g);
     if (versus::active()) trace_freerun_markers(g);
     trace_effect_pools(g);
     if (versus::active()) ending_local(g);
     if (versus::active()) banner2_check_end(g);
+    if (versus::active()) note_banner_places(g);
     if (!versus::active() || manager == 0u || graphics == 0u) return;
     // When the frame stays one full view, with player 2's cursor hidden:
     // - an EX Burst, from its start (run_ex_burst_start) until the
@@ -2728,6 +3084,7 @@ void run_split_task(Guest *g, const decomp::CallState &in, GuestRegs &) {
     const std::uint32_t effects = g_ld32(g, kEffectManager);
     if (effects != 0u) g_call3(g, kEffectCamera, effects, manager, manager + 0xC0u);
     chase_lines_view2(g, saved_view, manager);
+    camera_effects_view2(g, saved_view, manager);
     markers_view2(g);
 
     // The graphics manager's camera from view 2, then the frame's starting
@@ -2783,6 +3140,7 @@ void run_split_task(Guest *g, const decomp::CallState &in, GuestRegs &) {
     FighterFadeSaved fighters_view1;
     fighter_fade_to_view2(g, manager, fighters_view1);
     watch(g, manager, "fighter fade to view 2");
+    const CaptureSaved capture_view1 = capture_to_view2(g);
 
     // The battle's draw tasks again, as the dispatcher (main 0x0888245C)
     // calls them.
@@ -2824,6 +3182,7 @@ void run_split_task(Guest *g, const decomp::CallState &in, GuestRegs &) {
     g_st32(g, kRunningTask, saved_running);
     g_st32(g, owner + 0x10u, self);
     s.running = false;
+    capture_back(g, capture_view1);
     if (list2 != 0u) {
         const std::uint32_t used2 = list_back(g, list_switch);
         if (used2 > s.peak2) {
@@ -2856,6 +3215,7 @@ void run_split_task(Guest *g, const decomp::CallState &in, GuestRegs &) {
     }
 
     chase_lines_back(g);
+    camera_effects_back(g);
     markers_back(g);
     std::memcpy(g_ptr(g, manager, kManagerView), saved_view, kManagerView);
     std::memcpy(g_ptr(g, graphics + kGraphicsCamera, kGraphicsCameraSize), saved_camera, kGraphicsCameraSize);
@@ -3071,6 +3431,12 @@ struct Install {
             {kWorldToScreen, "versus_world_to_screen", decomp::Module::Main, decomp::Returns::Integer,
              &run_world_to_screen},
             {kModelDraw, "versus_model_draw", decomp::Module::Main, decomp::Returns::Nothing, &run_model_draw},
+            {kRingDraws[0].slot, "versus_ring_strip", decomp::Module::Main, decomp::Returns::Integer,
+             &run_ring_draw0},
+            {kRingDraws[1].slot, "versus_ring_copy", decomp::Module::Main, decomp::Returns::Integer,
+             &run_ring_draw1},
+            {kRingDraws[2].slot, "versus_ring_strips", decomp::Module::Main, decomp::Returns::Integer,
+             &run_ring_draw2},
             {kCameraUpdateThunk, "versus_camera_update_thunk", decomp::Module::BattleOverlay, decomp::Returns::Nothing,
              &run_camera_update_thunk},
             {kCameraDrawThunk, "versus_camera_draw_thunk", decomp::Module::BattleOverlay, decomp::Returns::Nothing,
@@ -3086,6 +3452,9 @@ struct Install {
              &run_banner_close},
             {kBurstUpdate, "versus_burst_update", decomp::Module::BattleOverlay, decomp::Returns::Nothing,
              &run_burst_update},
+            {kLayoutWalk, "versus_layout_walk", decomp::Module::Main, decomp::Returns::Integer, &run_layout_walk},
+            {kGuDrawArrayN, "versus_gu_draw_array_n", decomp::Module::Main, decomp::Returns::Nothing,
+             &run_gu_draw_array_n},
             {kWinnerDecision, "versus_winner_decision", decomp::Module::BattleOverlay, decomp::Returns::Nothing,
              &run_winner_decision},
             {kSlotWon, "versus_slot_won", decomp::Module::Main, decomp::Returns::Integer, &run_slot_won},

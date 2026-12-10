@@ -209,6 +209,10 @@ struct State {
     std::uint32_t pause_in = 0;
     // The room is on the party's battle setup (states 28 and 29).
     bool party_setup = false;
+    // The EX Burst banners for their 1P / 2P tags (note_burst_banners), and
+    // when the split task last told them.
+    BurstBanner banners[2];
+    std::chrono::steady_clock::time_point banners_time;
 };
 
 constexpr std::uint32_t kDestination = 0x09B6D838u;
@@ -233,6 +237,23 @@ const bool added_to_snapshots = (add_state_to_snapshots(), true);
 // long is a split battle on screen.
 bool split_now(const State &s) {
     return s.split && std::chrono::steady_clock::now() - s.split_time < std::chrono::milliseconds(150);
+}
+
+// D012_BURST_BANNER_TAGS=0: the EX Burst banners without their 1P / 2P tags.
+bool banner_tags_on() {
+    static const bool on = [] {
+        const char *text = std::getenv("D012_BURST_BANNER_TAGS");
+        return text == nullptr || std::strcmp(text, "0") != 0;
+    }();
+    return on;
+}
+
+// A banner up for either player, as the split task saw it in the last 150 ms
+// (the game paused, or between battles, it is not seen).
+bool banners_now(const State &s) {
+    return banner_tags_on() && s.fallen == 0u &&
+           (s.banners[0].alpha > 0.0f || s.banners[1].alpha > 0.0f) &&
+           std::chrono::steady_clock::now() - s.banners_time < std::chrono::milliseconds(150);
 }
 
 bool user_ram(std::uint32_t address) {
@@ -1315,10 +1336,13 @@ void notice_draw() {
 // and the frame is split (not the VS screen before the battle, where the
 // fighters are already played): "1P" and "2P" over the portraits (the stock
 // HUD names neither player; the word under Lightning's portrait is her
-// paradigm). Once a fighter has fallen, the winner instead.
+// paradigm). Once a fighter has fallen, the winner instead. In an EX Burst
+// (one view), a 1P or 2P tag at the left end of each player's banner, as
+// both players can have one up at once (issue 37).
 bool hud_visible() {
     const State &s = state();
-    return active() && ((s.fighting && split_now(s)) || s.fallen != 0u || s.party_winner != 0u);
+    return active() &&
+           ((s.fighting && split_now(s)) || s.fallen != 0u || s.party_winner != 0u || banners_now(s));
 }
 
 void hud_draw() {
@@ -1338,9 +1362,24 @@ void hud_draw() {
         ImU32 colour;
     } tags[2] = {{38.0f, "1P", IM_COL32(70, 130, 255, 235)}, {442.0f, "2P", IM_COL32(235, 70, 70, 235)}};
     for (const auto &tag : tags) {
-        if (state().fallen != 0u || !state().fighting) break;
+        if (state().fallen != 0u || !state().fighting || !(split_now(state()) || state().party_winner != 0u)) break;
         draw->AddRectFilled(at(tag.x - 11.0f, 190.0f), at(tag.x + 11.0f, 201.0f), tag.colour, 3.0f * sy);
         centred(8.5f, tag.x, 195.5f, IM_COL32(255, 255, 255, 255), tag.label);
+    }
+    // The banners' tags: at the bar's left end, in line with the text (whose
+    // place is the middle of the bar), as strong as the text.
+    if (banners_now(state())) {
+        for (int player = 0; player < 2; ++player) {
+            const BurstBanner &banner = state().banners[player];
+            if (banner.alpha <= 0.0f) continue;
+            const float x = banner.x - 240.0f + 38.0f, y = banner.y;
+            const auto fade = [&](ImU32 colour) {
+                const float a = static_cast<float>((colour >> IM_COL32_A_SHIFT) & 0xFFu) * std::min(banner.alpha, 1.0f);
+                return (colour & ~IM_COL32_A_MASK) | (static_cast<ImU32>(a) << IM_COL32_A_SHIFT);
+            };
+            draw->AddRectFilled(at(x - 11.0f, y - 5.5f), at(x + 11.0f, y + 5.5f), fade(tags[player].colour), 3.0f * sy);
+            centred(8.5f, x, y, fade(IM_COL32(255, 255, 255, 255)), tags[player].label);
+        }
     }
     // Once a fighter has fallen: who won, over the game's own ending (player
     // 1's results, or player 1's "Return to Battle Setup / Rematch").
@@ -1565,6 +1604,13 @@ void note_split_frame(bool split) {
 bool split_recently() {
     const State &s = state();
     return active() && split_now(s);
+}
+
+void note_burst_banners(const BurstBanner &player1, const BurstBanner &player2) {
+    State &s = state();
+    s.banners[0] = player1;
+    s.banners[1] = player2;
+    s.banners_time = std::chrono::steady_clock::now();
 }
 
 // The game's pad read (one a frame): player 2's pad to the game, as the
