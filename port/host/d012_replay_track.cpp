@@ -97,6 +97,7 @@ struct Fnv {
 
 StickSlot normal(StickSlot s) { return s.present ? StickSlot{1u, s.x, s.y} : StickSlot{}; }
 CameraSlot normal(CameraSlot s) { return s.present ? CameraSlot{1u, s.turn, s.closer, s.yaw, s.look_closer} : CameraSlot{}; }
+MoveSlot normal(MoveSlot s) { return s; }
 
 template <typename Slot, typename Put>
 void put_stream(Writer &w, const std::vector<Slot> &slots, std::uint32_t frames, Put put) {
@@ -148,10 +149,22 @@ std::uint32_t crc32(std::span<const std::uint8_t> bytes) {
     return ~crc;
 }
 
+bool has_moves(const Track &track) {
+    for (const auto &stream : track.moves) {
+        const std::size_t n = std::min<std::size_t>(stream.size(), track.frames);
+        for (std::size_t i = 0; i < n; ++i)
+            if (stream[i].moves != 0u) return true;
+    }
+    return false;
+}
+
 std::vector<std::uint8_t> encode(const Track &track) {
     Writer w;
     for (const char c : kMagic) w.u8(static_cast<std::uint8_t>(c));
-    w.u16(kFormatVersion);
+    // Format 1 unless a move was made by its own key, so older copies play
+    // every other track.
+    const bool moves = has_moves(track);
+    w.u16(moves ? std::uint16_t{2u} : std::uint16_t{1u});
     // Only a track that says more than rules 1 can is of rules 2.
     w.u16((track.rules.switches & kOwnWalks) != 0u ? std::uint16_t{2u} : track.rules_version);
     w.u32(track.rules.switches);
@@ -177,6 +190,9 @@ std::vector<std::uint8_t> encode(const Track &track) {
             out.f32(s.yaw);
             out.f32(s.look_closer);
         });
+    if (moves)
+        for (const auto &stream : track.moves)
+            put_stream(w, stream, track.frames, [](Writer &out, const MoveSlot &s) { out.u8(s.moves); });
     w.u32(crc32(w.out));
     return w.out;
 }
@@ -247,6 +263,15 @@ DecodeResult decode(std::span<const std::uint8_t> bytes) {
                         },
                         result.reason))
             return result;
+    if (format >= 2u)
+        for (auto &stream : t.moves)
+            if (!get_stream(r, stream, t.frames,
+                            [](Reader &in, MoveSlot &s) {
+                                s.moves = in.u8();
+                                return true;
+                            },
+                            result.reason))
+                return result;
     if (r.at != r.in.size()) {
         result.reason = "bytes after the last stream";
         return result;
@@ -466,6 +491,15 @@ bool needed(const Track &track, std::string &why) {
                              std::to_string(i),
                        true;
         }
+    }
+    for (int f = 0; f < 2; ++f) {
+        const auto &slots = track.moves[static_cast<std::size_t>(f)];
+        const std::size_t n = std::min<std::size_t>(slots.size(), track.frames);
+        for (std::size_t i = 0; i < n; ++i)
+            if (slots[i].moves != 0u)
+                return why = "fighter " + std::to_string(f) + " made a move by its own key from frame " +
+                             std::to_string(i),
+                       true;
     }
     why = "the game's own bits replay it";
     return false;

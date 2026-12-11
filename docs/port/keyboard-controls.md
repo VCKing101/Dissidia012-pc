@@ -3,35 +3,64 @@
 > 13 November 2026. PortableKit patch 0103 (`host/input/bindings.*`, `host/input/button_prompts.*`, the renderer's
 > keyboard and wheel, the Controls page, settings), the port's `d012_profile.cpp`, `d012_button_prompts.cpp` and
 > `d012_dialogs.cpp`. Windows, clang build, USA disc.
+>
+> 10 December 2026: the move keys make their moves directly and press nothing in the menus (`ComboControl::own_bit`
+> in PortableKit's `host/profile.*` and the renderer, the port's `d012_combo_moves.*`, `d012_decomp_pad.cpp`, the
+> replay track's moves streams).
 
 Players on the keyboard asked on Discord for one key per battle move that takes two buttons, the mouse wheel in the
 menus, and prompts that show their keys. All three are in; clicking the game's menu items is not (see the end).
 
 ## One key for a two-button move
 
-The Controls page's **Keyboard and mouse** section lists six more rows after the PSP's controls. Each key presses
-both of the move's buttons at once:
+The Controls page's **Keyboard and mouse** section lists six more rows after the PSP's controls. Each key makes its
+move, as the two buttons together do on a pad:
 
 | Row | Buttons | Key |
 | --- | --- | --- |
 | Dodge | R + × | C |
 | Dash | R + △ | R |
 | EX Mode | R + □ (EX Revenge when hit) | G |
-| Summon | R + ○ (not checked: the test save has no summon equipped, and R + ○ was a Brave attack) | V |
+| Summon | R + ○ (not checked: the test save has no summon equipped) | V |
 | Brave assist | L + ○ | Z |
 | HP assist | L + □ | X |
 
-The game takes these moves only when both buttons go down within two frames of each other: with R down three or
-more frames before × or △, Lightning blocks and the dodge or dash never comes, which is what made them hard to play
-on two keys. A held L still makes the assists, and a held R still enters EX Mode.
+On a pad the game takes these moves only when both buttons go down within two frames of each other: with R down
+three or more frames before × or △, Lightning blocks and the dodge or dash never comes, which is what made them hard
+to play on two keys. A held L still makes the assists, and a held R still enters EX Mode.
+
+**The keys press neither button.** Until 10 December each key pressed its two buttons, so in a menu C was R and ×
+(confirm), V and Z were ○ (back), G and X were □ (Mognet on the main menu), and R was △ (Customization). Now a key
+makes its move and nothing else: the menus do not see it, and in a fight it is the move alone, not also ×'s jump or
+○'s Brave attack (with no summon equipped, R + ○ on a pad is a Brave attack; V is nothing).
+
+How: each key presses a button bit of its own (`ComboControl::own_bit`, bits 26 to 31 of the PSP's button word,
+which the PSP does not have and the game never reads). The battle asks the pad whether a move's action bit is held,
+pressed, let go or repeating (the pad module's LogicalPad queries, main `0x08872740` to `0x08872854`, which the game
+calls only through the pad's vtable). The port answers yes when the raw pad holds that move's own bit the same way:
+the bits the pad's own action table gives R and × together and neither alone (the dodge's `{0, 0x10}`, not R's block
+or ×'s jump), read from the table each time, so a change the game makes to the table is followed. The answer is made from
+the pad's own state each frame, so rollback and save states need nothing more.
+
+- **Online**, the port's link sends the whole 32-bit button word, so both copies see the own bits. A battle on the
+  game's own ad hoc exchange (a watched battle with no relay) packs 16 bits; there the keys press their two buttons
+  again (`d012_combo_moves.cpp` at the exchange's pad read, main `0x0890D6EC`).
+- **Replays**: the game's replay records only the PSP's buttons, so the port records each fighter's moves in the
+  replay track ([replay-input-track.md](replay-input-track.md), format 2) and plays them back. A battle with a move by
+  its own key is saved as a `PCREPLAY.BIN`.
+- **Training's input display** shows a key's move as its two buttons. A move key held through Retry (Select) or
+  Load state makes no move until it is let go, as a held button makes none.
+- `D012_COMBOS_AS_BUTTONS=1` (PortableKit's switch, `<prefix>_COMBOS_AS_BUTTONS`): the keys press their two buttons as
+  before, and the battle's queries are the game's own.
 
 They are rebound like any other row (`input.bind.dodge`, `input.bind.dash`, `input.bind.ex_mode`,
 `input.bind.summon`, `input.bind.brave_assist`, `input.bind.hp_assist` in `settings.ini`), take a mouse button or the
 wheel, and reach player 2 when player 2 plays on the keyboard. Holding R or L and pressing the face button still
 works as before. **Use the classic keyboard layout** keeps them, apart from a key the classic layout takes.
 
-The rows are the profile's (`GameProfile::combos`): PortableKit reads the key and adds the buttons to the pad in the
-same read, so the game sees R and × go down together, as when both are pressed at once on a pad.
+The rows are the profile's (`GameProfile::combos`): PortableKit reads the key and adds the row's own bit to the pad
+(its buttons, for a row with no own bit or with the switch set). The touch controls' move buttons on Android do the
+same.
 
 ## The mouse wheel
 
@@ -108,6 +137,9 @@ covers moving through lists; a click-to-select for a few screens remains possibl
   patch 0112.
 - `D012_TRACE_PAD=1`: logs the bindings (the combos' too), every change of the buttons the game reads, and Num Lock
   as the bindings see it.
+- `D012_COMBOS_AS_BUTTONS=1`: the move keys press their two buttons, as before 10 December.
+- `D012_TRACE_COMBO_MOVES=1`: logs each query a move key answered yes (`[move]`: held, pressed, let go or repeat, the
+  caller and the mask).
 
 ## Tested
 
@@ -156,3 +188,34 @@ Num Lock (18 November), on Windows with the clang build and the USA disc, keyboa
 Not tested: pressing the real Num Lock key while the game runs (the script sets SDL's state; SDL follows the key
 and the system's state when the window gains focus), a battle, Linux and the Steam Deck (which has no keypad), a
 keyboard without a keypad, player 2 on the keyboard.
+
+The keys making their moves directly (10 December), on Windows with the clang build and the USA disc, keyboard and
+the virtual pad, scripted, on copies of the Training and replay test saves:
+
+- Menus: C, R, G, V, Z and X each pressed only its own bit (`D012_TRACE_PAD`: `0x4000000` to `0x80000000`), and
+  nothing moved on the title menu, the main menu (where R used to open Customization and G and X Mognet), Quick
+  Battle's Player Select and its "Play as this character?" prompt (where C used to answer Yes and V to go back). With
+  `D012_COMBOS_AS_BUTTONS=1`, C on the title menu opened Load game again, as before.
+- Training, Jecht against Lightning: C dodged (the battle asked whether the dodge's `{0, 0x10}` was pressed, caller
+  battle `0x08B31518`). Jecht's motion went from 1 to 400 the next read and back to 1 43 reads later, the same as a
+  pad's R + × to the read. R dashed the same as R + △ (state 19, motion 242, 243 fifteen reads on; the dash's
+  `0x80` asked as pressed at `0x08B30D48`). G entered EX Mode (`0x100` asked as held at `0x08B31388`). The one difference from the pad is a
+  fighter field that mirrors × or △ held (`+0x380`'s third word) for the reads the pad held them. The input display
+  showed the keys as `SHIFT` + `SPACE` and `SHIFT` + `E`.
+- A Quick Battle, Lightning against Lightning, with C and R in every round: 10 dodges and 11 dashes answered (the
+  battle did not ask for the rest, pressed while Lightning attacked or was hit), the replay saved as a
+  `PCREPLAY.BIN` of format 2 with 132 frames of moves. Played back it put back the same 132 frames, and the walk
+  trace's positions of both fighters matched the battle at every one of the 191 frames both logged (by the replay
+  clock, to frame 2283 of 2400). The same replay played with `D012_COMBOS_AS_BUTTONS=1`, so with no moves answered,
+  parted from the battle at frame 783 and ended at frame 1903.
+- On main with Training's attacks and save state (12 December, PortableKit 0147 and 0148): C dodged and R dashed
+  in a Training fight, shown as `Left Shift` + `Space` and `Left Shift` + `Mouse Left`. C held through Select's
+  start again made no dodge; R pressed while C was still held dashed, and C dodged again once let go. Whether the
+  held C would have dodged without the change was not run.
+- The port's tests: the move table (which bits each key gives, from table B's rows) and the track's format 2 (round
+  trip, format 1 when there is no move, a move past the end, refusal as newer, format 1 not reading format 2's
+  streams).
+
+Not tested: the summon and the assists making their moves (neither test save has a summon or an assist for the
+player; V, Z and X were not asked for), an online battle (two copies need someone at the PC for the firewall), the
+game's own ad hoc exchange, player 2 on the keyboard, the touch controls on Android, Linux and the Steam Deck.

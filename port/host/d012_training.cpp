@@ -42,6 +42,7 @@
 //       for four Battle Mode rows).
 #include "d012_training.hpp"
 
+#include "d012_combo_moves.hpp"
 #include "d012_decomp_harness.hpp"
 #include "d012_training_rules.hpp"
 #include "d012_input.hpp"
@@ -3094,6 +3095,9 @@ constexpr std::size_t kInputLines = 16u;
 constexpr std::uint32_t kRepeatReads = 30u;  // 1 s
 constexpr unsigned kComboGapReads = 10u;
 constexpr std::uint32_t kShownButtons = kTriangle | kCircle | kCross | kSquare | kL | kR;
+// Held through a new start of the fight or a loaded state, and taken out
+// until let go: the buttons shown and the move keys' own bits.
+constexpr std::uint32_t kHeldThroughButtons = kShownButtons | combo_moves::kOwnBits;
 constexpr int kStickDead = 40;  // of 128 from the stick's centre
 
 struct InputLine {
@@ -3420,9 +3424,11 @@ void read_display(const psprecomp::GuestMemory &m, const State &t, std::uint32_t
     }
     if (gathering) {
         const input::Pad &p1 = input::current().player1;
-        add_input(d.lines[0], d.buttons[0], stick_dir(p1.buttons, p1.lx, p1.ly), p1.buttons);
+        // A move key's own bit shows as the two buttons it stands for (d012_combo_moves.hpp).
+        add_input(d.lines[0], d.buttons[0], stick_dir(p1.buttons, p1.lx, p1.ly), combo_moves::as_buttons(p1.buttons));
         if (t.fed) {
-            add_input(d.lines[1], d.buttons[1], stick_dir(t.fed_buttons, t.fed_lx, t.fed_ly), t.fed_buttons);
+            add_input(d.lines[1], d.buttons[1], stick_dir(t.fed_buttons, t.fed_lx, t.fed_ly),
+                      combo_moves::as_buttons(t.fed_buttons));
         } else {
             d.lines[1].clear();
             d.buttons[1] = 0u;
@@ -4419,7 +4425,7 @@ void save_or_load_state(psprecomp::Runtime &rt, State &t) {
         t.quiet_reads = 0u;
         t.assist_held[0] = t.assist_held[1] = -1.0f;
         t.max_written[0] = t.max_written[1] = true;
-        t.held_through[0] = t.held_through[1] = kShownButtons;
+        t.held_through[0] = t.held_through[1] = kHeldThroughButtons;
         t.notice_reads = 0u;
         display_reset();
     }
@@ -4485,7 +4491,7 @@ void after_dispatch(psprecomp::Runtime &rt) {
         display_reset();
         if (load) {
             t.max_written[0] = t.max_written[1] = true;
-            t.held_through[0] = t.held_through[1] = kShownButtons;
+            t.held_through[0] = t.held_through[1] = kHeldThroughButtons;
         }
         const bool swapped = settings().start == Start::Swapped && t.start != nullptr;
         if (swapped) {

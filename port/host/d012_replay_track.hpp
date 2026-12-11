@@ -23,7 +23,9 @@ inline constexpr std::uint32_t kMaxFrames = 5400u * 255u;
 
 // This layout (4.3), and the walk and camera maths it was recorded with
 // (3.7). A build plays every version up to its own and refuses a newer one.
-inline constexpr std::uint16_t kFormatVersion = 1u;
+// Format 2 adds the moves streams; a track without a move is still written as
+// format 1, so older copies play it.
+inline constexpr std::uint16_t kFormatVersion = 2u;
 inline constexpr std::uint16_t kRulesVersion = 2u;
 
 // Rules::switches.
@@ -71,6 +73,14 @@ struct CameraSlot {
     bool operator==(const CameraSlot &) const = default;
 };
 
+// The battle moves one fighter's player held by their own keys in a frame
+// (d012_combo_moves.hpp): bit i for combo_moves::kMoves[i]. The game's bits
+// do not hold them, since those keys press no button the game records.
+struct MoveSlot {
+    std::uint8_t moves = 0u;
+    bool operator==(const MoveSlot &) const = default;
+};
+
 struct Track {
     std::uint16_t rules_version = 1u;
     Rules rules;
@@ -81,7 +91,12 @@ struct Track {
     // not present, a longer one is cut at `frames`.
     std::array<std::vector<StickSlot>, 2> sticks;
     std::array<std::vector<CameraSlot>, 2> cameras;
+    // Format 2: each fighter's moves; empty in a format 1 file.
+    std::array<std::vector<MoveSlot>, 2> moves;
 };
+
+// Whether any fighter made a move by its own key within the track's frames.
+[[nodiscard]] bool has_moves(const Track &track);
 
 // The track's bytes (4.3), little-endian, ended by a CRC-32.
 [[nodiscard]] std::vector<std::uint8_t> encode(const Track &track);
@@ -150,8 +165,8 @@ struct DecodeResult {
 
 // 3.4: whether the battle needs its track, because the native bits alone
 // would not replay it: a fighter's stick past the analog walk's dead zone
-// while the analog walk was on, or a camera turned by the right stick or the
-// mouse. `why` says which.
+// while the analog walk was on, a camera turned by the right stick or the
+// mouse, or a move made by its own key. `why` says which.
 [[nodiscard]] bool needed(const Track &track, std::string &why);
 
 } // namespace d012::replay

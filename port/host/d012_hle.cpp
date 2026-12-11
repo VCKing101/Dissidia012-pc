@@ -6,6 +6,7 @@
 #include "d012_bgm_playlist.hpp"
 #include "d012_bloom.hpp"
 #include "d012_camera.hpp"
+#include "d012_combo_moves.hpp"
 #include "d012_comm_battle.hpp"
 #include "d012_exchange_limit.hpp"
 #include "d012_data_install.hpp"
@@ -152,6 +153,8 @@ void register_extra_hle(portablekit::HleRegistrar &hle) {
     // The frame's input record (d012_input.cpp): the innermost pad-read
     // wrapper, so it goes before every other.
     input::install(hle);
+    // The battle moves' own keys on the game's own ad hoc exchange (d012_combo_moves.cpp).
+    combo_moves::install(hle);
     // Japanese voices from the player's Japanese disc (d012_voices.cpp).
     voices::install(hle);
     voices::install_menu(hle);

@@ -102,6 +102,11 @@ All V unless marked.
 For each fighter the recorder records (a player's pad, not the CPU's), each frame:
 
 - **the left stick's two bytes** that frame's poll used (the dead-zone override already sees them as its input).
+- **the battle moves its player held by their own keys** (format 2, 10 December 2026): the keyboard's dodge, dash,
+  EX Mode, summon and assist keys press a button bit of their own that the game's replay does not record
+  ([keyboard-controls.md](keyboard-controls.md)). One byte, bit *i* for `combo_moves::kMoves[i]`, from the button
+  word the same poll took (the injected word, or the `SceCtrlData` it read). Played back, the dead-zone override
+  returns the frame's own bits and the poll ORs them into its button word (main `0x08871F60`), as when it was fought.
 
 For each fighter's camera, each camera update:
 
@@ -193,6 +198,7 @@ When anything of 3.1 made a difference in the battle:
 - a fighter was walked by the port's stick where the bits would not have walked it so;
 - the follow zone fed a camera something other than the game would have;
 - a fighter's camera took the right stick or the mouse;
+- a fighter's player made a move by its own key (3.1);
 - if the proposal of 3.1 is taken, a mod or cheat that changes battles was on.
 
 Otherwise the native bits replay the battle exactly (the D-pad or keys only, no camera turns, analog off). That
@@ -353,7 +359,7 @@ does not load.
 - Nothing may change how a `REPLAY.BIN` loads. The port never writes a `REPLAY.BIN` of a battle the native bits do
   not replay.
 - Anything new the port feeds a battle (the half-push bits of 8.7 (b), tilt, touch) goes into a recorded stream or
-  the rules.
+  the rules. The move keys' own bits were the first: the moves streams of format 2.
 - Online, both copies record the same track (the injected bytes and the camera inputs agree on both), so either
   player's saved replay plays.
 
@@ -479,10 +485,15 @@ Little-endian, after the 48,800 bytes of the native part:
 | frames | 4 | the recorder's clock at the save (`+0xBDAC`) |
 | identity | 2 + n | the disc mod the battle was fought with (step 9); empty in 0.9.0 and 0.9.1 |
 | four streams | | the two fighters' sticks, then their cameras; each a length, then its runs |
+| two moves streams | | format 2 only: the two fighters' moves by their own keys (3.1); each a length, then its runs |
 | CRC-32 | 4 | of everything from the magic on |
 
 A stick run is a present byte, the two stick bytes and a 16-bit length. A camera run is a present byte, the four
-floats and a 16-bit length. A stream's runs must add up to the frames, or the track is broken.
+floats and a 16-bit length. A moves run is the moves byte and a 16-bit length. A stream's runs must add up to the
+frames, or the track is broken.
+
+A track is written as format 2 only when a fighter made a move by its own key within its frames; every other track
+is still format 1, which 0.10 and older copies play. A build before format 2 refuses a format 2 track as newer.
 
 ### 4.4 Steps
 

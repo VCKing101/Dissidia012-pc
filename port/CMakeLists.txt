@@ -105,6 +105,7 @@ portablekit_add_game(D012Native ${d012_corpus}
             "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_decomp_harness.cpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_decomp_bgm.cpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_decomp_pad.cpp"
+            "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_combo_moves.cpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_replay.cpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_replay_track.cpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_battle_video.cpp"

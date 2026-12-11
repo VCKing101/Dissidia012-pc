@@ -11,6 +11,7 @@
 
 #include "d012_battle_video.hpp"
 #include "d012_camera.hpp"
+#include "d012_combo_moves.hpp"
 #include "d012_comm_battle.hpp"
 #include "d012_decomp_pad.hpp"
 #include "d012_disc_mod.hpp"
@@ -118,7 +119,22 @@ struct Recording {
     bool fresh = false;    // and no frame recorded since
     std::array<std::vector<std::uint16_t>, 2> stick_writes;
     std::array<std::vector<std::uint16_t>, 2> camera_writes;
+    std::array<std::vector<std::uint16_t>, 2> move_writes;
 };
+
+// The button word a raw pad's poll (main 0x08871E24) has taken by its
+// dead-zone call, whose `in` is the poll's stack: in the fed mode (1:
+// versus, online, a replay) the injected word, else the SceCtrlData it read
+// at in + 0x10, unless it read none (a second argument set: its stick is
+// still the 127.5 it starts from, which no byte gives).
+constexpr std::uint32_t kRawInjectButtons = 0x44u, kRawMode = 0x50u;
+constexpr std::uint32_t kPollCtrlButtons = 0x14u;
+std::uint32_t poll_buttons(Guest *g, gaddr raw, gaddr in) {
+    if (!in_ram(g, raw, kRawMode + 4u)) return 0u;
+    if (g_ld32(g, raw + kRawMode) == 1u) return g_ld32(g, raw + kRawInjectButtons);
+    if (!in_ram(g, in, kPollCtrlButtons + 4u) || ldf(g, in) == 127.5f) return 0u;
+    return g_ld32(g, in + kPollCtrlButtons);
+}
 
 Recording &recording() {
     static Recording r;
@@ -392,7 +408,7 @@ struct Playback {
     bool at_start = false;  // its frame 0 seen (a rewind zeroes the clock again)
     bool attached = false;  // the held track plays with it
     bool dropped = false;   // a frame's bits differed: the rest plays as the game's bits give
-    std::uint32_t swaps = 0u, kept = 0u, last_clock = 0u, camera_inputs = 0u;
+    std::uint32_t swaps = 0u, kept = 0u, last_clock = 0u, camera_inputs = 0u, moves = 0u;
     // For D012_TRACE_REPLAY_TRACK: the dead-zone calls each fighter's pad got
     // a frame (the injection's: one a frame), and the updates of each
     // fighter's camera.
@@ -436,8 +452,9 @@ void trace_playback(const Playback &pb) {
         count("stick", i, pb.calls[static_cast<std::size_t>(i)]);
         count("camera", i, pb.camera_calls[static_cast<std::size_t>(i)]);
     }
-    std::printf("[replay] played: %u stick slots swapped in, %u left as the game rebuilt them, %u camera inputs%s\n",
-                pb.swaps, pb.kept, pb.camera_inputs, pb.dropped ? "; the track was dropped" : "");
+    std::printf("[replay] played: %u stick slots swapped in, %u left as the game rebuilt them, %u camera inputs, %u "
+                "frames with a move%s\n",
+                pb.swaps, pb.kept, pb.camera_inputs, pb.moves, pb.dropped ? "; the track was dropped" : "");
     std::fflush(stdout);
 }
 
@@ -519,6 +536,20 @@ void play_call(Guest *g, const Recorder &r, gaddr out, gaddr in) {
     ++pb.swaps;
 }
 
+// The same call's moves: the own bits of the moves the track holds for the
+// fighter's frame, for the poll to OR into the button word the injection
+// gave it (main 0x08871F60), as the keys' bits were when it was fought.
+std::uint32_t play_moves(Guest *g, const Recorder &r, gaddr out) {
+    const Playback &pb = playback();
+    if (!pb.attached || pb.dropped) return 0u;
+    const int fighter = fighter_of(g, r.field, out);
+    if (fighter < 0) return 0u;
+    const auto &slots = held().track.moves[static_cast<std::size_t>(fighter)];
+    if (r.clock >= slots.size() || slots[r.clock].moves == 0u) return 0u;
+    ++playback().moves;
+    return combo_moves::bits_of(slots[r.clock].moves);
+}
+
 } // namespace
 
 // On unless D012_REPLAY_TRACK=0.
@@ -530,22 +561,22 @@ bool track_on() {
     return on;
 }
 
-void dead_zone_call(Guest *g, gaddr out, gaddr in) {
+std::uint32_t dead_zone_call(Guest *g, gaddr out, gaddr in) {
     battle_video::poll(g);
-    if (!track_on()) return;
+    if (!track_on()) return 0u;
     Recorder r;
     if (playing_battle(g, r)) {
         play_call(g, r, out, in);
-        return;
+        return play_moves(g, r, out);
     }
     // A playback that has stopped (the system pad is polled every frame).
     if (Playback &pb = playback(); pb.at_start || pb.attached) {
         trace_playback(pb);
         pb = Playback{};
     }
-    if (!recording_battle(g, r)) return;
+    if (!recording_battle(g, r)) return 0u;
     const int fighter = fighter_of(g, r.field, out);
-    if (fighter < 0) return;
+    if (fighter < 0) return 0u;
     if (r.state == REPLAY_STATE_START)
         at_start(g);
     else
@@ -556,6 +587,11 @@ void dead_zone_call(Guest *g, gaddr out, gaddr in) {
     Recording &rec = recording();
     const auto i = static_cast<std::size_t>(fighter);
     put(rec.track.sticks[i], rec.stick_writes[i], r.clock, slot);
+    // The moves its own keys hold. Only a battle with a move keeps the
+    // stream, so the rest are still written as format 1.
+    const MoveSlot moves{combo_moves::moves_of(poll_buttons(g, out - PAD_STICK, in))};
+    if (moves.moves != 0u || !rec.track.moves[i].empty()) put(rec.track.moves[i], rec.move_writes[i], r.clock, moves);
+    return 0u;
 }
 
 void camera_input(Guest *g, gaddr owner, bool input, float turn, float closer, float yaw, float look_closer) {
@@ -631,12 +667,19 @@ void before_save(const std::string &folder, std::string &file, std::vector<std::
         if (s.size() > *frames) s.resize(*frames);
     for (auto &c : track.cameras)
         if (c.size() > *frames) c.resize(*frames);
+    for (auto &m : track.moves)
+        if (m.size() > *frames) m.resize(*frames);
     if (tracing()) {
         for (int i = 0; i < 2; ++i) {
             trace_stream("stick", i, track.sticks[static_cast<std::size_t>(i)],
                          rec.stick_writes[static_cast<std::size_t>(i)], *frames);
             trace_stream("camera", i, track.cameras[static_cast<std::size_t>(i)],
                          rec.camera_writes[static_cast<std::size_t>(i)], *frames);
+            const auto &moves = track.moves[static_cast<std::size_t>(i)];
+            if (!moves.empty())
+                std::printf("[replay] moves %d: %zu frames with a move\n", i,
+                            static_cast<std::size_t>(std::count_if(moves.begin(), moves.end(),
+                                                                   [](const MoveSlot &m) { return m.moves != 0u; })));
         }
     }
     // The recording is this replay's when its sticks give the replay's own
