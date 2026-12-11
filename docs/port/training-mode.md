@@ -87,7 +87,7 @@ list holds seven rows at most (7.3 step 2), so pages open as lists of their own 
 | Defence | None / Block / Dodge / Block after first hit / Dodge after first hit / Random | SF6, Tekken, Fatal Fury | R1 |
 | Movement | Still / Approach / Run away / Circle you / Random | Smash, Tekken (stand and approach) | R2 |
 | After blocking or being hit | Nothing / a chosen Bravery attack / HP attack / dodge / jump away / a recording slot; several picks with weights | Tekken 8, Fatal Fury | R2 |
-| Recovering after a knock-away | Late / Early / Random | all (wake-up, tech) | R2 |
+| Recovering after a knock-away | Off / Right away / Random (step 15: **Aerial recovery**) | all (wake-up, tech) | R2 |
 | In a chase | Nothing / Block / Dodge / Attack (clash) / Random | Dissidia | R2 |
 | EX Revenge | Off / Uses it when hit with a full EX gauge | Dissidia | R2 |
 | Assist | Off / Calls it like the CPU / Breaks your combo with it when it can | Dissidia | R2 |
@@ -131,7 +131,7 @@ With HP on Normal, a KO resets both fighters (section 3.6) instead of ending Tra
 | Reset | One shortcut: both fighters to the chosen start, gauges set again, any chase or EX Mode ended | all | R1 |
 | Start position | The stage's start / Swap sides | all | R1 |
 | More start positions | Middle / Near a wall / In the air / Close, mid or far apart | Tekken (wall), arena games | R2 |
-| Save and load situation | Save the whole battle as it is with one shortcut, load it with another; reset can go to it | Tekken status record, SF6 | R2 |
+| Save and load situation | Save the whole battle as it is with one shortcut, load it with another; reset can go to it (step 16: **Save state** and **Load state** in the pause, no shortcut yet) | Tekken status record, SF6 | R2 |
 | Game speed | 100% / 75% / 50% / 25%, and frame advance while paused | Smash | R2 |
 
 ### 3.7 Recording
@@ -505,7 +505,7 @@ rather than writes every frame.
      included), Back. Move list opens **Your Bravery attacks**, **Your HP attacks**, **The opponent's Bravery
      attacks**, **The opponent's HP attacks** and Back. Each opens the fighter's equipped attacks of that kind, in
      the order of the game's Abilities screen, then Back. A move's row does nothing when chosen (the pause would
-     take an id it does not know as Retry).
+     take an id it does not know as Retry). Step 9 made the rows change the attack.
    - **How the game lays the attacks out** (the Abilities screen, run c2): Bravery attacks and HP attacks each have
      three Land slots (the button with the stick neutral, toward the opponent, away from it) and three Air slots
      (neutral, up, down). The slots are the set's first 12 bytes in the per-player battle setup block
@@ -629,6 +629,276 @@ rather than writes every frame.
      the touch D-pad may cover it.
    - **The player page:** [training.md](training.md), linked from the README's features and from
      [the port's notes](README.md).
+
+9. **Changing attacks.** Built 9 December (runs eq1, eq2, mv1 to mv4). The owner (9 December): all of a
+   character's attacks, for both fighters, kept only until the fight is left, and a **Default moveset** row that
+   puts back what the fight began with.
+   - **Where the battle reads the attacks.** As the fight starts each fighter gets its own copy of its setup block
+     (fighter +0x30C, copied from `0x09AFB8A0 + side * 0x1060`). The battle reads the copy whenever it picks an
+     attack: battle 0x08AB7F40 marks the combos of the equipped abilities through main 0x088CBDFC, asked again
+     each time. A key written to the copy is the attack at the next press, with its name banner and effect, an
+     ability the build never had included (eq1: Jecht's block counters; eq2: Jecht Beam). The block itself is read
+     only at the fight's start: a write there mid-fight does nothing.
+   - **Forms.** The set's first 0x5A bytes are a row of 0x1E for each form (the 12 attack slots, then 18 follow-up
+     slots). battle 0x08ACF234 gives the form in use (fighter +0xD5C a table of 0x20-byte records, +0xD60 the
+     index; 0 when the record's +0x1C is set). The move list now reads and changes the form in use in the
+     fighter's copy (step 7 read the block, and the first form only).
+   - **The choices** come from the game's ability table (`*0x089D7294`, sorted by id, its count at `*0x089D7290`
+     +8; a mod's abilities, as Bartz's OG ones, are in it): the character's abilities of the slot's kind (+0x16:
+     Bravery 0, HP 1) and place (+0x17: ground 0, air 1, either 0xFF), in the table's order, after Empty. The
+     rules are in `d012_training_rules.hpp`, checked by `d012_tests` (test_training_attacks).
+   - **The pages.** A move list page shows all six slots, "Empty" for an empty one. Cross or right on a row steps
+     its slot to the next attack, left to the one before (the D-pad or the stick); the page is filled again on the
+     same row with the new name. The Move list page has a new row before Back, **Default moveset**: both fighters'
+     attacks as the fight began. (Step 10 replaced these pages with the Moves tab.)
+   - **Left and right go as Cross.** The pause's list filled again at a frame with no press keeps its old labels
+     and has no row chosen from then on (mv2: one step, then -1 for every press after). So on an attack's row
+     Training sets Cross in the pad's samples for the read of the press, and keeps which way it steps for the
+     pause's answer, which takes it as Cross's.
+   - **Kept through loads.** The fight's snapshot holds the copies as the fight began, so a load (Retry, Select, a
+     knockout) puts the build back. As the snapshot is saved Training reads each fighter's 0x5A bytes (its build);
+     after a change it keeps them as they are (Training's); after a load it writes Training's again for a fighter
+     whose differ from its build ("written again after the load"). A new fight's snapshot drops them, so changes
+     last until the fight is left. The save and the setup block are never written.
+   - **Strings.** 31 rows now, the new one 0x9E (help 0xBE): the labels run to 0x08801FC0; the move rows' labels
+     moved to 0x08802100 (to 0x08802280, after the lobby's string), so the help has 32 places (Retry's last, to
+     0x08803400); the move rows' help stays at 0x08803500.
+   - **Start backs out one page.** Start answers the pause as Circle does, but a held Start was not counted as a
+     held press when the list was filled again, so one press went two pages back (mv3). It is counted now.
+   - Checked (mv1 to mv4, Jecht against Lightning): the pages with Empty slots and the new row; Cross, right, left
+     and the stick stepping a slot each way; Jecht Beam set as the ground HP attack and used (motion 10093, its
+     banner), and again after Select's load; Default moveset putting Jecht Blade back (motion 10085); Lightning's
+     air HP attack changed to Thunderfall, kept through Retry, and used with Controller 2 (motion 10075; Crushing
+     Blow after Default moveset, 10074); Start one page back at a time. Not checked: another form (Cecil,
+     Lightning's paradigms), the follow-up slots (not shown), the CPU choosing a changed attack, Linux, the Deck,
+     Android.
+
+10. **The pause in tabs.** Built 9 December (runs pt1 to pt13), from the owner's pick of the layout designs: tabs
+    with values in the rows (design 2), You | Opponent columns for the gauges (design 3), a Bravery | HP grid for the
+    moves (design 4), and a list that scrolls for the attacks (design 1). The owner: the column titles must read as
+    a heading, not a row that can be chosen.
+    - **Tabs.** Pause, Opponent, Gauges, Display and Moves, their names drawn by the port under PAUSED, where the
+      page heading was; L1 and R1 go between them. The Pause tab has the game's Return to Game and Retry, then
+      Change fighters and Exit Training. There are no sub-pages: each setting has its value in its row.
+    - **Rows made of columns.** Each row is one text of the game's, made by the port: the setting's name, then its
+      values, padded with spaces to their columns. The game lays text out with the font's advances
+      (sceFontGetCharInfo, answered from `portablekit::fonts::metrics`), so the port measures with the same
+      advances and the columns line up in any font (MS Gothic, and Arial in pt13). A row wider than the bar gets a
+      size code (0x11), down to 0.7; a name still too wide is cut short with "...". The column titles (You and
+      Opponent, Bravery and HP) are drawn by the port in the list's place 0, and the game's rows start at place 1
+      (main 0x088D73F4(list, 1)), so the heading cannot be chosen.
+    - **The open list's state** (list +0x10) is 4 while it waits for a choice, 3 only as it opens (pt1).
+    - **Buttons.** While the pause is open L1, R1, Square and Triangle are taken out of the list's samples. A press
+      Training acts on (a tab, a value, a column, a scroll) is set in the samples as Cross for the read of the
+      press, and the pause's answer to it (status 1) is taken as that action; the list is then filled again on the
+      same row. What is held is tracked at every read, the list's opening included, so a press is taken once (pt2:
+      one R1 went two tabs on). Directions held as the list is filled again stay out of it until let go, as the new
+      list takes a held direction as a new press (pt11: the picker scrolled down, then wrapped to its top).
+    - **Help lines.** The game shows a row's help again only when the chosen row's help message changes, so each
+      help Training shows has its own number: a move's by side, column and row (0x140 to 0x157), a pick's by its
+      place among all the picks (from 0x200). Before that, showing the opponent's attacks kept your attack's help
+      (pt8). A help line has the attack's name at one size: the game puts a button's picture that comes after a
+      size change too far right, over the next word.
+    - **The picker.** Cross on a Moves box lists every attack that fits the command (step 9's choices), the one
+      equipped marked "now" by the port. Seven rows show; with more, up or down at the end of the list scrolls it
+      (the port fills the list again one row on), and the list wraps from end to end. A scroll bar and arrows are
+      drawn at the right. Cancel goes back to Moves.
+    - **Names the game's table cut short.** Step 9 read at most 26 units of a name. "Jecht Block #3 (ground)" is
+      27, so its last size code lost its argument: the text took the string's end as the argument and read on
+      into an older help line (pt8). Names are read to 64 units now, and a code missing its arguments at the end is
+      dropped.
+    - **Text memory.** A text's buffer comes from the text heap (manager `*0x089D6998` +0x14, 0x19000 bytes; a
+      heap has its start, end and bytes in use at +0, +4, +8) and is freed two Update passes after the text is
+      released. A list filled again releases its rows' texts and makes the new ones at once, so for two frames it
+      holds both. The Moves grid's rows are 448 px wide (5.8 KB each at 4 bits a pixel, 26 lines), and two sets of
+      them with their help lines need more than the ~69 KB the text heap has free in a battle: main 0x0887D7B8 got
+      no block and wrote through it (pt3 to pt6, as the box moved to the HP column). Training's texts are now made
+      from the font library's heap (+0x0C, 0x2EC00 bytes, ~155 KB free; put in +0x14 for the call) whenever the text
+      heap has under 48 KB free, and not made at all when both are short (the row shows no text). A block keeps the
+      heap it came from and is freed to it.
+    - **Strings.** One string place, 0x08802100 (0x800 bytes): main 0x0887D868 reads the string while it makes the
+      text and keeps nothing of it. Step 9's label and help tables are gone.
+    - Checked (pt8 to pt13, Jecht against Lightning, 4x window): every tab; values changed with left and right, Cross
+      and Square, on lower rows too; Restore defaults and Default moveset; the Gauges box moving between columns;
+      the Moves grid for both fighters, with its help; the picker opened on the equipped attack, scrolled both ways,
+      wrapped, and an attack equipped from it (Jecht Block #3 as your ground Bravery attack, Cura as the
+      opponent's); fourteen R1 presses in a row; closing the pause and opening it again (it opens on the Pause
+      tab); Arial as the font. Not checked: holding up or down to keep scrolling, the Deck (Noto Sans CJK), Linux,
+      Android, the keyboard, names longer than these.
+
+11. **The pause drawn smaller.** Built 9 December (runs dt1 to dt3, zm1 to zm3). The owner (9 December): the pause
+    still kept the size the game drew for a 480x272 screen; it should suit a 1080p screen at least, its rows, icons,
+    text and PAUSED made smaller.
+    - **One call draws it.** Main 0x088CEE0C(screen) draws the second layer of the battle's 2D screen, and while the
+      pause list is not shut that is the whole pause: PAUSED, the bars, the cursor, the rows' texts, the help band
+      and its line (dt1 to dt3, every layout draw and text draw in order). The first layer, 0x088CED50, has the
+      HUD's tip ("attack can win it!"), and the dimmed fight and the HUD are drawn before both. The list's state is 3
+      as it opens and 5 as it closes (five frames each), then 0: the pause is drawn smaller from its first frame
+      to its last, so it does not jump in size as it comes and goes.
+    - **Port markers.** Training's override of 0x088CEE0C writes a port marker into the display list before and
+      after the call (GE NOPs, kMarkerTag 0xA5, as the split screen's), and its override of 0x088D9E48 (a layout
+      node's texts, with the pictures in them) another pair around each node's texts. PortableKit's renderer
+      (patch 0147, `VulkanRenderer::set_interface_zoom`) draws the 2D draws between the first pair at the setting's
+      size about a point over the screen's middle (240, 126); a draw whose middle is below y 218 (the help band)
+      keeps the screen's foot instead, and keeps its width and place across unless it is text, so the band stays
+      across the screen, only lower. A draw that covers the whole screen is left as it is. The glyphs of the game's
+      text (Sharp text) are made at the size they are shown at, so text stays sharp. The scissor goes with the draw.
+    - **The overlay's parts** (tabs, column titles, the box, the picker's marks, the prompts) are drawn on a canvas
+      made smaller about the same points.
+    - **Pause size**, on the Display tab: Small (60%), Medium (70%, the default), Large (85%) and Original (the game's
+      own size, no markers at all), kept as `training.pause_size`. It changes as soon as it is set, with the pause
+      open.
+    - Checked (zm2, zm3, 4x window, Jecht against Lightning): every size and the wrap from Original to Small; the
+      Pause, Moves and Display tabs and the picker at 70%; the opening and closing; the dimmed fight still dimmed
+      (0.41 of its brightness, as before); text sharp at 1920x1088. Not checked: the Deck, Linux, Android (touch on
+      the pause), Fill (not offered for Dissidia), the overlay under Stretch.
+    - Step 12 changed where PAUSED goes and what is drawn between it and the band (below).
+
+12. **The pause's rows drawn by the port.** Built 9 December (runs nt1 to nt3). The owner (9 December): with the
+    pause smaller, PAUSED should move up and leave room for more rows. Of a scrolling list of seven, two settings to
+    a row, the port drawing the rows, or rewriting the game's list for more, they chose the port drawing them, and
+    sent Dissidia NT's pause and tutorial menus as the look to aim for.
+    - **The game's list holds one row.** It has room for seven at most (its memory, and 17 checks of 7 in its code,
+      main 0x088D6E00 to 0x088DA200). Training now fills it with the chosen row alone, its id and help, and hides
+      it: the help line shows its help, and Cross and Circle answer through it as before. The port keeps the page's
+      rows (`fill_page`), the cursor and the first row shown. While the pause is up, up, down, left, right, L, R,
+      Square and Triangle are taken out of the samples (`pause_buttons`) and taken once a frame as the pause asks
+      its list for an answer (`panel_input`); a cursor move writes the one row's id and help (`set_carrier`), and
+      the help line asks for the new help as it changes. Up and down go round at the ends and repeat while held
+      (after 12 reads, then every 4). Cross on a row of Training's is taken as before and the list filled again.
+    - **A refill opens on a row id.** The guard against a press still held now lasts until Cross, Circle and Start
+      have been up for two reads: the list answered Circle a read after it was let go (runs nt1, nt2: backing out
+      of the picker closed the pause).
+    - **The renderer** (patch 0147): the zoom gains `shift_y` and a hidden band. PAUSED is drawn at the Pause size
+      about the middle of its letters (y 49; 40 to 58) and moved to the top (to 8 + 9.5 x the size); the help band
+      as in step 11; anything the game draws with its middle from y 62 to 218 (the one row's bar, label and cursor)
+      is left out. Original moves PAUSED too. The battle tip (the first layer, main 0x088CED50) is not drawn while
+      Training's pause is up, as the tabs are where it was.
+    - **The overlay** draws a rule under PAUSED, the tabs, the column titles and the rows (`panel_layout`,
+      `draw_rows`), after NT's: dark bars with a thin edge, the chosen one blue with a white glove pointing at it
+      (step 13: the game's own hand); a setting's name at the left and value at the right (arrows either side on the chosen row), two columns on
+      Gauges and Moves, the text made smaller to 0.8 when a page is too wide and then cut back with "..."; a scroll
+      bar when a page has more rows than fit. The rows fill the space from the tabs to the band: up to 16 at Small
+      and Medium, 14 at Large, 11 at Original (one fewer under column titles). The panel fades in as the pause
+      opens and out as it closes. Return to Game and Retry are the port's own labels, in English.
+    - Checked (nt1 to nt3, 4x window, Jecht against Lightning): every tab; the picker (ten attacks at once) and
+      backing out of it; every size; left, right and Cross on a setting; holding down (the cursor went round); Retry;
+      closing and opening again (it opens on the Pause tab); the scroll bar, with a build held to six rows (nt4: the
+      picker's ten attacks, going round from the top). Unit tests for the cursor and the view. Not checked: the
+      Deck, Linux, Android (touch on the pause), the keyboard, the mouse.
+
+13. **Forms, descriptions and the game's hand.** Built 10 December (runs cz1, lt1, hp1 to hp4, gh1, gh2). The owner
+    (10 December): Lightning has three movesets, one for each paradigm, but the picker offered all her attacks in any
+    of them; with the room the pause now has, a box should show the chosen attack's description as the Customize
+    screen does (wall rush, chase and so on). Then: the port's glove should be the game's own hand, so a texture
+    pack's hand follows.
+    - **Forms.** An ability's record (system.bin ablt) has the forms it is in at `+0x1E`, a bit for each:
+      Cecil (Dark Knight 1, Paladin 2), Gabranth (Normal 1, EX Mode 2, his HP attacks too), Lightning (Commando 1,
+      Ravager 2, Medic 4) and Chaos (1 and 2); everything else 7. A build keeps a row of twelve slots for each form
+      (`set + form * 0x1E`). `training_attacks::form_count` and the form given to `choices` keep the picker to the
+      form's own attacks (unit tests: Lightning's, Cecil's, a mask of 0).
+    - **The form's row.** For a fighter with forms the Moves tab has a row above the column titles: Paradigm
+      (Lightning), Job (Cecil), Mode (Gabranth) or Form, its value the form's name from the game's menu texts
+      (`mess_pk_customize_resident_0.bin` messages 79 to 82 and 168 to 170) with "now" on the one in use. Left,
+      right and Cross change the form shown; the grid, the picker (its heading names the form) and Equip are that
+      form's. A new pause, L/R and Square show the form in use again. The other forms' rows are the game's own: the
+      fighter uses them when it changes form.
+    - **The description box.** On Moves and in the picker, a box under the rows shows the chosen attack's
+      description, as the Customize screen's Abilities page does (menu 0x08AD1924): "Branching from" and the
+      Bravery attack an HP attack follows on from (record `+0x06`, message 61), then the description (record
+      `+0x04`, the first table of `mess_pk_customize_ability_0.bin`), its effect line in a light purple (the game's
+      is purple on a light box). Four lines at most (the most any attack has: 3 lines of up to 35 characters, plus
+      "Branching from"). The texts are read once from the disc's PACKAGE.BIN in the game's language (main
+      0x08867924's code), English when the disc has none in that language. Not read: a mod's replacement of those
+      files, or descriptions a disc mod adds (such an attack's box is empty).
+    - **The game's hand.** The list's hand (pause list `+0x244`, its part at `+4`, the part's place `+0x10` and
+      `+0x14`; main 0x088D7CB0 places it from the game's table) is moved 100 pixels lower for the pause's draw, into
+      empty space under the list's one row, and put back after. The renderer (patch 0147 gains a pin) draws
+      whatever is drawn there at the port's chosen row, its fingertip at the row's left edge, as tall as the row:
+      the hand is the game's texture, so a pack's hand shows. An override of 0x088D7CB0 is never called (run hp2),
+      so the move is done in the layer's draw. `D012_TRAINING_HAND_PROBE=1` leaves it unpinned and prints its place
+      (125, 85: run hp3).
+    - Checked (4x window, Jecht against Lightning): the three paradigms and their grids; the picker's choices for
+      Ravager on the ground (Thundaga, Fire, Aerora, Army of One) and Commando's HP attacks; an attack equipped into
+      Ravager while Commando was in use (form 1's row written, the grid stayed on Ravager); "Branching from Launch"
+      on Flourish of Steel; the hand on the Pause, Display and Moves tabs, the form's row and the picker at Small,
+      Medium, Large and Original; Jecht's Moves (no form row). Not checked: Cecil, Gabranth and Chaos in a fight;
+      Lightning changing paradigm in the fight onto a row changed in the pause; another language's texts; a texture
+      pack with its own hand; the Deck, Linux, Android.
+
+14. **Branches.** Built 10 December (runs br1, br2, ok1). The owner (10 December) asked about attacks that branch,
+    such as Onion Knight's Thunder, Thundaga and Flare.
+    - **Where they are.** A form's row of 0x1E bytes is the 12 attack slots, then three for each Bravery slot
+      (`+0x0C + slot * 3`): main 0x088B7AB8 reads one, 0x088BCD34 writes an attack and its branches from a build.
+      The game's own builds (system.bin `eqaa`, 366 records of 0x5E bytes: the character at `+2`, then for each of
+      three forms six Bravery slots of four bytes, the attack and its three branch slots, and six HP slots of one)
+      show the rules. A branch's record has the attack it follows at `+0x06` (step 13 read it for "Branching
+      from"); an attack's branches follow it Bravery first, then HP, one of each at most, with no gap; no branch is
+      ever in one of the 12 (one build, of character 0x13, has a branch of another attack). 40 attacks of 12
+      fighters have branches: Onion Knight's four spells and blade attacks one of each (Thunder > Thundaga, Flare),
+      each of Tifa's eight first parts any of eight second parts (all Bravery), and 28 more one HP attack
+      (Lightning's Launch > Flourish of Steel). `training_attacks::branch_choices`, `branches_of`, `branch_slots`
+      and `first_branches` hold the rules (unit tests: Onion Knight's, Tifa's, a branch in one form).
+    - **The picker.** A branch is no longer among a slot's choices (step 13 offered Flourish of Steel for
+      Lightning's ground HP slots).
+    - **The Branch row.** Under a Bravery attack that has branches in the form shown, the Moves tab has a Branch row:
+      the attack's Bravery branch in the Bravery column, its HP branch in the HP column, and "-" where it has none
+      of that type (help "Launch has no Bravery branch.", no Cross). Cross opens a picker of that type's branches
+      and Empty (heading "... > Ground > Launch > HP branch"). An attack put in a Bravery slot comes with the first
+      branch of each type, the whole combo as once its branches are learnt; Empty clears them. Default moveset puts
+      them back with the rest (the 0x5A bytes kept since step 9 hold them). The rows now scroll under the form's
+      row, with the scroll bar, where they do not all fit (Lightning at Original).
+    - Checked: Lightning's Branch row ("-" and Empty, then Flourish of Steel equipped) and its picker; her ground
+      HP pickers without Flourish of Steel; her page at Original, scrolled under the Paradigm row. Onion Knight
+      (level 1, his build without Thundaga or Flare): his four Branch rows at Medium (ten rows); Thunder put in
+      the air slot came with Thundaga and Flare; in the fight Thunder then Square gave Flare (its name shown; his
+      air HP attack, Comet, did not come out), Thunder then Circle a bolt and a second hit of 6 Bravery (Thundaga;
+      Bravery attacks show no name); Thunder, Circle, then Square gave no Flare: Thundaga sends the foe off and
+      offers a chase. Not checked: Tifa's second parts; Gabranth, Cecil and Chaos with branches in a form; Default
+      moveset on a changed branch (only on a slot); the Deck, Linux, Android.
+
+15. **Aerial recovery.** Built 10 December (runs rc1 to rc3). The owner (10 December) asked for the opponent to
+    recover in the air by itself.
+    - **The game.** Found by a probe that tapped one button for the dummy while it was knocked away (rc1, rc2).
+      A Bravery attack's knock-away is motion 700, then 701 for the flight; Cross during the flight gives the
+      recovery, motion 300 (the fighter flips and is upright in the air), and then a fall (101). Untouched, the
+      flight ends in a fall or at a wall (702, a wall rush), 15 to 30 reads in. R gave motion 471 once the
+      flight was over, Triangle and Circle nothing. An HP attack's knock-away (700 or 750, then 704 or 754)
+      took none of Cross, R, Triangle, Circle, Square or L, tapped through all of it. 751 is taken to be 701
+      from behind, as 750 and 754 are for HP attacks (not seen in the runs).
+    - **The row.** Opponent tab, under Defence: **Aerial recovery**, Off (default) / Right away / Random, kept as
+      `training.recovery`, helps 0x164 to 0x166. For the dummy only, as Stance and Defence are. While the dummy
+      flies (701 or 751) Training taps Cross for it, three reads down and three up, until the flight ends.
+      Right away taps from the flight's first read; Random, at each knock-away, none one time in three, else
+      from 0 to 23 reads in (a wall may come first). The log says which, and "the dummy recovered in the air".
+      The Opponent tab now has eight rows; at Original size (seven places) it scrolls.
+    - Checked: the row's three values and their helps (Medium); Right away against Jecht Rush (Jecht against
+      Lightning): recovered on the flight's second read, the flip in the shots; Random over five knock-aways:
+      none, 4 reads (recovered), 15 (the wall came first), none, 1 (recovered); Off: the flight into the wall,
+      no taps. Not checked: a knock-away from behind (751); Original size's scroll on this tab; other fighters;
+      the Deck, Linux, Android.
+
+16. **Save state and Load state.** Built 10 December (run sv1). The owner (10 December) asked for a second snapshot
+    under Retry: Save state to make it, Load state to go back to it as Retry goes back to the start, and left
+    how to show whether a state is saved to us.
+    - **Save state** answers as Return to Game, as Retry does, so the pause shuts; the save waits until the
+      pause's list is shut (state 0) at a read of the fight, so the snapshot is the fight's and never holds an
+      open pause. It waits, as the start's does, while a read of the music is on, and keeps the music then.
+      Saving again replaces it. "State saved" shows at the top, in the middle, for 1.5 s (fading over its last
+      third of a second; not under an open pause).
+    - **Load state** is Retry's load with the saved state: the music plays on through it when the track is the
+      same, the attacks Training set are written over the build it puts back, and held buttons are kept from
+      the game until let go. Unlike Retry it keeps the saved gauges (none set as on a start) and does not swap
+      the sides. While nothing is saved the row is dim, its help reads "No state saved yet. Choose Save state
+      first.", the prompts have no Cross and Cross does nothing.
+    - The saved state goes with the fight's snapshot: a new fight (Change fighters) or leaving Training drops
+      it. Retry keeps it. Rows 0x8A and 0x8B, helps 0xAA, 0xAB and 0xAC (nothing saved).
+    - Checked: Load state dim with its help, Cross on it did nothing; Save state shut the pause and showed the
+      notice (saved in 2.33 ms); after Bravery attacks and a run, Load state put both fighters at the saved
+      places (the same positions in the trace) with the saved Bravery (5,599 and 156), the music played on
+      (1.64 ms); Retry, then Load state, went to the start (7,003) and back to the saved state. Not checked: a
+      save during an attack, a knock-away or EX Mode; Change fighters dropping it; another track playing at
+      the load; the Deck, Linux, Android.
 
 ### 7.4 Risks
 

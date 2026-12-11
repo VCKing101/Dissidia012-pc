@@ -272,8 +272,14 @@ disassembler and the new `tools/port/` scripts cover the analysis.
 ## Training (6 December 2026)
 
 - [Training](training.md): the players' page. A Training row in Battle Mode: an endless 1-on-1 battle against a
-  dummy, the CPU or a second controller, with pages in the game's own pause (opponent, gauges, display, move list,
-  leave), Select to start again, an input display and damage info.
+  dummy, the CPU or a second controller, with tabs in the game's own pause (Pause, Opponent, Gauges, Display,
+  Moves), Select to start again, an input display and damage info. The Moves tab changes either fighter's attacks
+  for the fight (steps 9 and 10), and the pause is drawn smaller for large screens, its size on the Display tab
+  (step 11), with PAUSED at the top and the rows drawn by the port after Dissidia NT's menus (step 12). Moves shows
+  each form's attacks (Lightning's paradigms) and the chosen attack's description, and the pointing hand is the
+  game's own (step 13). Branches, such as Onion Knight's Thunder > Thundaga, Flare, have a row of their own
+  (step 14). The dummy can recover in the air by itself (Aerial recovery, step 15). Save state and Load state keep a
+  moment of the fight to go back to (step 16).
 - [Training mode](training-mode.md): the feature set (what other fighting games offer, what Dissidia adds, the
   owner's decisions) and how R1 was built, step by step, with the game facts each step found.
 

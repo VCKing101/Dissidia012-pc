@@ -1,0 +1,355 @@
+From 421733cbd1011fe024060c36c93f521d9bc4043e Mon Sep 17 00:00:00 2001
+From: VCKing101 <59761021+VCKing101@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 11:06:03 +1030
+Subject: [PATCH] Renderer: a part of the 2D interface drawn smaller, moved,
+ hidden or pinned
+
+set_interface_zoom(InterfaceZoom) and markers 3 to 6: the through-mode
+draws into the shown framebuffer between kMarkerZoomBegin and
+kMarkerZoomEnd are drawn at a scale about an anchor and then moved down
+(shift_y); a draw in the lower part can keep its width and place across
+(a band along the screen's foot) unless it is between the across markers
+(5 and 6, the text on that band). A draw whose middle falls in a hidden
+band is not drawn, for a part the port draws itself; with a pin, a draw in
+the pin's box is never hidden and is drawn at its own scale with a chosen
+point of it at a chosen place, for a game part the port places itself.
+Text is drawn at the size it is shown at. A frame starts with no zoom, so
+nothing changes unless a port writes the markers.
+
+For a port that draws a PSP menu smaller on a large screen: Dissidia 012's
+Training draws its pause at a size the player picks, with the rows laid
+out by the port and the game's own pointing hand pinned at the chosen row.
+
+Checked on Windows with Dissidia 012: the Training pause at all four sizes
+(60, 70 and 85 percent and the game's own), its title moved up, the band
+and help text along the foot, the hidden rows, the hand at the chosen row
+on every tab and while the rows scroll. Not checked: Linux, Android, the
+Steam Deck, another game.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ host/gpu/vulkan_renderer.cpp | 166 ++++++++++++++++++++++++++++-------
+ host/gpu/vulkan_renderer.hpp |  37 ++++++++
+ 2 files changed, 169 insertions(+), 34 deletions(-)
+
+diff --git a/host/gpu/vulkan_renderer.cpp b/host/gpu/vulkan_renderer.cpp
+index 22241f3..ea2369e 100644
+--- a/host/gpu/vulkan_renderer.cpp
++++ b/host/gpu/vulkan_renderer.cpp
+@@ -100,6 +100,8 @@ constexpr std::uint32_t kSettleFrames = 12u;
+ // a fade, a backdrop or a copy of the picture, which spreads with the 3D view
+ // instead of keeping the interface's proportions.
+ constexpr float kScreenWideDraw = 470.0f;
++// One also at least this tall covers the whole screen (a zoom leaves it be).
++constexpr float kScreenTallDraw = 262.0f;
+ // Room for one frame's vertices. With frame interpolation a frame cannot reuse
+ // its region part way through, so all of it must fit: measured at 16.1 MiB in
+ // the busiest areas found (Flooded Forest area 3, Tundra area 2), where 16 MiB
+@@ -1219,6 +1221,11 @@ struct VulkanRenderer::Impl {
+     std::vector<std::array<float, 4>> interface_rects_building;
+     std::vector<std::array<float, 4>> interface_rects_shown;
+     bool shown_drawn{};  // this frame drew into the shown framebuffer
++    // The interface's zoom (set_interface_zoom), and whether the draws now
++    // are between its markers.
++    InterfaceZoom zoom{};
++    bool zooming{};
++    bool zooming_across{};  // between kMarkerZoomAcrossBegin and End
+     std::uint32_t sharp_text_cached_factor{};
+     std::uint64_t sharp_text_bytes{};  // of the cached textures drawn sharp
+     // texture_clock when the previous frame and this one began: sharp text
+@@ -2422,8 +2429,18 @@ struct VulkanRenderer::Impl {
+         static const bool off = portablekit::env("NO_NATIVE_TEXT") != nullptr;
+         return off;
+     }
++    // Where a 2D draw is drawn: a PSP position (x, y) goes to
++    // (x * scale_x + offset_x, y * scale_y + offset_y), still in PSP pixels.
++    struct PlaneFit {
++        float scale_x = 1.0f, offset_x = 0.0f, scale_y = 1.0f, offset_y = 0.0f;
++        [[nodiscard]] bool moves() const {
++            return scale_x != 1.0f || offset_x != 0.0f || scale_y != 1.0f || offset_y != 0.0f;
++        }
++        [[nodiscard]] float x(float v) const { return v * scale_x + offset_x; }
++        [[nodiscard]] float y(float v) const { return v * scale_y + offset_y; }
++    };
+     TextQuad native_text(const GuestMemory &memory, const DrawCall &call, const std::array<const Vertex *, 4> &corners,
+-                         float fit_x, float fit_y, VkDescriptorSet &descriptor, float &page_side);
++                         const PlaneFit &place, VkDescriptorSet &descriptor, float &page_side);
+     enum class GlyphAdd { Ready, Full, Failed };
+     GlyphAdd atlas_glyph(GlyphPage &page, std::uint64_t key, std::uint32_t code, float scale_x, float scale_y,
+                          float shift_x, const AtlasGlyph *&out);
+@@ -2881,6 +2898,35 @@ struct VulkanRenderer::Impl {
+     // about the screen's centre, which gives it square pixels again. False
+     // when nothing needs fitting.
+     [[nodiscard]] bool interface_fit(float &fit_x, float &fit_y) const;
++    // Where a through-mode draw into the shown framebuffer that covers
++    // left..right x top..bottom is drawn: the zoom while the draws are
++    // between its markers, then the interface's fit under Fill. A draw as
++    // wide as the screen is not fitted and keeps its width in a zoom.
++    [[nodiscard]] PlaneFit interface_place(float left, float top, float right, float bottom) const;
++    // Whether any draw can be placed other than where the game put it.
++    [[nodiscard]] bool places_interface() const {
++        float fit_x = 1.0f, fit_y = 1.0f;
++        return (zooming &&
++                (zoom.scale != 1.0f || zoom.shift_y != 0.0f || zoom.hide_to > zoom.hide_from || zoom.pin)) ||
++               interface_fit(fit_x, fit_y);
++    }
++    // Whether a through-mode draw that covers left..right x top..bottom is
++    // the zoom's pinned part.
++    [[nodiscard]] bool interface_pinned(float left, float top, float right, float bottom) const {
++        if (!zooming || !zoom.pin) return false;
++        const float middle_x = 0.5f * (left + right), middle_y = 0.5f * (top + bottom);
++        return middle_x >= zoom.pin_left && middle_x < zoom.pin_right && middle_y >= zoom.pin_top &&
++               middle_y < zoom.pin_bottom;
++    }
++    // Whether a through-mode draw into the shown framebuffer that covers
++    // left..right x top..bottom is left out: in a zoom, in its hidden band.
++    [[nodiscard]] bool interface_hidden(float left, float top, float right, float bottom) const {
++        if (!zooming || zoom.hide_to <= zoom.hide_from) return false;
++        if (right - left >= kScreenWideDraw && bottom - top >= kScreenTallDraw) return false;
++        if (interface_pinned(left, top, right, bottom)) return false;
++        const float middle = 0.5f * (top + bottom);
++        return middle >= zoom.hide_from && middle < zoom.hide_to;
++    }
+     [[nodiscard]] bool shows(std::uint32_t address) const {
+         return address != 0u && (address == display_addresses[0] || address == display_addresses[1]);
+     }
+@@ -6113,7 +6159,7 @@ void VulkanRenderer::Impl::report_native_text() {
+ 
+ VulkanRenderer::Impl::TextQuad VulkanRenderer::Impl::native_text(const GuestMemory &memory, const DrawCall &call,
+                                                                 const std::array<const Vertex *, 4> &corners,
+-                                                                float fit_x, float fit_y, VkDescriptorSet &descriptor,
++                                                                const PlaneFit &place, VkDescriptorSet &descriptor,
+                                                                 float &page_side) {
+     const TextureState &state = call.texture;
+     if (!sharp_text || native_text_off() || !fonts::sharp_text_available()) return TextQuad::NotText;
+@@ -6220,14 +6266,14 @@ VulkanRenderer::Impl::TextQuad VulkanRenderer::Impl::native_text(const GuestMemo
+         glyph_font_generation = fonts::generation();
+     }
+ 
+-    // A PSP position to a target pixel: the interface's fit about the
+-    // screen's centre (1 when not fitted), then the target's scale.
++    // A PSP position to a target pixel: the quad's place (its zoom and fit;
++    // none when not placed), then the target's scale.
+     const float target_x = static_cast<float>(target_extent.width) / static_cast<float>(kPspWidth);
+     const float target_y = static_cast<float>(target_extent.height) / static_cast<float>(kPspHeight);
+-    const float ax = fit_x * target_x;
+-    const float bx = 0.5f * static_cast<float>(kPspWidth) * (1.0f - fit_x) * target_x;
+-    const float ay = fit_y * target_y;
+-    const float by = 0.5f * static_cast<float>(kPspHeight) * (1.0f - fit_y) * target_y;
++    const float ax = place.scale_x * target_x;
++    const float bx = place.offset_x * target_x;
++    const float ay = place.scale_y * target_y;
++    const float by = place.offset_y * target_y;
+     // A buffer position to a target pixel, through the quad.
+     const float bu0 = static_cast<float>(text_glyphs.column) + u_at_x0;
+     const float bu1 = static_cast<float>(text_glyphs.column) + u_at_x1;
+@@ -8462,6 +8508,38 @@ bool VulkanRenderer::Impl::interface_fit(float &fit_x, float &fit_y) const {
+     return fit_x < 0.999f || fit_y < 0.999f;
+ }
+ 
++VulkanRenderer::Impl::PlaneFit VulkanRenderer::Impl::interface_place(float left, float top, float right,
++                                                                     float bottom) const {
++    PlaneFit place;
++    const bool wide = right - left >= kScreenWideDraw;
++    const bool whole = wide && bottom - top >= kScreenTallDraw;
++    if (interface_pinned(left, top, right, bottom) && zoom.pin_scale > 0.0f && !wide) {
++        place.scale_x = place.scale_y = zoom.pin_scale;
++        place.offset_x = zoom.pin_to_x - zoom.pin_from_x * zoom.pin_scale;
++        place.offset_y = zoom.pin_to_y - zoom.pin_from_y * zoom.pin_scale;
++    } else if (zooming && zoom.scale > 0.0f && !whole) {
++        const float s = zoom.scale;
++        const bool lower = 0.5f * (top + bottom) >= zoom.lower_from;
++        const float anchor_y = lower ? zoom.lower_anchor_y : zoom.anchor_y;
++        if (!wide && !(lower && zoom.lower_keeps_width && !zooming_across)) {
++            place.scale_x = s;
++            place.offset_x = zoom.anchor_x * (1.0f - s);
++        }
++        place.scale_y = s;
++        place.offset_y = anchor_y * (1.0f - s) + (lower ? 0.0f : zoom.shift_y);
++    }
++    float fit_x = 1.0f, fit_y = 1.0f;
++    if (!wide && interface_fit(fit_x, fit_y)) {
++        const float centre_x = 0.5f * static_cast<float>(kPspWidth);
++        const float centre_y = 0.5f * static_cast<float>(kPspHeight);
++        place.scale_x *= fit_x;
++        place.offset_x = place.offset_x * fit_x + centre_x * (1.0f - fit_x);
++        place.scale_y *= fit_y;
++        place.offset_y = place.offset_y * fit_y + centre_y * (1.0f - fit_y);
++    }
++    return place;
++}
++
+ void VulkanRenderer::Impl::follow_window() {
+     if (!ready || recording) return;
+     const VkExtent2D wanted = wanted_target_extent();
+@@ -8917,6 +8995,7 @@ void VulkanRenderer::begin_frame() {
+     if (impl.shown_drawn) impl.interface_rects_shown.swap(impl.interface_rects_building);
+     impl.interface_rects_building.clear();
+     impl.shown_drawn = false;
++    impl.zooming = impl.zooming_across = false;
+     // The next slot: its fence is the frame slot_count frames back.
+     impl.slot = (impl.slot + 1u) % impl.slot_count;
+     Impl::FrameSlot &frame = impl.slots[impl.slot];
+@@ -9119,6 +9198,16 @@ void VulkanRenderer::marker(std::uint32_t marker, std::uint32_t target_address)
+     if (!impl.recording) begin_frame();
+     if (marker == kMarkerSplitLeft) impl.take_split_left(target_address);
+     if (marker == kMarkerSplitCompose) impl.compose_split(target_address);
++    if (marker == kMarkerZoomBegin) impl.zooming = true;
++    if (marker == kMarkerZoomEnd) impl.zooming = impl.zooming_across = false;
++    if (marker == kMarkerZoomAcrossBegin) impl.zooming_across = true;
++    if (marker == kMarkerZoomAcrossEnd) impl.zooming_across = false;
++}
++
++void VulkanRenderer::set_interface_zoom(const InterfaceZoom &zoom) {
++    if (!impl_) return;
++    const Impl::Guard guard(*impl_);
++    impl_->zoom = zoom;
+ }
+ 
+ void VulkanRenderer::submit(const DrawCall &call, const GuestMemory &memory) {
+@@ -9816,20 +9905,22 @@ void VulkanRenderer::submit(const DrawCall &call, const GuestMemory &memory) {
+     // itself.
+     VkDescriptorSet text_descriptor = VK_NULL_HANDLE;
+     float text_page_side = 0.0f;
+-    bool text_fitted = false;
++    Impl::PlaneFit text_place;
+     if (call.through && call.texture.enabled && !call.clear_mode && !raw && framebuffer_source.target == nullptr &&
+         call.primitive == PrimitiveType::TriangleFan && count == 4u) {
+         const std::array<const Vertex *, 4> corners{&vertex_at(0), &vertex_at(1), &vertex_at(2), &vertex_at(3)};
+         float left = corners[0]->position[0], right = left;
++        float top = corners[0]->position[1], bottom = top;
+         for (const Vertex *corner : corners) {
+             left = std::min(left, corner->position[0]);
+             right = std::max(right, corner->position[0]);
++            top = std::min(top, corner->position[1]);
++            bottom = std::max(bottom, corner->position[1]);
+         }
+-        float text_fit_x = 1.0f, text_fit_y = 1.0f;
+-        text_fitted = impl.shows(call.target.color_address) && impl.interface_fit(text_fit_x, text_fit_y) &&
+-                      right - left < kScreenWideDraw;
+-        if (!text_fitted) text_fit_x = text_fit_y = 1.0f;
+-        switch (impl.native_text(memory, call, corners, text_fit_x, text_fit_y, text_descriptor, text_page_side)) {
++        if (impl.shows(call.target.color_address) && impl.interface_hidden(left, top, right, bottom)) return;
++        if (impl.shows(call.target.color_address) && impl.places_interface())
++            text_place = impl.interface_place(left, top, right, bottom);
++        switch (impl.native_text(memory, call, corners, text_place, text_descriptor, text_page_side)) {
+         case Impl::TextQuad::Nothing:
+             return;
+         case Impl::TextQuad::Glyphs:
+@@ -9848,24 +9939,33 @@ void VulkanRenderer::submit(const DrawCall &call, const GuestMemory &memory) {
+     // again. Draws that cover the screen's width (fades, backdrops) and
+     // draws that sample a rendered picture (blur, the quest-reward
+     // background) belong with the 3D view and stay spread.
+-    float fit_x = 1.0f, fit_y = 1.0f;
++    // A part of the interface the profile has drawn smaller (the zoom
++    // markers) is placed the same way, before the fit.
++    Impl::PlaneFit place;
+     bool fitted = false;
+-    if (call.through && !call.clear_mode && framebuffer_source.target == nullptr &&
+-        impl.shows(call.target.color_address) && impl.interface_fit(fit_x, fit_y)) {
+-        float left = impl.scratch.front().x, right = left;
+-        for (const GpuVertex &vertex : impl.scratch) {
+-            left = std::min(left, vertex.x);
+-            right = std::max(right, vertex.x);
++    if (call.through && !call.clear_mode && framebuffer_source.target == nullptr && !impl.scratch.empty() &&
++        impl.shows(call.target.color_address) && impl.places_interface()) {
++        if (text_descriptor != VK_NULL_HANDLE) {
++            // Glyphs are placed as their quad is.
++            place = text_place;
++        } else {
++            float left = impl.scratch.front().x, right = left;
++            float top = impl.scratch.front().y, bottom = top;
++            for (const GpuVertex &vertex : impl.scratch) {
++                left = std::min(left, vertex.x);
++                right = std::max(right, vertex.x);
++                top = std::min(top, vertex.y);
++                bottom = std::max(bottom, vertex.y);
++            }
++            if (impl.interface_hidden(left, top, right, bottom)) return;
++            place = impl.interface_place(left, top, right, bottom);
+         }
+-        if (text_descriptor != VK_NULL_HANDLE ? text_fitted : right - left < kScreenWideDraw) {
+-            fitted = true;
+-            const float centre_x = 0.5f * static_cast<float>(kPspWidth);
+-            const float centre_y = 0.5f * static_cast<float>(kPspHeight);
++        fitted = place.moves();
++        if (fitted)
+             for (GpuVertex &vertex : impl.scratch) {
+-                vertex.x = centre_x + (vertex.x - centre_x) * fit_x;
+-                vertex.y = centre_y + (vertex.y - centre_y) * fit_y;
++                vertex.x = place.x(vertex.x);
++                vertex.y = place.y(vertex.y);
+             }
+-        }
+     }
+     // The 2D interface's place on the screen (interface_rects()).
+     if (!call.clear_mode && impl.shows(call.target.color_address)) impl.shown_drawn = true;
+@@ -10347,12 +10447,10 @@ void VulkanRenderer::submit(const DrawCall &call, const GuestMemory &memory) {
+     float edges[4]{static_cast<float>(sx1), static_cast<float>(sy1), static_cast<float>(sx2 + 1u),
+                    static_cast<float>(sy2 + 1u)};
+     if (fitted) {
+-        const float centre_x = 0.5f * static_cast<float>(kPspWidth);
+-        const float centre_y = 0.5f * static_cast<float>(kPspHeight);
+-        edges[0] = centre_x + (edges[0] - centre_x) * fit_x;
+-        edges[2] = centre_x + (edges[2] - centre_x) * fit_x;
+-        edges[1] = centre_y + (edges[1] - centre_y) * fit_y;
+-        edges[3] = centre_y + (edges[3] - centre_y) * fit_y;
++        edges[0] = place.x(edges[0]);
++        edges[2] = place.x(edges[2]);
++        edges[1] = place.y(edges[1]);
++        edges[3] = place.y(edges[3]);
+     }
+     const auto to_pixels = [](float edge, float scale, std::uint32_t size) {
+         return static_cast<std::int32_t>(
+diff --git a/host/gpu/vulkan_renderer.hpp b/host/gpu/vulkan_renderer.hpp
+index 6bada4c..3b7d4ae 100644
+--- a/host/gpu/vulkan_renderer.hpp
++++ b/host/gpu/vulkan_renderer.hpp
+@@ -173,7 +173,44 @@ public:
+     // game draws after it (its interface) lies over both.
+     static constexpr std::uint32_t kMarkerSplitLeft = 1u;
+     static constexpr std::uint32_t kMarkerSplitCompose = 2u;
++    // A part of the 2D interface drawn smaller (set_interface_zoom): the
++    // through-mode draws into the shown framebuffer between kMarkerZoomBegin
++    // and kMarkerZoomEnd. A frame starts with no zoom.
++    static constexpr std::uint32_t kMarkerZoomBegin = 3u;
++    static constexpr std::uint32_t kMarkerZoomEnd = 4u;
++    // Inside a zoom: the draws between these are drawn smaller across even
++    // in a lower part that keeps its width (InterfaceZoom::lower_keeps_width):
++    // the text on a band.
++    static constexpr std::uint32_t kMarkerZoomAcrossBegin = 5u;
++    static constexpr std::uint32_t kMarkerZoomAcrossEnd = 6u;
+     void marker(std::uint32_t marker, std::uint32_t target_address);
++    // How the draws between the zoom markers are drawn, in the PSP's pixels:
++    // at `scale` of their size about (anchor_x, anchor_y) and then `shift_y`
++    // lower, or about (anchor_x, lower_anchor_y) for a draw whose middle is
++    // at or below `lower_from`; with `lower_keeps_width`, a lower draw keeps
++    // its width and place across (a band along the screen's foot) unless it
++    // is between the across markers. A draw as wide as the screen keeps its
++    // width and one that covers the whole screen is left as it is. A draw
++    // whose middle is from `hide_from` to before `hide_to` (where the game
++    // put it) is not drawn at all: a part the profile draws itself. With
++    // `pin`, a draw whose middle is in the pin's box (pin_left..pin_right x
++    // pin_top..pin_bottom, where the game put it) is never hidden and is drawn
++    // at `pin_scale` of its size with its point (pin_from_x, pin_from_y) at
++    // (pin_to_x, pin_to_y): a game part the profile places itself. Text is
++    // drawn at the size it is shown at.
++    struct InterfaceZoom {
++        float scale = 1.0f;
++        float anchor_x = 240.0f, anchor_y = 136.0f;
++        float shift_y = 0.0f;
++        float lower_from = 1.0e9f, lower_anchor_y = 272.0f;
++        bool lower_keeps_width = false;
++        float hide_from = 0.0f, hide_to = 0.0f;
++        bool pin = false;
++        float pin_left = 0.0f, pin_top = 0.0f, pin_right = 0.0f, pin_bottom = 0.0f;
++        float pin_from_x = 0.0f, pin_from_y = 0.0f, pin_to_x = 0.0f, pin_to_y = 0.0f;
++        float pin_scale = 1.0f;
++    };
++    void set_interface_zoom(const InterfaceZoom &zoom);
+     // Writes the framebuffer shown a frame or two ago back to guest VRAM, in
+     // the guest's pixel format at 480x272, so game code that copies a frame
+     // out of VRAM with the CPU or DMA finds the picture instead of stale
+-- 
+2.53.0.windows.1
+
