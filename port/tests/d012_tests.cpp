@@ -38,6 +38,7 @@
 #include "d012_skill_pages_rules.hpp"
 #include "d012_stick_rest.hpp"
 #include "d012_summon_slot_rules.hpp"
+#include "d012_training_rules.hpp"
 #include "d012_update_rules.hpp"
 #include "d012_versus_rules.hpp"
 #include "d012_voice_scenes.hpp"
@@ -3916,6 +3917,139 @@ const char *labyrinth_name(int id) {
     }
 }
 
+void test_training_attacks() {
+    namespace ta = d012::training_attacks;
+    // Jecht's twelve, as the game's table has them (run eq1): Bravery 00, 02,
+    // 03 on the ground and 01, 04, 05 in the air; HP 06, 07, 0A on the ground
+    // and 08, 09, 0B in the air. Plus one for either, and one listed twice.
+    const std::vector<ta::Ability> jecht = {
+        {0x00, 0, 0}, {0x01, 0, 1}, {0x02, 0, 0}, {0x03, 0, 0}, {0x04, 0, 1}, {0x05, 0, 1},
+        {0x06, 1, 0}, {0x07, 1, 0}, {0x08, 1, 1}, {0x09, 1, 1}, {0x0A, 1, 0}, {0x0B, 1, 1},
+        {0x0C, 0, ta::kEither}, {0x02, 0, 0}};
+    using Keys = std::vector<std::uint8_t>;
+    expect(ta::choices(0, jecht) == Keys{ta::kEmpty, 0x00, 0x02, 0x03, 0x0C},
+           "a ground Bravery slot: empty, the ground Bravery attacks, and one for either, each once");
+    expect(ta::choices(2, jecht) == ta::choices(0, jecht), "the ground's three slots hold the same");
+    expect(ta::choices(4, jecht) == Keys{ta::kEmpty, 0x01, 0x04, 0x05, 0x0C}, "an air Bravery slot");
+    expect(ta::choices(6, jecht) == Keys{ta::kEmpty, 0x06, 0x07, 0x0A}, "a ground HP slot: no Bravery attack");
+    expect(ta::choices(11, jecht) == Keys{ta::kEmpty, 0x08, 0x09, 0x0B}, "an air HP slot");
+    expect(ta::choices(12, jecht) == Keys{ta::kEmpty} && ta::choices(-1, jecht) == Keys{ta::kEmpty},
+           "no slot past the twelve");
+    expect(ta::choices(0, {}) == Keys{ta::kEmpty}, "a character with no abilities: empty alone");
+    expect(ta::form_count(jecht) == 1, "abilities in every form: one form");
+
+    // Lightning's, as the USA disc's table has them (system.bin ablt +0x1E):
+    // Launch and Blitz for Commando, Fire for Ravager, Cure for Medic, either
+    // place; an HP attack for all three.
+    const std::vector<ta::Ability> lightning = {
+        {0x05, 0, 0, 1}, {0x06, 0, 0, 1}, {0x0D, 0, 0, 2}, {0x11, 0, 0, 4}, {0x18, 0, 1, 4}, {0x1B, 1, 0, 7}};
+    expect(ta::form_count(lightning) == 3, "Lightning: three forms");
+    expect(ta::choices(0, lightning, 0) == Keys{ta::kEmpty, 0x05, 0x06}, "Commando's ground Bravery attacks");
+    expect(ta::choices(0, lightning, 1) == Keys{ta::kEmpty, 0x0D}, "Ravager's");
+    expect(ta::choices(0, lightning, 2) == Keys{ta::kEmpty, 0x11}, "Medic's, the air's Cure left out");
+    expect(ta::choices(3, lightning, 2) == Keys{ta::kEmpty, 0x18}, "Medic's in the air");
+    for (int form = 0; form < 3; ++form)
+        expect(ta::choices(6, lightning, form) == Keys{ta::kEmpty, 0x1B}, "an HP attack in every form");
+    expect(ta::choices(0, lightning) == ta::choices(0, lightning, 0), "the first form when none is given");
+    expect(ta::choices(0, lightning, 3) == Keys{ta::kEmpty} && ta::choices(0, lightning, -1) == Keys{ta::kEmpty},
+           "no attack for a form past the build's");
+    // Cecil's two (1 and 2), Chaos's mask of both (3), and a mask of 0 as all.
+    expect(ta::form_count(std::vector<ta::Ability>{{0x00, 0, 0, 1}, {0x01, 0, 0, 2}, {0x02, 1, 0, 7}}) == 2,
+           "Cecil: two forms");
+    expect(ta::form_count(std::vector<ta::Ability>{{0x00, 0, 0, 3}}) == 2, "a mask of two forms: two");
+    const std::vector<ta::Ability> unset = {{0x00, 0, 0, 0}};
+    expect(ta::form_count(unset) == 1 && ta::choices(0, unset, 2) == Keys{ta::kEmpty, 0x00},
+           "a mask of 0: in every form");
+
+    const Keys ground = ta::choices(0, jecht);
+    expect(ta::step(ground, 0x00, 1) == 0x02, "the next attack");
+    expect(ta::step(ground, 0x02, -1) == 0x00, "the attack before");
+    expect(ta::step(ground, 0x0C, 1) == ta::kEmpty, "past the last: empty");
+    expect(ta::step(ground, ta::kEmpty, -1) == 0x0C, "before empty: the last");
+    expect(ta::step(ground, 0x07, 1) == ta::kEmpty && ta::step(ground, 0x07, -1) == 0x0C,
+           "a key that does not fit steps to the first, or back to the last");
+    expect(ta::step(Keys{}, 0x00, 1) == 0x00, "nothing to step through: as it was");
+    // Every choice is reached once going round, either way.
+    for (const int by : {1, -1}) {
+        std::uint8_t at = ta::kEmpty;
+        Keys seen;
+        for (std::size_t i = 0; i < ground.size(); ++i) seen.push_back(at = ta::step(ground, at, by));
+        expect(at == ta::kEmpty, "round once, back where it started");
+        std::sort(seen.begin(), seen.end());
+        Keys sorted = ground;
+        std::sort(sorted.begin(), sorted.end());
+        expect(seen == sorted, "every choice once");
+    }
+
+    // Branches (step 14): Onion Knight's, as the USA disc's table has them
+    // (system.bin ablt: +0x06 the attack a branch follows).
+    constexpr std::uint8_t E = ta::kEmpty, A = ta::kAllForms;
+    const std::vector<ta::Ability> onion = {
+        {0x00, 0, 0, A, E},       // Multi-Hit
+        {0x01, 0, E, A, 0x00},    // Extra Slice, after Multi-Hit
+        {0x02, 1, E, A, 0x00},    // Swordshower, after Multi-Hit
+        {0x09, 0, 1, A, E},       // Thunder
+        {0x0A, 0, E, A, 0x09},    // Thundaga, after Thunder
+        {0x0B, 1, E, A, 0x09},    // Flare, after Thunder
+        {0x0C, 1, 0, A, E},       // Blade Torrent
+        {0x0D, 0, 0, A, E},       // a Bravery attack with no branch
+    };
+    expect(ta::choices(0, onion) == Keys{E, 0x00, 0x0D}, "a branch is not offered for a Bravery slot");
+    expect(ta::choices(3, onion) == Keys{E, 0x09}, "nor in the air");
+    expect(ta::choices(6, onion) == Keys{E, 0x0C}, "nor an HP branch for an HP slot");
+    expect(ta::branch_choices(0x09, ta::kBravery, onion) == Keys{E, 0x0A}, "Thunder's Bravery branch");
+    expect(ta::branch_choices(0x09, ta::kHp, onion) == Keys{E, 0x0B}, "Thunder's HP branch");
+    expect(ta::branch_choices(0x0D, ta::kHp, onion) == Keys{E} && !ta::has_branches(0x0D, onion),
+           "an attack with no branch");
+    expect(ta::has_branches(0x00, onion) && !ta::has_branches(E, onion), "Multi-Hit has branches, empty none");
+    expect((ta::first_branches(0x09, onion) == ta::Branches{0x0A, 0x0B, E}),
+           "an attack put in a slot comes with its branches, Bravery first");
+    expect((ta::branch_slots(E, 0x0B) == ta::Branches{0x0B, E, E}), "an HP branch alone: in the first slot");
+    expect((ta::branch_slots(E, E) == ta::kNoBranches), "no branch: all empty");
+    expect((ta::branches_of(ta::Branches{0x0B, 0x0A, E}, 0x09, onion) == std::array<std::uint8_t, 2>{0x0A, 0x0B}),
+           "the branches read whatever their order");
+    expect((ta::branches_of(ta::Branches{0x01, 0x02, E}, 0x09, onion) == std::array<std::uint8_t, 2>{E, E}),
+           "branches left from another attack are not counted");
+    // Tifa's: each first part any of several second ones, all Bravery.
+    const std::vector<ta::Ability> tifa = {{0x02, 0, 0, A, E}, {0x17, 0, 0, A, 0x02}, {0x1E, 0, 0, A, 0x02}};
+    expect(ta::branch_choices(0x02, ta::kBravery, tifa) == Keys{E, 0x17, 0x1E}, "Tifa: a choice of second parts");
+    expect((ta::first_branches(0x02, tifa) == ta::Branches{0x17, E, E}), "Tifa: the first second part");
+    expect((ta::branches_of(ta::Branches{0x1E, 0x17, E}, 0x02, tifa) == std::array<std::uint8_t, 2>{0x1E, E}),
+           "two of a type: the first counts");
+    // A branch in one form alone (a mask of 1) is not offered in another.
+    const std::vector<ta::Ability> formed = {{0x00, 0, 0, 1, E}, {0x01, 1, 0, 1, 0x00}};
+    expect(ta::branch_choices(0x00, ta::kHp, formed, 0) == Keys{E, 0x01} &&
+               ta::branch_choices(0x00, ta::kHp, formed, 1) == Keys{E},
+           "a branch in its form only");
+}
+
+void test_training_panel() {
+    namespace tp = d012::training_panel;
+    // The cursor goes round at either end, by one or by several steps.
+    expect(tp::step_cursor(0, -1, 4) == 3, "up from the first row is the last");
+    expect(tp::step_cursor(3, 1, 4) == 0, "down from the last row is the first");
+    expect(tp::step_cursor(1, 6, 4) == 3, "steps past the end go round");
+    expect(tp::step_cursor(2, 1, 0) == 0, "no rows: the first");
+    // A view of 5 places on 12 rows follows the cursor, moving no more than
+    // it must.
+    expect(tp::view_first(3, 0, 4, 5) == 0, "all rows fit: from the first");
+    expect(tp::view_first(4, 0, 12, 5) == 0, "the cursor in view: the view stays");
+    expect(tp::view_first(5, 0, 12, 5) == 1, "one past the view: one on");
+    expect(tp::view_first(2, 4, 12, 5) == 2, "above the view: it starts at the cursor");
+    expect(tp::view_first(11, 0, 12, 5) == 7, "the last row: the view ends with it");
+    expect(tp::view_first(0, 7, 12, 5) == 0, "round to the first: the view at the top");
+    expect(tp::view_first(3, 9, 12, 5) == 3, "a view past the end comes back");
+    // With a fixed first row (the form's), a view of 5 places shows it and 4
+    // of the rest.
+    expect(tp::view_first_under(0, 0, 8, 5, 1) == 1, "on the fixed row: the rest from their first");
+    expect(tp::view_first_under(4, 1, 8, 5, 1) == 1, "the fourth under it: in view");
+    expect(tp::view_first_under(5, 1, 8, 5, 1) == 2, "the fifth: one on");
+    expect(tp::view_first_under(0, 4, 8, 5, 1) == 4, "back on the fixed row: the view stays");
+    expect(tp::view_first_under(7, 1, 8, 5, 1) == 4, "the last: the view ends with it");
+    expect(tp::view_first_under(2, 3, 5, 5, 1) == 1, "all fit: from the first under it");
+    expect(tp::view_first_under(5, 0, 12, 5, 0) == tp::view_first(5, 0, 12, 5), "none fixed: as view_first");
+}
+
 void test_labyrinth_rules() {
     namespace lr = d012::labyrinth_rules;
     lr::Run run;
@@ -4054,6 +4188,8 @@ int main(int argc, char **argv) {
     test_manikin_look();
     test_replay_track();
     test_labyrinth_rules();
+    test_training_attacks();
+    test_training_panel();
     if (g_failures == 0) std::cout << "all passed\n";
     return g_failures == 0 ? 0 : 1;
 }

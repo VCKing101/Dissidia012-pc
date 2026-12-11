@@ -43,8 +43,12 @@
 #include "d012_training.hpp"
 
 #include "d012_decomp_harness.hpp"
+#include "d012_training_rules.hpp"
 #include "d012_input.hpp"
+#include "d012_manikin_rules.hpp"
+#include "d012_package_index.hpp"
 #include "d012_versus.hpp"
+#include "fonts/game_font.hpp"
 #include "hle/hle_common.hpp"
 #include "portablekit/hle_extension.hpp"
 #include "install/user_data.hpp"
@@ -53,8 +57,10 @@
 
 #if defined(PORTABLEKIT_HAS_RENDERER)
 #include "d012_button_prompts.hpp"
+#include "gpu/vulkan_renderer.hpp"
 #include "imgui.h"
 #include "input/bindings.hpp"
+#include "ui/layer.hpp"
 #include "ui/ui.hpp"
 #endif
 
@@ -68,6 +74,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -138,19 +145,112 @@ struct Music {
     std::uint32_t file = 0;    // the stream's open file
     bool reading = false;      // a read of the stream is on
 };
-enum class Page { Top, Opponent, Cpu, Gauges, YourGauges, TheirGauges, Display, Moves, MoveList, Leave };
+// The pause's pages: its tabs (L and R), and the attack picker the Moves tab
+// opens.
+enum class Page { Pause, Opponent, Gauges, Display, Moves, Picker };
+constexpr int kTabCount = 5;
+
+using Units = std::vector<std::uint16_t>;
+
+// The pause's rows as the port draws them (step 12): a run of a row's text,
+// in UTF-8, at `size` of the rows' text size, dimmer or not.
+struct Run {
+    std::string text;
+    float size = 1.0f;
+    bool dim = false;
+    bool accent = false;  // an attack's effect, in the colour the game shows it in
+};
+using Runs = std::vector<Run>;
+// An attack's description as the Customize screen's Abilities page shows it
+// (menu 0x08AD1924), drawn under the rows (step 13): for an HP attack that
+// branches from a Bravery attack "Branching from" that one, then the
+// description's lines.
+struct Info {
+    std::vector<Runs> lines;
+};
+// A row: its id and help message (the game's list's, for its help line and
+// its choice) and its text: a name alone, centred, or a name at the left and
+// one value at the right (a setting) or two in columns (Gauges, Moves).
+struct PanelRow {
+    std::int32_t id = 0, help = 0;
+    Runs name;
+    Runs values[2];
+    int value_count = 0;
+    bool across = false;  // its one value across the value columns, above the titles (the Moves tab's form)
+    bool now = false;     // marked "now": the attack in the slot, the form in use
+    bool closed[2] = {false, false};  // a branch cell with nothing to choose (Moves: the attack has none of that type)
+    std::shared_ptr<const Info> info[2];  // its attacks' descriptions (Moves: by column; the picker: [0])
+};
+
+// A fighter's attack slots in its build: a row of 0x1E bytes for each of its
+// three forms (the first 12 the attacks), 0x5A bytes in all (see the move list).
+constexpr std::size_t kFormRows = 0x5Au;
+
+// One fighter's attacks in this fight: as its build had them when the fight
+// began, and as Training last set them.
+struct Attacks {
+    std::array<std::uint8_t, kFormRows> build{}, chosen{};
+    bool known = false;    // the build read at the fight's start
+    bool changed = false;  // Training's differ from the build
+};
 
 struct State {
     bool chosen = false;
     // The Training menu and the way out of a fight.
     Leave leave = Leave::None;
     // The pause's page, and whether the port is filling its list again.
-    Page page = Page::Top;
+    Page page = Page::Pause;
     bool rebuilding = false;
-    // Since the list was last filled again: Cross or Circle not yet let go,
-    // and the row it opened on.
+    // Since the list was last filled again: Cross, Circle or Start not yet
+    // let go for two reads (the list answers a press a read late: run nt1,
+    // Circle let go at a read the list still backed out at), and the reads
+    // they have been let go.
     bool pause_held = false;
-    std::int32_t pause_row = 0;
+    unsigned unheld_reads = 0;
+    // The row each tab was left on (-1: its first), the box's column on
+    // Gauges (0 you, 1 the opponent) and Moves (0 Bravery, 1 HP), and whose
+    // attacks Moves shows (0 yours, 1 the opponent's).
+    std::int32_t tab_row[kTabCount] = {-1, -1, -1, -1, -1};
+    int column = 0;
+    int move_side = 0;
+    // The picker: the slot it fills (0 to 11; for a branch, its Bravery
+    // slot, 0 to 5), the keys it offers (empty first), and the one in the
+    // slot now. For a branch (step 14) its type (ta::kBravery, ta::kHp; -1
+    // for one of the 12 slots) and the attack it follows (for the heading);
+    // and the row the picker goes back to.
+    int pick_slot = 0;
+    int pick_type = -1;
+    std::string pick_from;
+    std::int32_t pick_back = 0;
+    std::vector<std::uint8_t> picks;
+    // The Moves tab's form shown (-1: the one in use), the one fill_page
+    // showed, and the row fill_page puts the cursor on (by id; -1 none).
+    int move_form = -1;
+    int shown_form = 0;
+    std::int32_t want_row = -1;
+    std::string pick_form;  // the picker's form, in its heading ("" for a fighter without forms)
+    // The attacks' descriptions made so far, by ability id.
+    std::map<std::uint32_t, std::shared_ptr<const Info>> infos;
+    // The page's texts by message id (the helps, and the one row's label the
+    // game's list holds), made as the page is filled.
+    std::vector<std::pair<std::int32_t, Units>> texts;
+    // The page's rows (fill_page), the chosen one and the first shown.
+    std::vector<PanelRow> rows;
+    int cursor = 0, first = 0;
+    // The game's Return to Game help (the pause's own first row's).
+    std::int32_t return_help = -1;
+    // The pause's buttons held at the last read; those pressed and the
+    // cursor's steps (up and down, again while held) not yet taken
+    // (panel_input), and the reads up or down has been held.
+    std::uint32_t pad_held = 0;
+    std::uint32_t panel_pressed = 0;
+    int panel_steps = 0;
+    unsigned hold_reads = 0;
+    // The list's state at the last read, the reads it has had it, and
+    // whether its opening (3) came from shut (0), not from a fill again.
+    std::uint32_t list_state = 0;
+    unsigned state_reads = 0;
+    bool fresh_open = false;
     // The opponent: raw pad 1 fed (and with what, for the input display), the
     // player's last motion, the dummy's press.
     bool fed = false;
@@ -161,10 +261,13 @@ struct State {
     unsigned press_reads = 0, jump_reads = 0, jump_wait = 0, calm_reads = 0;
     bool dummy_hit = false;
     std::uint32_t rng = 0x2545F491u;
-    // The move list page shown: its rows' labels and help (UTF-16), and which
-    // (0 your Bravery attacks, 1 your HP attacks, 2 and 3 the opponent's).
-    std::vector<std::vector<std::uint16_t>> move_labels, move_helps;
-    int move_page = 0;
+    // Aerial recovery: the dummy flying from a Bravery attack's knock-away
+    // last read, the reads to wait before its taps (kNoRecovery: none this
+    // time) and the reads since they began.
+    bool flying = false;
+    std::uint32_t recover_wait = 0, recover_reads = 0;
+    // Each fighter's attacks (0 you, 1 the opponent).
+    Attacks attacks[2];
     // The CPU's type the game picked for this fight (-1 until it starts).
     std::int32_t own_type = -1;
     // The gauges: reads with no hit's reaction, a set-once ask, each
@@ -197,6 +300,17 @@ struct State {
     // Buttons held through a new start of the fight, kept from the game until
     // they are let go: player 1's, and Controller 2's.
     std::uint32_t held_through[2] = {0u, 0u};
+    // The saved state (Save state, Load state; step 16): a snapshot of the
+    // fight as the pause shut after Save state, and its music then; Save
+    // state chosen, waiting for the pause to shut; the save asked, and reads
+    // it waited for the music's read; Load state chosen. The notice over the
+    // fight ("State saved") and reads it has left.
+    std::shared_ptr<const portablekit::snapshot::State> state_shot;
+    Music state_music;
+    bool state_pending = false, want_state_save = false, want_state_load = false;
+    unsigned state_waits = 0;
+    std::string notice;
+    unsigned notice_reads = 0;
     // The reset test.
     std::shared_ptr<const portablekit::snapshot::State> saved;
     bool want_save = false;
@@ -370,12 +484,21 @@ std::int32_t motion(const psprecomp::GuestMemory &m, std::uint32_t fighter) {
 // The fight's start, for the reset after a knockout: the intro's pose marks a
 // new fight (a battle's first, or a rematch's), and the first read where both
 // fighters have left it saves the snapshot.
+// The saved state belongs to its fight: it goes with the fight's snapshot.
+void drop_state(State &t) {
+    if (t.state_shot) std::printf("[training] the saved state dropped\n");
+    t.state_shot.reset();
+    t.state_pending = t.want_state_save = t.want_state_load = false;
+    t.state_waits = 0u;
+}
+
 void watch_start(const psprecomp::GuestMemory &m, State &t, std::uint32_t one, std::uint32_t two, int phase) {
     if (!active() || !ram(one) || !ram(two)) {
         if (t.start || t.intro) std::printf("[training] the fight's snapshot dropped\n");
         t.intro = false;
         t.start.reset();
         t.want_start = false;
+        drop_state(t);
         return;
     }
     const std::int32_t a = motion(m, one), b = motion(m, two);
@@ -383,6 +506,7 @@ void watch_start(const psprecomp::GuestMemory &m, State &t, std::uint32_t one, s
         if (t.start) std::printf("[training] a new fight: its snapshot will be saved again\n");
         t.intro = true;
         t.start.reset();
+        drop_state(t);
         return;
     }
     if (t.intro && !t.start && !t.want_start && phase == 0 && a >= 0 && b >= 0) {
@@ -427,6 +551,8 @@ void watch_start(const psprecomp::GuestMemory &m, State &t, std::uint32_t one, s
 // buttons, +8 and +9 the stick).
 constexpr std::uint32_t kSample = 16u;
 constexpr std::uint32_t kCircle = 0x2000u, kCross = 0x4000u;
+constexpr std::uint32_t kDpadUp = 0x0010u, kDpadRight = 0x0020u, kDpadDown = 0x0040u, kDpadLeft = 0x0080u;
+constexpr std::uint32_t kTriangle = 0x1000u, kSquare = 0x8000u, kL = 0x0100u, kR = 0x0200u, kStart = 0x0008u;
 
 constexpr std::uint32_t kListAdd = 0x088D72E8u;
 constexpr std::uint32_t kListFinish = 0x088D73B4u;
@@ -446,6 +572,9 @@ constexpr std::uint32_t kHelpLine = 0x088CD754u, kHelpLineEnd = 0x088CD754u + 56
 // at FIELD +0xB0 (run p6: shown from battle 0x08B1DED8).
 constexpr std::uint32_t kBandShow = 0x088CCD50u;
 constexpr std::uint32_t kPauseList = 0x230u;  // on FIELD
+// The list's state: 4 while it is open and waiting for a choice (3 as it
+// opens: run pt1; 5 as it closes, then 0: run dt3).
+constexpr std::uint32_t kListState = 0x10u, kListOpen = 4u;
 constexpr std::uint32_t kPauseApBand = 0xB0u;  // on FIELD
 // The game's rows: their ids.
 constexpr std::int32_t kRowReturn = 0, kRowRetry = 1, kRowForfeit = 2;
@@ -457,6 +586,7 @@ constexpr std::uint32_t kLeaveEvent = 13u;
 enum class Control { Dummy, Cpu, Controller2 };
 enum class Stance { Stand, Jump };
 enum class Defence { None, Block, Dodge, BlockAfterHit, DodgeAfterHit, Random };
+enum class Recovery { Off, RightAway, Random };
 enum class Strength { Minimal, VeryLow, Low, Average, High, VeryHigh, Maximum };
 enum class CpuType { Random, Tactician, Valiant, Survivor, Cautious, Calm, Extreme, Conservative, Vicious };
 // The gauges, for each fighter (3.4).
@@ -467,6 +597,7 @@ enum class Start { Normal, Swapped };
 // What is drawn over the fight (3.5).
 enum class Inputs { Off, You, Opponent, Both };
 enum class Damage { On, Off };
+enum class PauseSize { Small, Medium, Large, Original };
 
 struct Gauges {
     Hp hp = Hp::Normal;
@@ -483,17 +614,19 @@ struct Settings {
     Control control = Control::Dummy;
     Stance stance = Stance::Stand;
     Defence defence = Defence::None;
+    Recovery recovery = Recovery::Off;
     Strength strength = Strength::Average;
     CpuType type = CpuType::Random;
     Gauges gauges[2];  // yours, the opponent's
     Start start = Start::Normal;
     Inputs inputs = Inputs::You;
     Damage damage = Damage::On;
+    PauseSize pause_size = PauseSize::Medium;
 };
 
 constexpr const char *kControlNames[] = {"Dummy", "CPU", "Controller 2"};
 constexpr const char *kControlKeys[] = {"dummy", "cpu", "controller2"};
-constexpr const char *kControlHelps[] = {"A dummy that does only what this page says.", "The game's CPU fights you.",
+constexpr const char *kControlHelps[] = {"A dummy that does only what this tab says.", "The game's CPU fights you.",
                                          "A second controller plays the opponent."};
 constexpr const char *kStanceNames[] = {"Stand", "Jump"};
 constexpr const char *kStanceKeys[] = {"stand", "jump"};
@@ -506,6 +639,11 @@ constexpr const char *kDefenceHelps[] = {"The dummy lets your attacks land.",
                                          "The dummy blocks once one of your hits lands.",
                                          "The dummy dodges once one of your hits lands.",
                                          "The dummy blocks, dodges or does nothing."};
+constexpr const char *kRecoveryNames[] = {"Off", "Right away", "Random"};
+constexpr const char *kRecoveryKeys[] = {"off", "right_away", "random"};
+constexpr const char *kRecoveryHelps[] = {"The dummy does not recover when knocked away.",
+                                          "The dummy recovers in the air as soon as it can.",
+                                          "The dummy recovers at a random time, or not at all."};
 constexpr const char *kStrengthNames[] = {"Minimal", "Very Low", "Low", "Average", "High", "Very High", "Maximum"};
 constexpr const char *kStrengthKeys[] = {"minimal", "very_low", "low", "average", "high", "very_high", "maximum"};
 constexpr const char *kStrengthHelps[] = {"The CPU plays at its weakest.", "The CPU plays very weakly.",
@@ -575,32 +713,56 @@ constexpr const char *kInputsHelps[] = {"No input display.", "Your inputs, on th
 constexpr const char *kDamageNames[] = {"On", "Off"};
 constexpr const char *kDamageKeys[] = {"on", "off"};
 constexpr const char *kDamageHelps[] = {"Your hits' Bravery and HP damage, at the top right.", "No damage info."};
+constexpr const char *kPauseSizeNames[] = {"Small", "Medium", "Large", "Original"};
+constexpr const char *kPauseSizeKeys[] = {"small", "medium", "large", "original"};
+constexpr const char *kPauseSizeHelps[] = {"The pause menu at 60% of the game's size.",
+                                           "The pause menu at 70% of the game's size.",
+                                           "The pause menu at 85% of the game's size.",
+                                           "The pause menu at the game's own size."};
+// The pause's size, by PauseSize (step 11).
+constexpr float kPauseScales[] = {0.6f, 0.7f, 0.85f, 1.0f};
 
-// ---- Training's rows in the pause, on pages ------------------------------------
+// ---- Training's rows in the pause, on tabs ------------------------------------
 //
 // Training's rows (ids from 0x80) and their help (from 0x9F) are past the
 // messages the battle's lists use (0 to 0x5F), and are made only for the
 // pause's own list: a label asked for one of its rows, a help asked for a
 // help one of its rows has. A page is the same list, cleared and filled
 // again while the pause stays open (battle 0x08B1EBE8 called again, as the
-// game does after the forfeit question's NO): the Top page is the game's
-// Return to Game and Retry with Training's rows after them; the other pages
-// are Training's alone, with Back. A row's text follows its setting's value.
-constexpr std::int32_t kRowChange = 0x80, kRowExit = 0x81, kRowOpponent = 0x82;
+// game does after the forfeit question's NO). The pages are tabs, which L and
+// R go between (their names drawn by the port where the page heading was):
+// Pause is the game's Return to Game and Retry with Change fighters and Exit
+// Training after them; Opponent, Gauges and Display hold the settings, each
+// row its name and its value; Moves holds each fighter's attacks, and opens
+// the attack picker. Circle and Start close the pause on any tab, as on the
+// game's own (the picker goes back to Moves).
+constexpr std::int32_t kRowChange = 0x80, kRowExit = 0x81;
+// Save state and Load state (step 16), under Retry; Load state's help while
+// nothing is saved.
+constexpr std::int32_t kRowSaveState = 0x8A, kRowLoadState = 0x8B, kHelpNoState = 0xAC;
 constexpr std::int32_t kRowControl = 0x83, kRowStance = 0x84, kRowDefence = 0x85, kRowStrength = 0x86, kRowType = 0x87;
-constexpr std::int32_t kRowDefaults = 0x88, kRowBack = 0x89;
-constexpr std::int32_t kRowGauges = 0x8A, kRowYourGauges = 0x8B, kRowTheirGauges = 0x8C;
+constexpr std::int32_t kRowDefaults = 0x88, kRowRecovery = 0x89;
 constexpr std::int32_t kRowHp = 0x8D, kRowMaxHp = 0x8E, kRowBravery = 0x8F, kRowEx = 0x90, kRowAssist = 0x91;
 constexpr std::int32_t kRowRefill = 0x92, kRowStart = 0x93;
-constexpr std::int32_t kRowDisplay = 0x94, kRowLeave = 0x95, kRowInputs = 0x96, kRowDamage = 0x97;
-constexpr std::int32_t kRowCpu = 0x98, kRowMoves = 0x99;
-constexpr std::int32_t kRowMyBravery = 0x9A, kRowMyHp = 0x9B, kRowTheirBravery = 0x9C, kRowTheirHp = 0x9D;
-constexpr std::int32_t kFirstRow = 0x80, kLastRow = 0x9D;
-// A move list page's rows (one for each equipped attack, six at most) and
-// their help.
-constexpr std::int32_t kFirstMove = 0x100, kLastMove = 0x105, kFirstMoveHelp = 0x110, kLastMoveHelp = 0x115;
+constexpr std::int32_t kRowInputs = 0x96, kRowDamage = 0x97, kRowPauseSize = 0x98;
+// The Moves tab's rows (one for each command: on the ground and in the air,
+// the stick neutral, up and down) and their helps (one for each attack slot:
+// the Bravery attacks', then the HP attacks'); the picker's rows (one for
+// each attack it offers, 256 at most) and their helps.
+// A help is shown again only when the chosen row's help message changes, so
+// each help Training shows has its own number: a move's by form, side, column
+// and row (0x500 to 0x547), a pick's by its place among all the picks (from
+// 0x200). A fighter with forms (Lightning's paradigms, step 13) has a row for
+// the form shown first, its help by side and form (0x168 to 0x16E).
+constexpr std::int32_t kFirstMove = 0x100, kLastMove = 0x105, kFirstMoveHelp = 0x500;
+constexpr std::int32_t kFirstPick = 0x400, kLastPick = 0x4FF, kFirstPickHelp = 0x200;
+constexpr std::int32_t kRowForm = 0x99, kFirstFormHelp = 0x168;
+// Under a Bravery attack that has branches (step 14), a row for them: its
+// Bravery branch in the Bravery column, its HP branch in the HP column; their
+// helps by form, side, column and row (0x548 to 0x58F).
+constexpr std::int32_t kFirstBranch = 0x110, kLastBranch = 0x115, kFirstBranchHelp = 0x548;
 constexpr std::int32_t kHelpRetry = 0x9F;
-constexpr std::int32_t kHelpOf = 0x20;  // a page row's help is its id + 0x20 (0xA0 to 0xBD)
+constexpr std::int32_t kHelpOf = 0x20;  // a row's own help is its id + 0x20
 
 // A setting's row. Its help has an id for each value (from `help`, all past
 // the rows' own), as the help line asks again only when the id changes. A
@@ -627,6 +789,8 @@ constexpr Option kOptions[] = {
     D012_OPTION(kRowControl, "Opponent", "training.opponent", Control, 0xC0, false),
     D012_OPTION(kRowStance, "Stance", "training.stance", Stance, 0xC3, false),
     D012_OPTION(kRowDefence, "Defence", "training.defence", Defence, 0xC5, false),
+    // Its helps 0x164 to 0x166, after Pause size's (step 15).
+    D012_OPTION(kRowRecovery, "Aerial recovery", "training.recovery", Recovery, 0x164, false),
     D012_OPTION(kRowStrength, "CPU strength", "training.cpu_strength", Strength, 0xCB, false),
     D012_OPTION(kRowType, "CPU type", "training.cpu_type", Type, 0xD2, false),
     D012_OPTION(kRowHp, "HP", "hp", Hp, 0xDB, true),
@@ -638,9 +802,11 @@ constexpr Option kOptions[] = {
     D012_OPTION(kRowStart, "Start", "training.start", Start, 0xF6, false),
     D012_OPTION(kRowInputs, "Input display", "training.input_display", Inputs, 0xF8, false),
     D012_OPTION(kRowDamage, "Damage info", "training.damage_info", Damage, 0xFC, false),
+    // Its helps 0x160 to 0x163, past the Defence ones' (from 0xC5) and before
+    // the Moves tab's form's (0x168).
+    D012_OPTION(kRowPauseSize, "Pause size", "training.pause_size", PauseSize, 0x160, false),
 };
 #undef D012_OPTION
-constexpr std::int32_t kLastHelp = 0xFD;
 constexpr const char *kGaugeKeys[] = {"training.gauges.you.", "training.gauges.opponent."};
 
 const Option *option_of_row(std::int32_t row) {
@@ -662,6 +828,7 @@ int value_of(const Settings &s, std::int32_t row, int side) {
     case kRowControl: return static_cast<int>(s.control);
     case kRowStance: return static_cast<int>(s.stance);
     case kRowDefence: return static_cast<int>(s.defence);
+    case kRowRecovery: return static_cast<int>(s.recovery);
     case kRowStrength: return static_cast<int>(s.strength);
     case kRowType: return static_cast<int>(s.type);
     case kRowHp: return static_cast<int>(g.hp);
@@ -673,6 +840,7 @@ int value_of(const Settings &s, std::int32_t row, int side) {
     case kRowStart: return static_cast<int>(s.start);
     case kRowInputs: return static_cast<int>(s.inputs);
     case kRowDamage: return static_cast<int>(s.damage);
+    case kRowPauseSize: return static_cast<int>(s.pause_size);
     default: return 0;
     }
 }
@@ -683,6 +851,7 @@ void set_value(Settings &s, std::int32_t row, int side, int v) {
     case kRowControl: s.control = static_cast<Control>(v); break;
     case kRowStance: s.stance = static_cast<Stance>(v); break;
     case kRowDefence: s.defence = static_cast<Defence>(v); break;
+    case kRowRecovery: s.recovery = static_cast<Recovery>(v); break;
     case kRowStrength: s.strength = static_cast<Strength>(v); break;
     case kRowType: s.type = static_cast<CpuType>(v); break;
     case kRowHp: g.hp = static_cast<Hp>(v); break;
@@ -694,6 +863,7 @@ void set_value(Settings &s, std::int32_t row, int side, int v) {
     case kRowStart: s.start = static_cast<Start>(v); break;
     case kRowInputs: s.inputs = static_cast<Inputs>(v); break;
     case kRowDamage: s.damage = static_cast<Damage>(v); break;
+    case kRowPauseSize: s.pause_size = static_cast<PauseSize>(v); break;
     default: break;
     }
 }
@@ -735,129 +905,89 @@ void save_settings() {
     }
 }
 
-// The pages: their rows (seven at most, as the list takes), the page Back
-// goes to, and the row it lands on there.
-constexpr std::int32_t kTopRows[] = {kRowOpponent, kRowGauges, kRowDisplay, kRowMoves, kRowLeave};
-constexpr std::int32_t kOpponentRows[] = {kRowControl, kRowStance, kRowDefence, kRowCpu, kRowStart, kRowDefaults, kRowBack};
-constexpr std::int32_t kCpuRows[] = {kRowStrength, kRowType, kRowBack};
-constexpr std::int32_t kMovesRows[] = {kRowMyBravery, kRowMyHp, kRowTheirBravery, kRowTheirHp, kRowBack};
-constexpr std::int32_t kGaugesRows[] = {kRowYourGauges, kRowTheirGauges, kRowDefaults, kRowBack};
-constexpr std::int32_t kFighterRows[] = {kRowHp, kRowMaxHp, kRowBravery, kRowEx, kRowAssist, kRowRefill, kRowBack};
-constexpr std::int32_t kDisplayRows[] = {kRowInputs, kRowDamage, kRowDefaults, kRowBack};
-constexpr std::int32_t kLeaveRows[] = {kRowChange, kRowExit, kRowBack};
-constexpr std::size_t kMoveSlotsShown = 6u;
+// The tabs' rows. Those that do not fit the pause's places scroll (step 12).
+// Pause's go after the game's Return to Game and Retry.
+constexpr std::int32_t kPauseRows[] = {kRowSaveState, kRowLoadState, kRowChange, kRowExit};
+constexpr std::int32_t kOpponentRows[] = {kRowControl, kRowStance, kRowDefence, kRowRecovery,
+                                          kRowStrength, kRowType,  kRowStart,   kRowDefaults};
+constexpr std::int32_t kGaugesRows[] = {kRowHp, kRowMaxHp, kRowBravery, kRowEx, kRowAssist, kRowRefill};
+constexpr std::int32_t kDisplayRows[] = {kRowInputs, kRowDamage, kRowPauseSize, kRowDefaults};
+constexpr std::int32_t kMovesRows[] = {kFirstMove,     kFirstMove + 1, kFirstMove + 2,
+                                       kFirstMove + 3, kFirstMove + 4, kLastMove};
+constexpr const char *kTabNames[kTabCount] = {"Pause", "Opponent", "Gauges", "Display", "Moves"};
 
+// The tab a page is on (the picker is Moves').
+int tab_of(Page page) { return page == Page::Picker ? static_cast<int>(Page::Moves) : static_cast<int>(page); }
+
+// The rows of a tab of settings or attacks (the Pause tab's and the picker's
+// are made in fill_page).
 std::span<const std::int32_t> page_rows(Page page) {
-    static std::int32_t move_rows[kMoveSlotsShown + 1];
     switch (page) {
-    case Page::MoveList: {
-        const std::size_t n = std::min(state().move_labels.size(), kMoveSlotsShown);
-        for (std::size_t i = 0; i < n; ++i) move_rows[i] = kFirstMove + static_cast<std::int32_t>(i);
-        move_rows[n] = kRowBack;
-        return std::span<const std::int32_t>(move_rows, n + 1u);
-    }
     case Page::Opponent: return kOpponentRows;
-    case Page::Cpu: return kCpuRows;
-    case Page::Moves: return kMovesRows;
     case Page::Gauges: return kGaugesRows;
-    case Page::YourGauges:
-    case Page::TheirGauges: return kFighterRows;
     case Page::Display: return kDisplayRows;
-    case Page::Leave: return kLeaveRows;
-    default: return kTopRows;
+    case Page::Moves: return kMovesRows;
+    default: return {};
     }
 }
 
-Page parent_of(Page page, std::int32_t &row) {
-    switch (page) {
-    case Page::Opponent: row = kRowOpponent; return Page::Top;
-    case Page::Gauges: row = kRowGauges; return Page::Top;
-    case Page::YourGauges: row = kRowYourGauges; return Page::Gauges;
-    case Page::TheirGauges: row = kRowTheirGauges; return Page::Gauges;
-    case Page::Display: row = kRowDisplay; return Page::Top;
-    case Page::Cpu: row = kRowCpu; return Page::Opponent;
-    case Page::Moves: row = kRowMoves; return Page::Top;
-    case Page::MoveList: row = kRowMyBravery + state().move_page; return Page::Moves;
-    case Page::Leave: row = kRowLeave; return Page::Top;
-    default: row = kRowOpponent; return Page::Top;
-    }
-}
+// Whether a page has column titles over its rows.
+bool titled(Page page) { return page == Page::Gauges || page == Page::Moves; }
 
-// The fighter a gauge row is for: the page's.
-int page_side(Page page) { return page == Page::TheirGauges ? 1 : 0; }
+// The fighter a setting's value is for: on Gauges, the box's column.
+int value_side(Page page) { return page == Page::Gauges ? state().column : 0; }
 
-// The text of one of Training's messages, or none.
-std::optional<std::string> pause_text(std::int32_t id, Page page) {
-    const Settings &s = settings();
-    if (const Option *o = option_of_row(id))
-        return std::string(o->label) + ": " + o->names[value_of(s, id, page_side(page))];
+// The text of one of Training's messages with a fixed text, or none.
+std::optional<std::string> pause_text(std::int32_t id) {
     if (const Option *o = option_of_help(id)) return std::string(o->helps[id - o->help]);
     switch (id) {
     case kRowChange: return "Change fighters";
     case kRowExit: return "Exit Training";
-    case kRowOpponent: return "Opponent";
-    case kRowGauges: return "Gauges";
-    case kRowYourGauges: return "Your gauges";
-    case kRowTheirGauges: return "The opponent's gauges";
-    case kRowDisplay: return "Display";
-    case kRowLeave: return "Leave";
-    case kRowCpu: return "CPU";
-    case kRowMoves: return "Move list";
-    case kRowMyBravery: return "Your Bravery attacks";
-    case kRowMyHp: return "Your HP attacks";
-    case kRowTheirBravery: return "The opponent's Bravery attacks";
-    case kRowTheirHp: return "The opponent's HP attacks";
     case kRowDefaults: return "Restore defaults";
-    case kRowBack: return "Back";
+    case kRowSaveState: return "Save state";
+    case kRowLoadState: return "Load state";
+    case kRowSaveState + kHelpOf: return "Keep the fight as it is now. Saving again replaces it.";
+    case kRowLoadState + kHelpOf: return "Go back to the state you saved.";
+    case kHelpNoState: return "No state saved yet. Choose Save state first.";
     case kHelpRetry: return "Start the fight again. Select does the same.";
     case kRowChange + kHelpOf: return "Leave this fight for the character select.";
     case kRowExit + kHelpOf: return "Leave Training for the Battle Mode menu.";
-    case kRowOpponent + kHelpOf: return "Who plays the opponent, and what it does.";
-    case kRowGauges + kHelpOf: return "HP, Bravery, EX and Assist, for each fighter.";
-    case kRowYourGauges + kHelpOf: return "Your HP, Bravery, EX and Assist.";
-    case kRowTheirGauges + kHelpOf: return "The opponent's HP, Bravery, EX and Assist.";
-    case kRowDisplay + kHelpOf: return "The input display and damage info.";
-    case kRowLeave + kHelpOf: return "Change fighters, or exit Training.";
-    case kRowCpu + kHelpOf: return "The CPU's strength and type.";
-    case kRowMoves + kHelpOf: return "The attacks each fighter has equipped.";
-    case kRowMyBravery + kHelpOf: return "Your Bravery attacks and their commands.";
-    case kRowMyHp + kHelpOf: return "Your HP attacks and their commands.";
-    case kRowTheirBravery + kHelpOf: return "The opponent's Bravery attacks and their commands.";
-    case kRowTheirHp + kHelpOf: return "The opponent's HP attacks and their commands.";
-    case kRowDefaults + kHelpOf: return "Set this page back as it first was.";
-    case kRowBack + kHelpOf: return "Back to the previous menu.";
+    case kRowDefaults + kHelpOf: return "Set this tab back as it first was.";
     default: break;
     }
     return std::nullopt;
 }
 
+// The help of attack slot `slot` (0 to 11) of the Moves tab's fighter and
+// form, and of the form's row.
+std::int32_t move_help(const State &t, int slot) {
+    return kFirstMoveHelp + (t.shown_form & 3) * 24 + (t.move_side & 1) * 12 + slot;
+}
+
+std::int32_t form_help(const State &t) { return kFirstFormHelp + (t.move_side & 1) * 4 + (t.shown_form & 3); }
+
+// The help of the branch of type `type` (0 Bravery, 1 HP) under Moves row
+// `line` (0 to 5).
+std::int32_t branch_help(const State &t, int type, int line) {
+    return kFirstBranchHelp + (t.shown_form & 3) * 24 + (t.move_side & 1) * 12 + (type & 1) * 6 + line;
+}
+
 // A row's help message.
 std::int32_t help_of(std::int32_t row, Page page) {
-    if (row >= kFirstMove && row <= kLastMove) return kFirstMoveHelp + (row - kFirstMove);
-    if (const Option *o = option_of_row(row)) return o->help + value_of(settings(), row, page_side(page));
+    const State &t = state();
+    if (row >= kFirstMove && row <= kLastMove) return move_help(t, (t.column & 1) * 6 + (row - kFirstMove));
+    if (row == kRowForm) return form_help(t);
+    if (row >= kFirstBranch && row <= kLastBranch) return branch_help(t, t.column & 1, row - kFirstBranch);
+    if (row >= kFirstPick && row <= kLastPick) return kFirstPickHelp + (row - kFirstPick);
+    if (const Option *o = option_of_row(row)) return o->help + value_of(settings(), row, value_side(page));
     return row + kHelpOf;
 }
 
-// A message's string, in UTF-16 below the EBOOT, between the Battle Mode rows'
-// tables (to 0x08801680), the lobby's string (0x08802000) and main's
-// Labyrinth rows (0x08803800): a label's 0x40 bytes (30 rows from
-// 0x08801800, to 0x08801F80), a help's 0x80 (one for each row's, whatever its
-// value, then Retry's: 31 from 0x08802400, to 0x08803380), then the move list
-// rows' (6 labels from 0x08803380, 6 helps from 0x08803500, to 0x08803800).
-constexpr std::uint32_t kLabelStrings = 0x08801800u, kHelpStrings = 0x08802400u;
-constexpr std::uint32_t kMoveLabelStrings = 0x08803380u, kMoveHelpStrings = 0x08803500u;
-
-gaddr pause_string(std::int32_t id) {
-    if (id >= kFirstMove && id <= kLastMove) return kMoveLabelStrings + static_cast<std::uint32_t>(id - kFirstMove) * 0x40u;
-    if (id >= kFirstMoveHelp && id <= kLastMoveHelp)
-        return kMoveHelpStrings + static_cast<std::uint32_t>(id - kFirstMoveHelp) * 0x80u;
-    if (id >= kFirstRow && id <= kLastRow) return kLabelStrings + static_cast<std::uint32_t>(id - kFirstRow) * 0x40u;
-    std::int32_t row = id - kHelpOf;
-    if (const Option *o = option_of_help(id)) row = o->row;
-    const std::uint32_t slot = id == kHelpRetry ? static_cast<std::uint32_t>(kLastRow - kFirstRow + 1)
-                                                : static_cast<std::uint32_t>(row - kFirstRow);
-    return kHelpStrings + slot * 0x80u;
-}
+// A text's string is made just before the game makes the text from it (main
+// 0x0887D868 reads it then and keeps nothing of it), so one place serves
+// them all: in UTF-16 below the EBOOT, between the lobby's string (to
+// 0x08802100) and main's Labyrinth rows (0x08803800).
+constexpr std::uint32_t kTextString = 0x08802100u, kTextRoom = 0x800u;
 
 GuestRegs regs_of(const decomp::CallState &in) {
     GuestRegs regs{};
@@ -892,38 +1022,44 @@ constexpr std::uint32_t kListMaxRows = 7u;
 
 gaddr list_row(gaddr list, std::uint32_t i) { return list + kListRows + 4u + i * kListRowSize; }
 
-// main 0x088D73B4 (list): the list finished. The pause's, in Training: on the
-// Top page, Return to Game kept, Retry kept with help of Training's (it
-// starts the fight again at once), Forfeit left out (Training's own rows
-// leave through it), Training's rows added; on another page, its rows alone.
-// A pause the game opens starts on the Top page.
+// main 0x088D73F4 (list, n): the list's rows start at its place n.
+constexpr std::uint32_t kListFirstPlace = 0x088D73F4u;
+
+void fill_page(Guest *g, State &t);
+int page_places(Page page);
+int view_first_of(const State &t);
+
+// main 0x088D73B4 (list): the list finished. The pause's, in Training (step
+// 12): the port draws the page's rows (fill_page, display_draw) and the game's
+// list holds one row, the chosen one's id and help, hidden (run_pause_layer):
+// it shows that row's help, and Cross and Circle answer through it as on the
+// game's own list. A pause the game opens starts on the Pause tab, its first
+// row, which keeps the help the game gave Return to Game.
 void run_list_finish(Guest *g, const decomp::CallState &in, GuestRegs &out) {
     const gaddr list = in.gpr[4];
     if (from_range(in, kPauseBuild, kPauseBuildEnd) && training_pause_list(g, list)) {
         State &t = state();
-        if (!t.rebuilding) t.page = Page::Top;
         const gaddr counter = list + kListRows + kListRowCount;
-        std::uint32_t count = g_ld32(g, counter);
-        if (t.page == Page::Top) {
-            if (count == 3u && g_ld32s(g, list_row(list, 0u) + kListRowId) == kRowReturn &&
-                g_ld32s(g, list_row(list, 1u) + kListRowId) == kRowRetry &&
-                g_ld32s(g, list_row(list, 2u) + kListRowId) == kRowForfeit) {
-                count = 2u;
-                g_st32(g, counter, count);
-                g_st32(g, list_row(list, 1u) + kListRowHelp, static_cast<std::uint32_t>(kHelpRetry));
-            }
-        } else {
-            count = 0u;
-            g_st32(g, counter, count);
+        if (!t.rebuilding) {
+            t.page = Page::Pause;
+            t.cursor = t.first = 0;
+            t.move_form = -1;
+            if (g_ld32(g, counter) >= 1u && g_ld32s(g, list_row(list, 0u) + kListRowId) == kRowReturn)
+                t.return_help = g_ld32s(g, list_row(list, 0u) + kListRowHelp);
         }
-        for (const std::int32_t id : page_rows(t.page))
-            if (count++ < kListMaxRows)
-                g_call8(g, kListAdd, list, static_cast<std::uint32_t>(id),
-                        static_cast<std::uint32_t>(help_of(id, t.page)), 0u, 0u, 0u, 0u, 0u);
-        // The rows past this page's, still drawn from the page before (the
-        // list's clear only counts them out): their text and bar let go, as
-        // the row's update does once the list is shut (main 0x088D8BF0).
-        for (std::uint32_t i = std::min(count, kListMaxRows); i < kListMaxRows; ++i) {
+        fill_page(g, t);
+        t.first = view_first_of(t);
+        g_st32(g, counter, 0u);
+        if (!t.rows.empty()) {
+            const PanelRow &r = t.rows[static_cast<std::size_t>(t.cursor)];
+            g_call8(g, kListAdd, list, static_cast<std::uint32_t>(r.id), static_cast<std::uint32_t>(r.help), 0u, 0u,
+                    0u, 0u, 0u);
+        }
+        g_call2(g, kListFirstPlace, list, 0u);
+        // The rows past the one, still drawn from the page before (the list's
+        // clear only counts them out): their text and bar let go, as the
+        // row's update does once the list is shut (main 0x088D8BF0).
+        for (std::uint32_t i = 1u; i < kListMaxRows; ++i) {
             const gaddr row = list_row(list, i);
             const gaddr bar = g_ld32(g, row + kListRowBar);
             if (bar == 0u) continue;
@@ -935,6 +1071,14 @@ void run_list_finish(Guest *g, const decomp::CallState &in, GuestRegs &out) {
     GuestRegs regs = regs_of(in);
     decomp::call_original(g, kListFinish, regs);
     out.v0 = regs.v0;
+}
+
+// The chosen row put in the game's list's one row: its id (what Cross
+// chooses) and help (what the help line shows; it asks again as it changes).
+void set_carrier(Guest *g, gaddr list, const PanelRow &r) {
+    if (g_ld32(g, list + kListRows + kListRowCount) == 0u) return;
+    g_st32(g, list_row(list, 0u) + kListRowId, static_cast<std::uint32_t>(r.id));
+    g_st32(g, list_row(list, 0u) + kListRowHelp, static_cast<std::uint32_t>(r.help));
 }
 
 // main 0x088CCD50 (band): a band shown. Not the pause's AP Chance band in a
@@ -950,64 +1094,161 @@ void run_band_show(Guest *g, const decomp::CallState &in, GuestRegs &out) {
     out.v0 = regs.v0;
 }
 
-// ---- The move list (7.3 step 7) ---------------------------------------------------
+// ---- The move list (7.3 steps 7 and 9) ----------------------------------------------
 //
-// A fighter's equipped attacks, as the Abilities screen shows them: the per-
-// player battle setup block (0x09AFB8A0 + side * 0x1060) holds the fighter's
-// sets; the set in use is block +0x10 + block[0x773] * 0xC6, its first 12
-// bytes the primary slots (one byte each, the ability's key; its id is the
-// set's character, byte +0xB6, << 8 | key; 0xFF empty; the first form's row:
-// Cecil's and Lightning's other forms are not read). Slots 0 to 5 are the
-// Bravery attacks, 6 to 11 the HP attacks, each three on the ground and three
-// in the air (the stick neutral, up, down), as on the Abilities screen (it
-// draws the ground's up and down as toward the opponent and away from it). main 0x088B1D9C finds an ability's
-// record in the game's table (system.bin ablt, 0x28 bytes): +0x02 its name's
-// message, +0x0C its command, +0x16 Bravery (0) or HP (1), +0x17 ground (0) or
-// air (1). Its name is the game's own: main 0x0887AFBC (messages, id, 0) on
-// the ability names the game keeps at 0x09B49108 (main_lang.bin ability.bin)
-// gives the string: in a plain table (USA) or an OFF4 one, the text after its
-// length in bytes (a u16 or a u32 before it) with no end of its own; from a
-// UTF-8 one, a copy ended by 0. The command is drawn with the game's button
-// symbols (text code 0x1E and an icon: 0x2F01 circle, 0x3001 square), which
-// follow the Button prompts setting, and its arrows (U+2191, U+2193).
-constexpr std::uint32_t kSetupBlock = 0x09AFB8A0u, kSetupSize = 0x1060u;
+// A fighter's attacks, as the Abilities screen shows them. The per-player
+// battle setup block (0x09AFB8A0 + side * 0x1060) holds the player's sets; as
+// the fight starts each fighter is given a copy of its own (fighter +0x30C),
+// and the battle reads that copy whenever it picks an attack (battle
+// 0x08AB7F40 marks the combos of the equipped abilities through main
+// 0x088CBDFC, asked again each time): a key written there is the attack at the
+// next press, any of the character's (run eq1, 9 December: Jecht's never
+// equipped block and Jecht Beam, its name banner and effect as in a battle).
+// The set in use is the copy +0x10 + copy[0x773] * 0xC6; its character is its
+// byte +0xB6; its first 0x5A bytes are a row of 0x1E for each form (battle
+// 0x08ACF234 gives the form in use: fighter +0xD5C a table of 0x20-byte
+// records, +0xD60 the index, 0 when the record's +0x1C is set), the row's
+// first 12 bytes the attacks (one byte each, the ability's key; its id is the
+// character << 8 | key; 0xFF empty), then three for each Bravery slot, its
+// attack's branches (step 14: main 0x088B7AB8 reads them, 0x088BCD34 writes an
+// attack and its branches from a build in system.bin eqaa). Slots 0 to 5 are the Bravery attacks, 6
+// to 11 the HP attacks, each three on the ground and three in the air (the
+// stick neutral, up, down), as on the Abilities screen (it draws the ground's
+// up and down as toward the opponent and away from it). The game's ability
+// table (system.bin ablt, a mod's rows included) is *0x089D7294, sorted by id,
+// its count at *0x089D7290 +8; main 0x088B1D9C finds a record (0x28 bytes):
+// +0x02 its name's message, +0x04 its description's (step 13), +0x06 the
+// Bravery attack a branch follows (-1 none), +0x0C its command, +0x16
+// Bravery (0) or HP (1), +0x17 ground (0), air (1) or either (0xFF), +0x1E the
+// forms it is in (d012_training_rules.hpp). Its name is the game's own: main
+// 0x0887AFBC (messages, id, 0) on the ability names the game keeps at
+// 0x09B49108 (main_lang.bin ability.bin) gives the string: in a plain table
+// (USA) or an OFF4 one, the text after its length in bytes (a u16 or a u32
+// before it) with no end of its own; from a UTF-8 one, a copy ended by 0. The
+// command is drawn with the game's button symbols (text code 0x1E and an icon:
+// 0x2F01 circle, 0x3001 square), which follow the Button prompts setting, and
+// its arrows (U+2191, U+2193).
+//
+// Training changes the copy alone, never the block or the save. The fight's
+// snapshot holds the copy as the fight began, so each load puts the build back:
+// Training keeps what it set (State::attacks) and writes it again after a load
+// (after_dispatch), until the fight is left.
 constexpr std::uint32_t kSetupSets = 0x10u, kSetupSetIndex = 0x773u, kSetSize = 0xC6u, kSetCharacter = 0xB6u;
+constexpr std::uint32_t kFighterSetup = 0x30Cu;
+// The sets lie between +0x10 and the index byte (+0x773): nine at most.
+constexpr std::int32_t kMostSets = static_cast<std::int32_t>((kSetupSetIndex - kSetupSets) / kSetSize);
+constexpr std::uint32_t kFormTable = 0xD5Cu, kFormIndex = 0xD60u, kFormRecordSize = 0x20u, kFormRecordOff = 0x1Cu;
+constexpr std::uint32_t kFormRowSize = 0x1Eu;
+constexpr std::uint32_t kAbilityHeader = 0x089D7290u, kAbilityTable = 0x089D7294u, kAbilitySize = 0x28u;
+constexpr std::uint32_t kAbilityHelp = 0x04u, kAbilityLink = 0x06u, kAbilityForms = 0x1Eu;
 constexpr std::uint32_t kAbilityRecord = 0x088B1D9Cu;  // (id) -> record, 0 when none
 constexpr std::uint32_t kMessageString = 0x0887AFBCu;  // (messages, id, 0) -> UTF-16
 constexpr std::uint32_t kAbilityNames = 0x09B49108u;
 constexpr std::uint16_t kTextIcon = 0x001Eu, kIconCircle = 0x2F01u, kIconSquare = 0x3001u;
-constexpr std::uint32_t kNameUnits = 26u;
+// The most of a name read (they end at a 0 well before it).
+constexpr std::uint32_t kNameUnits = 64u;
 constexpr std::uint32_t kTableOff4 = 0x3446464Fu, kTableUtf8 = 0x38465455u;  // "OFF4", "UTF8"
 
-using Units = std::vector<std::uint16_t>;
+namespace ta = d012::training_attacks;
+
+// `side`'s fighter (0 you, 1 the opponent) and the set its copy uses, 0 when
+// there is none.
+gaddr fighter_of(Guest *g, int side) {
+    const gaddr field = g_ld32(g, kBattleManager);
+    const gaddr fighter = ram(field) ? g_ld32(g, field + 0x38u + 4u * static_cast<std::uint32_t>(side & 1)) : 0u;
+    return ram(fighter) ? fighter : 0u;
+}
+
+gaddr set_of(Guest *g, gaddr fighter) {
+    const gaddr copy = fighter != 0u ? g_ld32(g, fighter + kFighterSetup) : 0u;
+    if (!ram(copy)) return 0u;
+    const std::int32_t index = g_ld8s(g, copy + kSetupSetIndex);
+    return index >= 0 && index < kMostSets ? copy + kSetupSets + static_cast<std::uint32_t>(index) * kSetSize : 0u;
+}
+
+std::uint32_t set_of(const psprecomp::GuestMemory &m, std::uint32_t fighter) {
+    const std::uint32_t copy = ram(fighter) ? m.load32(fighter + kFighterSetup) : 0u;
+    if (!ram(copy)) return 0u;
+    const std::int32_t index = static_cast<std::int8_t>(m.load8(copy + kSetupSetIndex));
+    return index >= 0 && index < kMostSets ? copy + kSetupSets + static_cast<std::uint32_t>(index) * kSetSize : 0u;
+}
+
+// The form in use (battle 0x08ACF234): 0 for a fighter with one.
+std::uint32_t form_of(Guest *g, gaddr fighter) {
+    const gaddr table = g_ld32(g, fighter + kFormTable);
+    if (!ram(table)) return 0u;
+    const std::int32_t index = g_ld8s(g, fighter + kFormIndex);
+    if (index < 0 || index > 2) return 0u;
+    return g_ld8(g, table + static_cast<std::uint32_t>(index) * kFormRecordSize + kFormRecordOff) == 0u
+               ? static_cast<std::uint32_t>(index)
+               : 0u;
+}
+
+// The attack row of the form in use, 0 when there is none.
+gaddr attack_row(Guest *g, gaddr fighter) {
+    const gaddr set = set_of(g, fighter);
+    return set != 0u ? set + form_of(g, fighter) * kFormRowSize : 0u;
+}
+
+// The character's abilities in the game's table.
+std::vector<ta::Ability> abilities_of(Guest *g, std::uint32_t character) {
+    std::vector<ta::Ability> out;
+    const gaddr header = g_ld32(g, kAbilityHeader), table = g_ld32(g, kAbilityTable);
+    if (!ram(header) || !ram(table)) return out;
+    const std::uint32_t count = std::min(g_ld32(g, header + 8u), 4096u);
+    for (std::uint32_t i = 0; i < count; ++i) {
+        const gaddr record = table + i * kAbilitySize;
+        const std::uint32_t id = static_cast<std::uint16_t>(g_ld16s(g, record));
+        if ((id >> 8) != character) continue;
+        // A branch: the key of the attack it follows (never empty).
+        const std::int32_t link = g_ld16s(g, record + kAbilityLink);
+        const std::uint8_t from =
+            link == -1 ? ta::kEmpty : static_cast<std::uint8_t>(std::min<std::uint32_t>(link & 0xFFu, 0xFEu));
+        out.push_back({static_cast<std::uint8_t>(id & 0xFFu), g_ld8(g, record + 0x16u), g_ld8(g, record + 0x17u),
+                       g_ld8(g, record + kAbilityForms), from});
+    }
+    return out;
+}
 
 void add_ascii(Units &u, std::string_view text) {
     for (const char c : text) u.push_back(static_cast<std::uint8_t>(c));
 }
 
-// The label of slot `slot` (0 to 5) of the Bravery or HP attacks: its
-// command, then the ability's name.
-Units move_label(int slot, bool hp, const Units &name) {
-    Units u;
-    if (slot >= 3) add_ascii(u, "Air ");
-    if (slot % 3 == 1) u.push_back(0x2191u);
-    if (slot % 3 == 2) u.push_back(0x2193u);
-    u.push_back(kTextIcon);
-    u.push_back(hp ? kIconSquare : kIconCircle);
-    u.push_back(' ');
-    u.insert(u.end(), name.begin(), name.end());
-    return u;
+// A text with a code at its end that is missing its arguments cut back to
+// before the code. Such a code would take the string's end (0) as its argument
+// and the game would go on reading what is after it (run pt8: a picker row
+// showed the end of an older help line).
+void whole_codes(Units &u) {
+    for (std::size_t i = 0; i < u.size();) {
+        const std::uint16_t c = u[i];
+        const std::size_t args = c == 0x10u ? 2u : (c == 0x11u || c == 0x15u || c == kTextIcon || c == 0x1Fu) ? 1u : 0u;
+        if (i + args >= u.size() && args > 0u) {
+            u.resize(i);
+            return;
+        }
+        i += 1u + args;
+    }
 }
 
-// Its command in words, as the Abilities screen's help line has it.
-Units move_help(int slot, bool hp) {
-    static constexpr const char *kSticks[] = {"neutral", "up", "down", "neutral", "up", "down"};
-    Units u;
-    add_ascii(u, slot < 3 ? "On the ground: " : "In the air: ");
-    u.push_back(kTextIcon);
-    u.push_back(hp ? kIconSquare : kIconCircle);
-    add_ascii(u, std::string(" with the stick ") + kSticks[slot] + ".");
-    return u;
+// An ability's name, the game's own.
+Units ability_name(Guest *g, gaddr record) {
+    Units name;
+    const gaddr text = g_call3(g, kMessageString, kAbilityNames, static_cast<std::uint32_t>(g_ld16s(g, record + 2u)), 0u);
+    const gaddr table = g_ld32(g, kAbilityNames + 4u);
+    const std::uint32_t magic = ram(table) ? g_ld32(g, table) : 0u;
+    std::uint32_t units = kNameUnits;
+    if (ram(text) && magic == kTableOff4) {
+        units = std::min(units, g_ld32(g, text - 4u) / 2u);
+    } else if (ram(text) && magic != kTableUtf8) {
+        units = std::min(units, static_cast<std::uint32_t>(static_cast<std::uint16_t>(g_ld16s(g, text - 2u))) / 2u);
+    }
+    for (std::uint32_t i = 0; ram(text) && i < units; ++i) {
+        const std::uint16_t c = static_cast<std::uint16_t>(g_ld16s(g, text + 2u * i));
+        if (c == 0u) break;
+        name.push_back(c);
+    }
+    whole_codes(name);
+    return name;
 }
 
 std::string ascii_of(const Units &u) {
@@ -1016,60 +1257,705 @@ std::string ascii_of(const Units &u) {
     return s;
 }
 
-// The equipped attacks of `side`'s fighter (0 you, 1 the opponent), Bravery
-// or HP, in slot order: the move list page's rows.
-void build_moves(Guest *g, State &t, int side, bool hp) {
-    t.move_labels.clear();
-    t.move_helps.clear();
-    const gaddr block = kSetupBlock + static_cast<std::uint32_t>(side) * kSetupSize;
-    const gaddr set = block + kSetupSets + static_cast<std::uint32_t>(g_ld8(g, block + kSetupSetIndex)) * kSetSize;
-    const std::uint32_t character = g_ld8(g, set + kSetCharacter);
-    for (int slot = 0; slot < 12; ++slot) {
-        const std::uint32_t key = g_ld8(g, set + static_cast<std::uint32_t>(slot));
-        const gaddr record = key == 0xFFu ? 0u : g_call1(g, kAbilityRecord, character << 8 | key);
-        Units name;
-        if (ram(record)) {
-            const gaddr text = g_call3(g, kMessageString, kAbilityNames, static_cast<std::uint32_t>(g_ld16s(g, record + 2u)), 0u);
-            const gaddr table = g_ld32(g, kAbilityNames + 4u);
-            const std::uint32_t magic = ram(table) ? g_ld32(g, table) : 0u;
-            std::uint32_t units = kNameUnits;
-            if (ram(text) && magic == kTableOff4) {
-                units = std::min(units, g_ld32(g, text - 4u) / 2u);
-            } else if (ram(text) && magic != kTableUtf8) {
-                units = std::min(units, static_cast<std::uint32_t>(static_cast<std::uint16_t>(g_ld16s(g, text - 2u))) / 2u);
+// A fighter's attacks as Training reads them: its character, how many forms
+// its attacks are set for (d012_training_rules.hpp), the form in use, the
+// form shown (`form`, or the one in use when -1) and its attack row, and
+// whether there is one.
+struct Moves {
+    gaddr fighter = 0u, row = 0u;
+    std::uint32_t character = 0u;
+    std::uint32_t form = 0u, now = 0u;
+    int forms = 1;
+    bool ok = false;
+};
+
+Moves moves_of(Guest *g, int side, int form = -1);
+
+Moves moves_of(Guest *g, int side, int form) {
+    Moves m;
+    m.fighter = fighter_of(g, side);
+    const gaddr set = set_of(g, m.fighter);
+    if (set == 0u) return m;
+    m.character = g_ld8(g, set + kSetCharacter);
+    m.forms = ta::form_count(abilities_of(g, m.character));
+    m.now = std::min<std::uint32_t>(form_of(g, m.fighter), static_cast<std::uint32_t>(m.forms - 1));
+    m.form = form >= 0 && form < m.forms ? static_cast<std::uint32_t>(form) : m.now;
+    m.row = set + m.form * kFormRowSize;
+    m.ok = true;
+    return m;
+}
+
+// The name of the character's attack `key`: the game's own, or "Empty".
+Units attack_name(Guest *g, std::uint32_t character, std::uint8_t key) {
+    Units name;
+    if (key == ta::kEmpty) {
+        add_ascii(name, "Empty");
+        return name;
+    }
+    const gaddr record = g_call1(g, kAbilityRecord, character << 8 | key);
+    if (ram(record)) return ability_name(g, record);
+    add_ascii(name, "Unknown attack");
+    return name;
+}
+
+// Slot `slot`'s command (0 to 11: the Bravery attacks, then the HP attacks;
+// each on the ground, then in the air, the stick neutral, up and down) in
+// words, as the Abilities screen's help line has it.
+Units command_help(int slot) {
+    static constexpr const char *kSticks[] = {"neutral", "up", "down"};
+    Units u;
+    add_ascii(u, slot % 6 < 3 ? "on the ground, " : "in the air, ");
+    u.push_back(kTextIcon);
+    u.push_back(slot >= 6 ? kIconSquare : kIconCircle);
+    add_ascii(u, std::string(" with the stick ") + kSticks[slot % 3] + ".");
+    return u;
+}
+
+// Training's attacks for `side`, from its fighter's set as it is now.
+void keep_attacks(Guest *g, State &t, int side, gaddr set) {
+    Attacks &a = t.attacks[side & 1];
+    for (std::size_t i = 0; i < kFormRows; ++i) a.chosen[i] = g_ld8(g, set + static_cast<std::uint32_t>(i));
+    a.changed = a.chosen != a.build;
+}
+
+// The branch slots of Bravery slot `slot` (0 to 5) in a form's row.
+constexpr std::uint32_t kRowBranches = 0x0Cu;
+
+ta::Branches read_branches(Guest *g, gaddr row, int slot) {
+    ta::Branches b = ta::kNoBranches;
+    for (int k = 0; k < ta::kBranchSlots; ++k)
+        b[static_cast<std::size_t>(k)] = g_ld8(g, row + kRowBranches + static_cast<std::uint32_t>(slot * 3 + k));
+    return b;
+}
+
+void write_branches(Guest *g, gaddr row, int slot, const ta::Branches &b) {
+    for (int k = 0; k < ta::kBranchSlots; ++k)
+        g_st8(g, row + kRowBranches + static_cast<std::uint32_t>(slot * 3 + k), b[static_cast<std::size_t>(k)]);
+}
+
+// An attack's name as plain text, for a heading.
+std::string name_text(Guest *g, std::uint32_t character, std::uint8_t key);
+
+// The picker for slot `slot` (0 to 11) of the Moves tab's fighter: empty,
+// then the character's abilities that fit it, in the game's order; or, for
+// `type` 0 or 1 (step 14), the Bravery or HP branches of the attack in
+// Bravery slot `slot`. The row it opens on (the one in the slot), or -1 when
+// there is nothing to pick from.
+std::int32_t open_picker(Guest *g, State &t, int slot, int type) {
+    const Moves m = moves_of(g, t.move_side, t.move_form);
+    if (!m.ok || !t.attacks[t.move_side & 1].known) {
+        std::printf("[training] attacks: side %d not changed (no build read for this fight)\n", t.move_side);
+        return -1;
+    }
+    const std::vector<ta::Ability> abilities = abilities_of(g, m.character);
+    const std::uint8_t in_slot = g_ld8(g, m.row + static_cast<std::uint32_t>(slot));
+    std::uint8_t now = in_slot;
+    if (type < 0) {
+        t.picks = ta::choices(slot, abilities, static_cast<int>(m.form));
+    } else {
+        std::vector<std::uint8_t> picks = ta::branch_choices(in_slot, type, abilities, static_cast<int>(m.form));
+        if (slot < 0 || slot >= 6 || picks.size() <= 1u) return -1;  // nothing follows the attack
+        t.picks = std::move(picks);
+        now = ta::branches_of(read_branches(g, m.row, slot), in_slot, abilities)[static_cast<std::size_t>(type & 1)];
+        t.pick_from = name_text(g, m.character, in_slot);
+    }
+    t.pick_slot = slot;
+    t.pick_type = type;
+    int at = 0;
+    if (t.picks.size() > static_cast<std::size_t>(kLastPick - kFirstPick + 1))
+        t.picks.resize(static_cast<std::size_t>(kLastPick - kFirstPick + 1));
+    for (std::size_t i = 0; i < t.picks.size(); ++i)
+        if (t.picks[i] == now) at = static_cast<int>(i);
+    std::printf("[training] attacks: picker for side %d form %u slot %d%s, %zu choices, %02X now\n", t.move_side,
+                m.form, slot, type < 0 ? "" : type == ta::kHp ? " HP branch" : " Bravery branch", t.picks.size(), now);
+    return at;
+}
+
+// Pick `index` of the picker put in its slot. An attack put in a Bravery slot
+// comes with its branches, the first of each type (step 14: the whole combo,
+// as once they are learnt); a branch goes in its attack's branch slots,
+// Bravery first, as the game's builds have them.
+void equip_pick(Guest *g, State &t, std::size_t index) {
+    const Moves m = moves_of(g, t.move_side, t.move_form);
+    if (!m.ok || index >= t.picks.size()) return;
+    const std::vector<ta::Ability> abilities = abilities_of(g, m.character);
+    const std::uint32_t at = m.row + static_cast<std::uint32_t>(t.pick_slot);
+    const std::uint8_t now = g_ld8(g, at), next = t.picks[index];
+    if (t.pick_type >= 0) {
+        std::array<std::uint8_t, 2> two = ta::branches_of(read_branches(g, m.row, t.pick_slot), now, abilities);
+        const std::uint8_t was = two[static_cast<std::size_t>(t.pick_type & 1)];
+        if (next == was) return;
+        two[static_cast<std::size_t>(t.pick_type & 1)] = next;
+        write_branches(g, m.row, t.pick_slot, ta::branch_slots(two[0], two[1]));
+        keep_attacks(g, t, t.move_side, set_of(g, m.fighter));
+        std::printf("[training] attacks: side %d form %u slot %d %s branch %02X -> %02X\n", t.move_side, m.form,
+                    t.pick_slot, t.pick_type == ta::kHp ? "HP" : "Bravery", was, next);
+        return;
+    }
+    if (next == now) return;
+    g_st8(g, at, next);
+    if (t.pick_slot < 6) {
+        const ta::Branches b = ta::first_branches(next, abilities, static_cast<int>(m.form));
+        write_branches(g, m.row, t.pick_slot, b);
+        std::printf("[training] attacks: side %d form %u slot %d branches %02X %02X %02X\n", t.move_side, m.form,
+                    t.pick_slot, b[0], b[1], b[2]);
+    }
+    keep_attacks(g, t, t.move_side, set_of(g, m.fighter));
+    std::printf("[training] attacks: side %d form %u slot %d %02X -> %02X\n", t.move_side, m.form, t.pick_slot,
+                now, next);
+}
+
+// Default moveset: both fighters' attacks as the fight began.
+void restore_attacks(Guest *g, State &t) {
+    for (int side = 0; side < 2; ++side) {
+        Attacks &a = t.attacks[side];
+        const gaddr set = set_of(g, fighter_of(g, side));
+        if (!a.known || set == 0u) continue;
+        for (std::size_t i = 0; i < kFormRows; ++i) g_st8(g, set + static_cast<std::uint32_t>(i), a.build[i]);
+        a.chosen = a.build;
+        a.changed = false;
+    }
+    std::printf("[training] attacks: both fighters' builds put back\n");
+}
+
+// As the fight's snapshot is saved (its start): each fighter's build, Training's
+// own dropped. After a load: Training's written again over the build the load
+// put back.
+void read_builds(psprecomp::GuestMemory &m, State &t, std::uint32_t one, std::uint32_t two) {
+    for (int side = 0; side < 2; ++side) {
+        Attacks &a = t.attacks[side];
+        const std::uint32_t set = set_of(m, side == 0 ? one : two);
+        a = Attacks{};
+        if (set == 0u) continue;
+        for (std::size_t i = 0; i < kFormRows; ++i) a.build[i] = m.load8(set + static_cast<std::uint32_t>(i));
+        a.chosen = a.build;
+        a.known = true;
+    }
+}
+
+void write_chosen(psprecomp::GuestMemory &m, const State &t, std::uint32_t one, std::uint32_t two) {
+    for (int side = 0; side < 2; ++side) {
+        const Attacks &a = t.attacks[side];
+        const std::uint32_t set = set_of(m, side == 0 ? one : two);
+        if (!a.known || !a.changed || set == 0u) continue;
+        for (std::size_t i = 0; i < kFormRows; ++i) m.store8(set + static_cast<std::uint32_t>(i), a.chosen[i]);
+        std::printf("[training] attacks: side %d's written again after the load\n", side);
+    }
+}
+
+// ---- The pause's rows as the port draws them (step 12) ----------------------------
+//
+// The game's codes in a message's text (UTF-16): 0x10 a colour (two
+// arguments), 0x11 a size (one, in percent), 0x1B the colour back, 0x15 an
+// image and 0x1F a mark (one each), and kTextIcon a button's picture (one).
+constexpr std::uint16_t kCodeColour = 0x0010u, kCodeSize = 0x0011u, kCodeMark = 0x001Fu;
+constexpr std::uint16_t kCodeImage = 0x0015u;
+
+// A text with its size codes taken out. The game puts a button's picture
+// after a size change too far right, over the next word (run pt8), so the help
+// lines, which name an attack and then show a button, have the name at one
+// size.
+Units without_sizes(const Units &u) {
+    Units out;
+    for (std::size_t i = 0; i < u.size(); ++i) {
+        const std::uint16_t c = u[i];
+        if (c == kCodeSize) {
+            ++i;
+            continue;
+        }
+        out.push_back(c);
+        const std::size_t args = c == kCodeColour ? 2u : (c == kTextIcon || c == kCodeImage || c == kCodeMark) ? 1u : 0u;
+        for (std::size_t k = 0; k < args && i + 1 < u.size(); ++k) out.push_back(u[++i]);
+    }
+    return out;
+}
+
+Units units_of(std::string_view text) {
+    Units u;
+    add_ascii(u, text);
+    return u;
+}
+
+void add_utf8(std::string &out, std::uint32_t c) {
+    if (c < 0x80u) {
+        out += static_cast<char>(c);
+    } else if (c < 0x800u) {
+        out += static_cast<char>(0xC0u | (c >> 6));
+        out += static_cast<char>(0x80u | (c & 0x3Fu));
+    } else if (c < 0x10000u) {
+        out += static_cast<char>(0xE0u | (c >> 12));
+        out += static_cast<char>(0x80u | ((c >> 6) & 0x3Fu));
+        out += static_cast<char>(0x80u | (c & 0x3Fu));
+    } else {
+        out += static_cast<char>(0xF0u | (c >> 18));
+        out += static_cast<char>(0x80u | ((c >> 12) & 0x3Fu));
+        out += static_cast<char>(0x80u | ((c >> 6) & 0x3Fu));
+        out += static_cast<char>(0x80u | (c & 0x3Fu));
+    }
+}
+
+// A message's text as runs: a size code starts a run (an attack's "(ground)"
+// is smaller); colours and pictures are left out.
+Runs text_runs(const Units &u, bool dim = false) {
+    Runs out;
+    Run run{std::string(), 1.0f, dim};
+    for (std::size_t i = 0; i < u.size(); ++i) {
+        std::uint32_t c = u[i];
+        if (c == kCodeSize && i + 1 < u.size()) {
+            if (!run.text.empty()) out.push_back(run);
+            run.text.clear();
+            const float size = static_cast<float>(u[++i]) / 100.0f;
+            run.size = size > 0.2f && size < 3.0f ? size : 1.0f;
+            continue;
+        }
+        if (c == kCodeColour) {
+            i += 2;
+            continue;
+        }
+        if (c == kTextIcon || c == kCodeImage || c == kCodeMark) {
+            ++i;
+            continue;
+        }
+        if (c < 0x20u) continue;
+        if (c >= 0xD800u && c < 0xDC00u && i + 1 < u.size() && u[i + 1] >= 0xDC00u && u[i + 1] < 0xE000u)
+            c = 0x10000u + ((c - 0xD800u) << 10) + (u[++i] - 0xDC00u);
+        add_utf8(run.text, c);
+    }
+    if (!run.text.empty()) out.push_back(run);
+    return out;
+}
+
+Runs plain(std::string_view text, bool dim = false) { return {Run{std::string(text), 1.0f, dim}}; }
+
+std::string name_text(Guest *g, std::uint32_t character, std::uint8_t key) {
+    std::string out;
+    for (const Run &r : text_runs(without_sizes(attack_name(g, character, key)))) out += r.text;
+    return out;
+}
+
+// ---- The attacks' descriptions and the forms' names (step 13) ----------------------
+//
+// The Customize screen's Abilities page shows an attack's description (menu
+// 0x08AD1924): message ablt +0x04 of the first table of text/<language>/
+// mess_pk_customize_ability_0.bin, after "Branching from" and the name of the
+// ability ablt +0x06 names when there is one (message 61 of the first table of
+// mess_pk_customize_resident_0.bin, code 0x13 its place for the name). That
+// table also names the forms (79 Dark Knight, 80 Paladin, 81 Normal, 82 EX
+// Mode, 168 Commando, 169 Ravager, 170 Medic). The menu loads both files; a
+// battle has neither, so Training reads them from the disc's PACKAGE.BIN once,
+// when a pause first opens, in the game's language: the code main 0x08867924
+// gives, ((char **)0x089D5ED0)[*(int *)0x089D5ECC], "EN" on the USA disc, or
+// English when the disc has no such file in it. The disc's own file is read:
+// a mod's replacement of it is not.
+constexpr std::uint32_t kLanguageIndex = 0x089D5ECCu, kLanguageCodes = 0x089D5ED0u;
+constexpr std::size_t kBranchingFrom = 61u;
+constexpr std::uint16_t kCodeColourEnd = 0x001Bu, kCodeArgument = 0x0013u, kLineBreak = 0x000Au;
+constexpr const char *kPackageInfo = "disc0:/PSP_GAME/USRDIR/DATA/PACKAGE_INFO.BIN";
+constexpr const char *kPackage = "disc0:/PSP_GAME/USRDIR/DATA/PACKAGE.BIN";
+
+struct GameTexts {
+    bool read = false;
+    std::string language;
+    std::vector<std::u16string> help, resident;
+};
+
+GameTexts &game_texts() {
+    static GameTexts t;
+    return t;
+}
+
+std::string language_code(Guest *g) {
+    const std::uint32_t index = g_ld32(g, kLanguageIndex);
+    const gaddr code = index < 8u ? g_ld32(g, kLanguageCodes + 4u * index) : 0u;
+    std::string out;
+    for (std::uint32_t i = 0; ram(code) && i < 2u; ++i) {
+        const char c = static_cast<char>(g_ld8(g, code + i));
+        if (c < 'A' || c > 'Z') return "EN";
+        out += c;
+    }
+    return out.size() == 2u ? out : "EN";
+}
+
+// The first message table of the text pack at `path` in the disc's package,
+// or none.
+std::vector<std::u16string> disc_table(const d012::package_index::Index &index, std::string path) {
+    namespace pix = d012::package_index;
+    for (char &c : path)
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    const std::uint32_t crc = pix::path_crc(path);
+    const auto entry = std::lower_bound(index.entries.begin(), index.entries.end(), crc,
+                                        [](const pix::Entry &e, std::uint32_t wanted) { return e.crc < wanted; });
+    if (entry == index.entries.end() || entry->crc != crc) return {};
+    std::vector<std::uint8_t> bytes(entry->size);
+    if (portablekit::read_guest_file(kPackage, std::uint64_t(entry->sector) * pix::kSector, bytes.data(), bytes.size()) !=
+        static_cast<std::int64_t>(bytes.size()))
+        return {};
+    const auto tables = d012::manikin::pack_tables(bytes);
+    if (tables.empty()) return {};
+    const auto [at, size] = tables.front();
+    if (at > bytes.size() || size > bytes.size() - at) return {};
+    return d012::manikin::table_strings(std::span<const std::uint8_t>(bytes).subspan(at, size));
+}
+
+const GameTexts &read_game_texts(Guest *g) {
+    GameTexts &t = game_texts();
+    if (t.read) return t;
+    t.read = true;
+    const std::string language = language_code(g);
+    std::vector<std::uint8_t> info(1u << 20u);
+    const std::int64_t got = portablekit::read_guest_file(kPackageInfo, 0u, info.data(), info.size());
+    info.resize(got > 0 ? static_cast<std::size_t>(got) : 0u);
+    std::string error;
+    const auto index = d012::package_index::parse(info, error);
+    if (index) {
+        for (const std::string &code : {language, std::string("EN")}) {
+            t.help = disc_table(*index, "text/" + code + "/mess_pk_customize_ability_0.bin");
+            t.resident = disc_table(*index, "text/" + code + "/mess_pk_customize_resident_0.bin");
+            t.language = code;
+            if (!t.help.empty()) break;
+        }
+    }
+    std::printf("[training] attack texts (%s, the game's %s): %zu descriptions, %zu menu texts%s\n",
+                t.language.c_str(), language.c_str(), t.help.size(), t.resident.size(),
+                index ? "" : (" (PACKAGE_INFO.BIN: " + error + ")").c_str());
+    return t;
+}
+
+Units units_of(const std::u16string &text) {
+    Units u;
+    for (const char16_t c : text) {
+        if (c == u'\0') break;
+        u.push_back(static_cast<std::uint16_t>(c));
+    }
+    return u;
+}
+
+// The forms' names, by character (Cecil, Gabranth, Lightning): the resident
+// table's, or English when it was not read; "Form 2" and so on for another.
+struct FormNames {
+    std::uint32_t character;
+    const char *label;
+    std::size_t message[ta::kMostForms];
+    const char *english[ta::kMostForms];
+};
+constexpr FormNames kFormNames[] = {
+    {0x07u, "Job", {79u, 80u, 0u}, {"Dark Knight", "Paladin", nullptr}},
+    {0x16u, "Mode", {81u, 82u, 0u}, {"Normal", "EX Mode", nullptr}},
+    {0x1Fu, "Paradigm", {168u, 169u, 170u}, {"Commando", "Ravager", "Medic"}},
+};
+
+const FormNames *form_names(std::uint32_t character) {
+    for (const FormNames &f : kFormNames)
+        if (f.character == character) return &f;
+    return nullptr;
+}
+
+const char *form_label(std::uint32_t character) {
+    const FormNames *f = form_names(character);
+    return f != nullptr ? f->label : "Form";
+}
+
+Units form_name(Guest *g, std::uint32_t character, std::uint32_t form) {
+    const FormNames *f = form_names(character);
+    if (f != nullptr && form < static_cast<std::uint32_t>(ta::kMostForms) && f->english[form] != nullptr) {
+        const GameTexts &texts = read_game_texts(g);
+        const std::size_t at = f->message[form];
+        if (at < texts.resident.size() && !units_of(texts.resident[at]).empty()) return units_of(texts.resident[at]);
+        return units_of(f->english[form]);
+    }
+    return units_of("Form " + std::to_string(form + 1u));
+}
+
+// A description's text as lines of runs: a line break starts a line; a colour
+// code starts the game's colour for an attack's effects ("Additional Effect:
+// wall rush", purple on the game's light box: run cz1) and 0x1B ends it; a
+// size code starts a run of that size; a button's picture and the other codes
+// are left out (no attack's description has one).
+std::vector<Runs> info_lines(const Units &u) {
+    std::vector<Runs> lines(1);
+    Run run;
+    const auto flush = [&] {
+        if (!run.text.empty()) lines.back().push_back(run);
+        run.text.clear();
+    };
+    for (std::size_t i = 0; i < u.size(); ++i) {
+        std::uint32_t c = u[i];
+        if (c == 0u) break;
+        if (c == kLineBreak) {
+            flush();
+            lines.emplace_back();
+        } else if (c == kCodeColour) {
+            flush();
+            run.accent = true;
+            i += 2;
+        } else if (c == kCodeColourEnd) {
+            flush();
+            run.accent = false;
+        } else if (c == kCodeSize && i + 1 < u.size()) {
+            flush();
+            const float size = static_cast<float>(u[++i]) / 100.0f;
+            run.size = size > 0.2f && size < 3.0f ? size : 1.0f;
+        } else if (c == kTextIcon || c == kCodeImage || c == kCodeMark) {
+            ++i;
+        } else if (c >= 0x20u) {
+            if (c >= 0xD800u && c < 0xDC00u && i + 1 < u.size() && u[i + 1] >= 0xDC00u && u[i + 1] < 0xE000u)
+                c = 0x10000u + ((c - 0xD800u) << 10) + (u[++i] - 0xDC00u);
+            add_utf8(run.text, c);
+        }
+    }
+    flush();
+    while (!lines.empty() && lines.back().empty()) lines.pop_back();
+    return lines;
+}
+
+// The description of the character's attack `key`, none for Empty.
+std::shared_ptr<const Info> attack_info(Guest *g, State &t, std::uint32_t character, std::uint8_t key) {
+    if (key == ta::kEmpty) return nullptr;
+    const std::uint32_t id = character << 8 | key;
+    if (const auto found = t.infos.find(id); found != t.infos.end()) return found->second;
+    const GameTexts &texts = read_game_texts(g);
+    auto info = std::make_shared<Info>();
+    const gaddr record = g_call1(g, kAbilityRecord, id);
+    if (ram(record)) {
+        const std::int32_t help = g_ld16s(g, record + kAbilityHelp), link = g_ld16s(g, record + kAbilityLink);
+        Units text;
+        const gaddr from = link != -1 ? g_call1(g, kAbilityRecord, static_cast<std::uint32_t>(link) & 0xFFFFu) : 0u;
+        if (ram(from) && kBranchingFrom < texts.resident.size()) {
+            for (const std::uint16_t c : units_of(texts.resident[kBranchingFrom])) {
+                if (c != kCodeArgument) {
+                    text.push_back(c);
+                    continue;
+                }
+                const Units name = without_sizes(ability_name(g, from));
+                text.insert(text.end(), name.begin(), name.end());
             }
-            for (std::uint32_t i = 0; ram(text) && i < units; ++i) {
-                const std::uint16_t c = static_cast<std::uint16_t>(g_ld16s(g, text + 2u * i));
-                if (c == 0u) break;
-                name.push_back(c);
+            text.push_back(kLineBreak);
+        }
+        if (help >= 0 && static_cast<std::size_t>(help) < texts.help.size()) {
+            const Units lines = units_of(texts.help[static_cast<std::size_t>(help)]);
+            text.insert(text.end(), lines.begin(), lines.end());
+        }
+        info->lines = info_lines(text);
+    }
+    t.infos.emplace(id, info);
+    return info;
+}
+
+// A gauge's name and values in the Gauges tab's narrow columns.
+const char *gauge_label(const Option &o) {
+    switch (o.row) {
+    case kRowEx: return "EX";
+    case kRowAssist: return "Assist";
+    default: return o.label;
+    }
+}
+
+const char *column_value(const Option &o, int v) {
+    static constexpr const char *kRefills[] = {"Right away", "Combo end", "On reset"};
+    if (o.row == kRowRefill && v >= 0 && v < 3) return kRefills[v];
+    if (o.row == kRowAssist && v == 4) return "No drain";
+    return o.names[v];
+}
+
+// The command of a Moves row: the stick's up and down under their neutral.
+Runs command_label(int line) {
+    static constexpr const char *kLabels[] = {"Ground", "  \u2191", "  \u2193", "Air", "  \u2191", "  \u2193"};
+    return plain(kLabels[line % 6]);
+}
+
+void set_text(State &t, std::int32_t id, Units text) { t.texts.emplace_back(id, std::move(text)); }
+
+void set_text(State &t, std::int32_t id, std::string_view text) { set_text(t, id, units_of(text)); }
+
+// The page's rows and its texts (the helps, and the label the game's list's
+// one row needs, never shown).
+void fill_page(Guest *g, State &t) {
+    t.texts.clear();
+    t.rows.clear();
+    const Settings &s = settings();
+    const auto row = [&](std::int32_t id, std::int32_t help, Runs name) -> PanelRow & {
+        PanelRow r;
+        r.id = id;
+        r.help = help;
+        r.name = std::move(name);
+        t.rows.push_back(std::move(r));
+        if (id >= kRowChange) set_text(t, id, " ");
+        return t.rows.back();
+    };
+    switch (t.page) {
+    case Page::Pause:
+        row(kRowReturn, t.return_help, plain("Return to Game"));
+        row(kRowRetry, kHelpRetry, plain("Retry"));
+        set_text(t, kHelpRetry, *pause_text(kHelpRetry));
+        for (const std::int32_t id : kPauseRows) {
+            // Load state dim, without Cross, while nothing is saved.
+            const bool none = id == kRowLoadState && !t.state_shot;
+            const std::int32_t help = none ? kHelpNoState : id + kHelpOf;
+            PanelRow &r = row(id, help, plain(*pause_text(id), none));
+            r.closed[0] = none;
+            set_text(t, help, *pause_text(help));
+        }
+        break;
+    case Page::Opponent:
+    case Page::Display:
+        // Each row a setting's name at the left and its value at the right.
+        for (const std::int32_t id : page_rows(t.page)) {
+            if (const Option *o = option_of_row(id)) {
+                const int v = value_of(s, id, 0);
+                PanelRow &r = row(id, o->help + v, plain(o->label));
+                r.values[0] = plain(o->names[v]);
+                r.value_count = 1;
+                set_text(t, o->help + v, o->helps[v]);
+            } else {
+                row(id, id + kHelpOf, plain(*pause_text(id)));
+                set_text(t, id + kHelpOf, *pause_text(id + kHelpOf));
             }
         }
-        if (tracing())
-            std::printf("[training] moves: side %d slot %d key %02X id %04X%s %s, type %d, phase %d, command %d\n", side,
-                        slot, key, character << 8 | key, ram(record) ? "" : " (none)", ascii_of(name).c_str(),
-                        ram(record) ? g_ld8(g, record + 0x16u) : -1, ram(record) ? g_ld8(g, record + 0x17u) : -1,
-                        ram(record) ? g_ld16s(g, record + 0x0Cu) : -1);
-        if (!ram(record) || (slot >= 6) != hp) continue;
-        t.move_labels.push_back(move_label(slot % 6, hp, name));
-        t.move_helps.push_back(move_help(slot % 6, hp));
+        break;
+    case Page::Gauges:
+        // Each row a gauge's name, then its value for you and for the
+        // opponent, under the titles "You" and "Opponent".
+        for (const std::int32_t id : kGaugesRows) {
+            const Option &o = *option_of_row(id);
+            const int v = value_of(s, id, t.column);
+            PanelRow &r = row(id, o.help + v, plain(gauge_label(o)));
+            r.values[0] = plain(column_value(o, value_of(s, id, 0)));
+            r.values[1] = plain(column_value(o, value_of(s, id, 1)));
+            r.value_count = 2;
+            set_text(t, o.help + v, o.helps[v]);
+        }
+        break;
+    case Page::Moves: {
+        // For a fighter with forms (Lightning's paradigms) the form shown
+        // first, above the titles; then each command, its Bravery attack and
+        // its HP attack in that form.
+        const Moves m = moves_of(g, t.move_side, t.move_form);
+        t.shown_form = static_cast<int>(m.form);
+        if (m.ok && m.forms > 1) {
+            const std::int32_t help = form_help(t);
+            const Units name = form_name(g, m.character, m.form);
+            PanelRow &r = row(kRowForm, help, plain(form_label(m.character)));
+            r.values[0] = text_runs(name);
+            r.value_count = 1;
+            r.across = true;
+            r.now = m.form == m.now;
+            Units text = units_of("The attacks used in ");
+            const Units bare = without_sizes(name);
+            text.insert(text.end(), bare.begin(), bare.end());
+            add_ascii(text, r.now ? ", the one in use now." : ".");
+            set_text(t, help, std::move(text));
+        }
+        std::uint8_t keys[12];
+        for (int slot = 0; slot < 12; ++slot) {
+            keys[slot] = m.ok ? g_ld8(g, m.row + static_cast<std::uint32_t>(slot)) : ta::kEmpty;
+            Units help = without_sizes(attack_name(g, m.character, keys[slot]));
+            add_ascii(help, ": ");
+            const Units command = command_help(slot);
+            help.insert(help.end(), command.begin(), command.end());
+            set_text(t, move_help(t, slot), std::move(help));
+        }
+        const std::vector<ta::Ability> abilities = m.ok ? abilities_of(g, m.character) : std::vector<ta::Ability>{};
+        const int form = static_cast<int>(m.form);
+        for (int line = 0; line < 6; ++line) {
+            PanelRow &r = row(kFirstMove + line, help_of(kFirstMove + line, Page::Moves), command_label(line));
+            r.values[0] = text_runs(attack_name(g, m.character, keys[line]), keys[line] == ta::kEmpty);
+            r.values[1] = text_runs(attack_name(g, m.character, keys[line + 6]), keys[line + 6] == ta::kEmpty);
+            r.value_count = 2;
+            r.info[0] = attack_info(g, t, m.character, keys[line]);
+            r.info[1] = attack_info(g, t, m.character, keys[line + 6]);
+            // Its Bravery attack's branches, when it has any (step 14).
+            const std::uint8_t opener = keys[line];
+            if (!ta::has_branches(opener, abilities, form)) continue;
+            const std::array<std::uint8_t, 2> two = ta::branches_of(read_branches(g, m.row, line), opener, abilities);
+            const Units from = without_sizes(attack_name(g, m.character, opener));
+            PanelRow &b = row(kFirstBranch + line, help_of(kFirstBranch + line, Page::Moves), plain("    Branch", true));
+            b.value_count = 2;
+            for (int type = 0; type < 2; ++type) {
+                const std::uint8_t key = two[static_cast<std::size_t>(type)];
+                Units help;
+                if (ta::branch_choices(opener, type, abilities, form).size() > 1u) {
+                    b.values[type] = text_runs(attack_name(g, m.character, key), key == ta::kEmpty);
+                    b.info[type] = attack_info(g, t, m.character, key);
+                    help = without_sizes(attack_name(g, m.character, key));
+                    add_ascii(help, type == ta::kHp ? ": HP branch of " : ": Bravery branch of ");
+                    help.insert(help.end(), from.begin(), from.end());
+                    add_ascii(help, ".");
+                } else {
+                    b.values[type] = plain("-", true);
+                    b.closed[type] = true;
+                    help = from;
+                    add_ascii(help, type == ta::kHp ? " has no HP branch." : " has no Bravery branch.");
+                }
+                set_text(t, branch_help(t, type, line), std::move(help));
+            }
+        }
+        break;
     }
-    std::fflush(stdout);
+    case Page::Picker: {
+        // The attacks that fit the slot in the form shown, empty first.
+        const Moves m = moves_of(g, t.move_side, t.move_form);
+        const std::uint8_t in_slot = m.ok ? g_ld8(g, m.row + static_cast<std::uint32_t>(t.pick_slot)) : ta::kEmpty;
+        std::uint8_t now = in_slot;
+        Units from;
+        if (m.ok && t.pick_type >= 0) {
+            now = ta::branches_of(read_branches(g, m.row, t.pick_slot), in_slot,
+                                  abilities_of(g, m.character))[static_cast<std::size_t>(t.pick_type & 1)];
+            from = without_sizes(attack_name(g, m.character, in_slot));
+        }
+        t.pick_form.clear();
+        if (m.ok && m.forms > 1)
+            for (const Run &r : text_runs(without_sizes(form_name(g, m.character, m.form)))) t.pick_form += r.text;
+        for (std::size_t i = 0; i < t.picks.size(); ++i) {
+            const std::int32_t at = static_cast<std::int32_t>(i);
+            PanelRow &r = row(kFirstPick + at, kFirstPickHelp + at, text_runs(attack_name(g, m.character, t.picks[i])));
+            r.now = t.picks[i] == now;
+            r.info[0] = attack_info(g, t, m.character, t.picks[i]);
+            Units help;
+            if (t.pick_type >= 0) {
+                help = units_of(t.pick_type == ta::kHp ? "HP branch of " : "Bravery branch of ");
+                help.insert(help.end(), from.begin(), from.end());
+                add_ascii(help, ".");
+            } else {
+                help = units_of(t.pick_slot >= 6 ? "HP attack " : "Bravery attack ");
+                const Units command = command_help(t.pick_slot);
+                help.insert(help.end(), command.begin(), command.end());
+            }
+            if (t.picks[i] == now) add_ascii(help, " Equipped now.");
+            set_text(t, kFirstPickHelp + at, std::move(help));
+        }
+        break;
+    }
+    }
+    if (t.want_row >= 0) {
+        for (std::size_t i = 0; i < t.rows.size(); ++i)
+            if (t.rows[i].id == t.want_row) t.cursor = static_cast<int>(i);
+        t.want_row = -1;
+    }
+    if (t.cursor >= static_cast<int>(t.rows.size())) t.cursor = std::max(0, static_cast<int>(t.rows.size()) - 1);
+    if (t.cursor < 0) t.cursor = 0;
 }
 
-void write_utf16(Guest *g, gaddr at, const std::string &text, std::uint32_t room) {
-    std::uint32_t i = 0;
-    for (; i < text.size() && 2u * (i + 1u) < room; ++i) g_st16(g, at + 2u * i, static_cast<std::uint8_t>(text[i]));
-    g_st16(g, at + 2u * i, 0u);
+// The Moves tab's form `by` on, going round.
+void step_form(Guest *g, State &t, int by) {
+    const Moves m = moves_of(g, t.move_side, t.move_form);
+    if (!m.ok || m.forms <= 1) return;
+    t.move_form = (static_cast<int>(m.form) + by % m.forms + m.forms) % m.forms;
 }
 
-// Whether a message is asked for the pause's own list: a row's label (its
-// descriptor is the row's +8), or a help one of its rows has.
+const Units *text_of(const State &t, std::int32_t id) {
+    for (const auto &[at, text] : t.texts)
+        if (at == id) return &text;
+    return nullptr;
+}
+
 void write_units(Guest *g, gaddr at, const Units &text, std::uint32_t room) {
     std::uint32_t i = 0;
     for (; i < text.size() && 2u * (i + 1u) < room; ++i) g_st16(g, at + 2u * i, text[i]);
     g_st16(g, at + 2u * i, 0u);
 }
 
+// Whether a message is asked for the pause's own list: a row's label (its
+// descriptor is the row's +8), or a help one of its rows has.
 bool asked_for_pause(Guest *g, const decomp::CallState &in, std::int32_t id) {
     const gaddr list = pause_list(g);
     if (list == 0u) return false;
@@ -1085,35 +1971,57 @@ bool asked_for_pause(Guest *g, const decomp::CallState &in, std::int32_t id) {
     return false;
 }
 
+// The text system's two heaps (main 0x089D6998 the manager): +0x0C the font
+// library's (0x2EC00 bytes; about 155 KB of it free in a battle, run pt7) and
+// +0x14 the text buffers' (0x19000; about 69 KB free). A heap has its start,
+// end and bytes in use at +0, +4, +8. A text's buffer is allocated
+// (0x0887D7B8) from the heap at +0x14, which is kept in the block it is freed
+// through; and it is freed two Update passes after the text is released. So a
+// page filled again holds its texts twice for two frames, and the Moves grid's
+// six rows (448 px, 5.8 KB each) and help then need more than the text heap
+// has left: 0x0887D7B8 got no block and wrote through it (run pt6). Training's
+// texts are made from the font library's heap whenever the text heap runs
+// short, and not made at all (the row then shows no text) when both are.
+constexpr std::uint32_t kFontHeap = 0x0Cu, kTextHeap = 0x14u;
+// Room the game keeps in the text heap for its own texts while the pause is
+// open, and the room a text of Training's needs (a 768 px line is 9.75 KB).
+constexpr std::uint32_t kGameTextRoom = 0x8000u, kOneTextRoom = 0x4000u;
+
+std::uint32_t heap_free(Guest *g, gaddr heap) {
+    if (!ram(heap)) return 0u;
+    const std::uint32_t start = g_ld32(g, heap), end = g_ld32(g, heap + 4u), used = g_ld32(g, heap + 8u);
+    return end > start && end - start > used ? end - start - used : 0u;
+}
+
 // main 0x0887A3C8 (descriptor, message file, message): a message's text. For
-// the pause's list in a Training battle, Training's own messages are texts
-// the port makes from its strings, owned by the descriptor as one made from a
-// message is (+4 the text, +8 0: not the message cache's).
+// the pause's list in a Training battle, Training's own messages (the page's
+// texts, fill_texts) are texts the port makes, owned by the descriptor as one
+// made from a message is (+4 the text, +8 0: not the message cache's).
 void run_label(Guest *g, const decomp::CallState &in, GuestRegs &out) {
     const gaddr descriptor = in.gpr[4];
     const std::int32_t id = static_cast<std::int32_t>(in.gpr[6]);
-    const State &t = state();
-    const bool move = (id >= kFirstMove && id <= kLastMove) || (id >= kFirstMoveHelp && id <= kLastMoveHelp);
-    const bool ours = (id >= kFirstRow && id <= kLastHelp) || move;
-    const std::size_t index = static_cast<std::size_t>(id >= kFirstMoveHelp ? id - kFirstMoveHelp : id - kFirstMove);
-    const std::optional<std::string> message =
-        ours && !move && asked_for_pause(g, in, id) ? pause_text(id, t.page) : std::nullopt;
-    const bool move_text = move && t.page == Page::MoveList && index < t.move_labels.size() && asked_for_pause(g, in, id);
-    if (!message && !move_text) {
+    const Units *mine = id >= kRowChange ? text_of(state(), id) : nullptr;
+    if (mine == nullptr || !asked_for_pause(g, in, id)) {
         GuestRegs regs = regs_of(in);
         decomp::call_original(g, kLabelLookup, regs);
         out.v0 = regs.v0;
         return;
     }
-    const gaddr string = pause_string(id);
-    const std::uint32_t room = id <= kLastRow || (id >= kFirstMove && id <= kLastMove) ? 0x40u : 0x80u;
-    if (move_text) {
-        write_units(g, string, id >= kFirstMoveHelp ? t.move_helps[index] : t.move_labels[index], room);
-    } else {
-        write_utf16(g, string, *message, room);
+    const gaddr mgr = g_ld32(g, kTextSystem);
+    const gaddr text_heap = g_ld32(g, mgr + kTextHeap);
+    gaddr heap = text_heap;
+    if (heap_free(g, heap) < kGameTextRoom + kOneTextRoom) heap = g_ld32(g, mgr + kFontHeap);
+    gaddr text = 0u;
+    if (heap_free(g, heap) >= kOneTextRoom) {
+        write_units(g, kTextString, *mine, kTextRoom);
+        g_st32(g, mgr + kTextHeap, heap);
+        text = g_call8(g, kTextCreate, mgr, 0u, kTextString, 0xFFFFFFFFu, 0u, 0u, 0u, 0u);
+        g_st32(g, mgr + kTextHeap, text_heap);
+        if (text != 0u) g_call1(g, kTextSetUp, text);
     }
-    const gaddr text = g_call8(g, kTextCreate, g_ld32(g, kTextSystem), 0u, string, 0xFFFFFFFFu, 0u, 0u, 0u, 0u);
-    if (text != 0u) g_call1(g, kTextSetUp, text);
+    if (tracing() && heap != text_heap)
+        std::printf("[training] text %X from the %s (%u bytes free)\n", static_cast<unsigned>(id),
+                    text != 0u ? "font heap" : "font heap: none made", heap_free(g, heap));
     g_st8(g, descriptor, 1u);
     g_st32(g, descriptor + 4u, text);
     g_st8(g, descriptor + 8u, 0u);
@@ -1132,7 +2040,7 @@ gaddr find_pause(Guest *g, gaddr list) {
 
 // The pause's list filled again for the current page, open on `row` (battle
 // 0x08B1EBE8 with the pause and its fighter's pad, +0xC and its +0x5A0).
-constexpr std::uint32_t kMenuSound = 0x088D3508u;  // (1 chosen, 2 back)
+constexpr std::uint32_t kMenuSound = 0x088D3508u;  // (0 the cursor, 1 chosen, 2 back)
 
 bool rebuild(Guest *g, gaddr list, std::int32_t row) {
     const gaddr pause = find_pause(g, list);
@@ -1147,7 +2055,6 @@ bool rebuild(Guest *g, gaddr list, std::int32_t row) {
     g_call3(g, kPauseBuild, pause, pad, static_cast<std::uint32_t>(row));
     t.rebuilding = false;
     t.pause_held = true;
-    t.pause_row = row;
     return true;
 }
 
@@ -1167,11 +2074,197 @@ void print_settings(const Settings &s) {
     std::printf("%s\n", line.c_str());
 }
 
+// Restore defaults: the page's settings as they first were.
+void restore_defaults(Page page) {
+    Settings &s = settings();
+    const Settings defaults;
+    switch (page) {
+    case Page::Gauges:
+        s.gauges[0] = defaults.gauges[0];
+        s.gauges[1] = defaults.gauges[1];
+        break;
+    case Page::Display:
+        s.inputs = defaults.inputs;
+        s.damage = defaults.damage;
+        s.pause_size = defaults.pause_size;
+        break;
+    default:
+        s.control = defaults.control;
+        s.stance = defaults.stance;
+        s.defence = defaults.defence;
+        s.recovery = defaults.recovery;
+        s.strength = defaults.strength;
+        s.type = defaults.type;
+        s.start = defaults.start;
+        break;
+    }
+}
+
+// The Display tab's Pause size.
+float pause_scale() { return kPauseScales[static_cast<int>(settings().pause_size) & 3]; }
+
+// The pause as the port lays it out (step 12), in the PSP's pixels, at the
+// Pause size `s`: PAUSED (the game's, moved: run_pause_layer) at the top, a
+// rule under it, the tabs, on Moves for a fighter with forms the form's row
+// (step 13), the column titles on Gauges and Moves, then as many rows as fit
+// above the help band (the game's, drawn at `s` about the screen's foot), on
+// Moves and the picker with room under them for the chosen attack's
+// description. `places` counts the form's row.
+struct PanelLayout {
+    float s = 1.0f;
+    float paused = 0.0f, rule = 0.0f, tabs = 0.0f, head = 0.0f, titles = 0.0f, rows = 0.0f;
+    float row_height = 0.0f, pitch = 0.0f, width = 0.0f, text = 0.0f;
+    float info_height = 0.0f;  // 0: no description
+    bool has_head = false;
+    int places = 0;
+};
+// The description: kInfoLines lines at most ("Branching from" and three, the
+// most an attack's has: system.bin and mess_pk_customize_ability_0.bin of
+// the USA disc), each kInfoPitch apart, the text kInfoText high.
+constexpr int kInfoLines = 4;
+constexpr float kInfoText = 8.0f, kInfoPitch = 9.5f, kInfoPad = 3.5f, kInfoGap = 4.0f;
+// Where the game draws PAUSED (the middle of its letters, 40 to 58: runs zm3,
+// nt2) and the help band's top, at the game's own size.
+constexpr float kPausedMiddle = 49.0f, kPausedHalf = 9.5f, kBandTop = 218.0f;
+
+PanelLayout panel_layout(float s, bool titles, bool head = false, bool info = false) {
+    PanelLayout l;
+    l.s = s;
+    l.paused = 8.0f + kPausedHalf * s;
+    l.rule = l.paused + (kPausedHalf + 2.0f) * s;
+    l.tabs = l.rule + 3.0f + 7.0f * s;
+    l.row_height = 13.0f * s;
+    l.pitch = 14.5f * s;
+    l.width = 270.0f * s;
+    l.text = 9.0f * s;
+    l.head = l.tabs + 7.5f * s + 4.0f;
+    l.has_head = head;
+    l.titles = l.head + (head ? l.pitch : 0.0f);
+    l.rows = l.titles + (titles ? 12.0f * s : 0.0f);
+    l.info_height = info ? (2.0f * kInfoPad + kInfoLines * kInfoPitch) * s : 0.0f;
+    const float bottom = 272.0f - (272.0f - kBandTop) * s - 6.0f - (info ? l.info_height + kInfoGap * s : 0.0f);
+    l.places = std::clamp(static_cast<int>((bottom - l.rows + l.pitch - l.row_height) / l.pitch), 3, 16) + (head ? 1 : 0);
+    return l;
+}
+
+// Whether a page shows an attack's description, and has the form's row.
+bool described(Page page) { return page == Page::Moves || page == Page::Picker; }
+
+bool headed(const State &t, Page page) {
+    return page == Page::Moves && !t.rows.empty() && t.rows.front().id == kRowForm;
+}
+
+int page_places(Page page) {
+    return panel_layout(pause_scale(), titled(page), headed(state(), page), described(page)).places;
+}
+
+// The first row shown with the cursor in view; the form's row stays above
+// the rest (step 14: branch rows can take a page with one past its places).
+int view_first_of(const State &t) {
+    return d012::training_panel::view_first_under(t.cursor, t.first, static_cast<int>(t.rows.size()),
+                                                  page_places(t.page), headed(t, t.page) ? 1 : 0);
+}
+
+// The row a tab opens on: the one it was left on, else its first.
+int tab_first(const State &t, Page page) {
+    const std::int32_t kept = t.tab_row[tab_of(page)];
+    for (std::size_t i = 0; i < t.rows.size(); ++i)
+        if (t.rows[i].id == kept) return static_cast<int>(i);
+    return 0;
+}
+
+// The pause's own buttons taken (pause_buttons gathers them; this runs as the
+// pause asks its list for an answer, once a frame): L and R go between the
+// tabs; up and down move the cursor (again while held), going round at the
+// ends; left and right change a setting's value (Opponent, Display) or move
+// the box (Gauges, Moves), or the form shown on the Moves tab's form row;
+// Square is the value before (Gauges) or the other fighter (Moves); Triangle
+// restores the tab's defaults (Moves: Default moveset). The page is filled
+// again where it changed and the game's list's one row follows the cursor.
+void panel_input(Guest *g, gaddr list, State &t) {
+    namespace tp = d012::training_panel;
+    const std::uint32_t pressed = t.panel_pressed;
+    const int steps = t.panel_steps;
+    t.panel_pressed = 0u;
+    t.panel_steps = 0;
+    if (t.rows.empty() || (pressed == 0u && steps == 0)) return;
+    Settings &s = settings();
+    const std::int32_t id = t.rows[static_cast<std::size_t>(t.cursor)].id;
+    const bool picker = t.page == Page::Picker;
+    const bool grid = t.page == Page::Gauges || t.page == Page::Moves;
+    const bool settings_tab = t.page == Page::Opponent || t.page == Page::Display;
+    const int side = (pressed & kDpadLeft) != 0u ? -1 : (pressed & kDpadRight) != 0u ? 1 : 0;
+    bool refill = false, changed = false;
+    int sound = -1;
+    const auto step_value = [&](const Option &o, int who, int by) {
+        set_value(s, o.row, who, (value_of(s, o.row, who) + by + o.count) % o.count);
+        changed = refill = true;
+    };
+    if ((pressed & (kL | kR)) != 0u && !picker) {
+        t.tab_row[tab_of(t.page)] = id;
+        t.page = static_cast<Page>((tab_of(t.page) + ((pressed & kL) != 0u ? -1 : 1) + kTabCount) % kTabCount);
+        t.move_form = -1;
+        fill_page(g, t);
+        t.cursor = tab_first(t, t.page);
+        t.first = 0;
+        sound = 0;
+    } else if ((pressed & kTriangle) != 0u && (settings_tab || grid)) {
+        if (t.page == Page::Moves) {
+            restore_attacks(g, t);
+        } else {
+            restore_defaults(t.page);
+            changed = true;
+        }
+        refill = true;
+        sound = 1;
+    } else if ((pressed & kSquare) != 0u && grid && (t.page == Page::Moves || option_of_row(id) != nullptr)) {
+        if (t.page == Page::Moves) {
+            t.move_side ^= 1;
+            t.move_form = -1;
+            t.want_row = id;
+            refill = true;
+        } else {
+            step_value(*option_of_row(id), t.column, -1);
+        }
+        sound = 0;
+    } else if (side != 0 && settings_tab && option_of_row(id) != nullptr) {
+        step_value(*option_of_row(id), 0, side);
+        sound = 0;
+    } else if (side != 0 && t.page == Page::Moves && id == kRowForm) {
+        step_form(g, t, side);
+        refill = true;
+        sound = 0;
+    } else if (side != 0 && grid && id != kRowForm && t.column != (side < 0 ? 0 : 1)) {
+        t.column = side < 0 ? 0 : 1;
+        refill = true;
+        sound = 0;
+    } else if (steps != 0) {
+        t.cursor = tp::step_cursor(t.cursor, steps, static_cast<int>(t.rows.size()));
+        sound = 0;
+    }
+    if (changed) {
+        save_settings();
+        print_settings(s);
+        gauges_changed(t);
+    }
+    if (refill) fill_page(g, t);
+    if (t.rows.empty()) return;
+    t.first = view_first_of(t);
+    set_carrier(g, list, t.rows[static_cast<std::size_t>(t.cursor)]);
+    if (sound >= 0) g_call1(g, kMenuSound, static_cast<std::uint32_t>(sound));
+    if (tracing())
+        std::printf("[training] pause: page %d row %d of %zu (first %d)\n", static_cast<int>(t.page), t.cursor,
+                    t.rows.size(), t.first);
+}
+
 // main 0x088D75D4 (list): the list's status, for the pause's answer (battle
-// 0x08B1F538). In Training a choice of a page's or a setting's row is taken
-// here, the list filled again, and the pause told nothing happened; backing
-// out of a page goes to the page before.
+// 0x08B1F538). In Training, while nothing is chosen, the pause's own buttons
+// are taken (panel_input). Cross on a setting's row (its next value), a
+// Moves row (the picker), a picker's row (the attack) or Restore defaults is
+// taken here, the list filled again, and the pause told nothing happened.
+// Backing out closes the pause, but from the picker goes back to Moves.
 void run_status(Guest *g, const decomp::CallState &in, GuestRegs &out) {
+    namespace tp = d012::training_panel;
     GuestRegs regs = regs_of(in);
     decomp::call_original(g, kListStatus, regs);
     out.v0 = regs.v0;
@@ -1179,111 +2272,80 @@ void run_status(Guest *g, const decomp::CallState &in, GuestRegs &out) {
     if (!from_range(in, kPauseChoice, kPauseChoiceEnd) || !training_pause_list(g, list)) return;
     State &t = state();
     const std::int32_t status = static_cast<std::int32_t>(regs.v0);
-    if (tracing() && status != 0)
+    if (status == 0) {
+        panel_input(g, list, t);
+        return;
+    }
+    t.panel_pressed = 0u;
+    t.panel_steps = 0;
+    if (tracing())
         std::printf("[training] pause status %d at read %llu (page %d, held %d)\n", status,
                     static_cast<unsigned long long>(t.reads), static_cast<int>(t.page), t.pause_held ? 1 : 0);
     // A list filled again takes a back button still held from the press
     // that filled it as a new one (run g1: one press went two pages back).
-    // Until Cross and Circle are let go, the list is filled again instead.
+    // Until Cross, Circle and Start are let go, the list is filled again
+    // instead (Start backs out as Circle does: run mv3, one press of it went
+    // two pages back).
     if ((status == 1 || status == 2) && t.pause_held) {
         if (tracing()) std::printf("[training] pause: a held press (status %d) not taken\n", status);
-        if (rebuild(g, list, t.pause_row)) out.v0 = 0u;
+        const std::int32_t row = t.rows.empty() ? kRowReturn : t.rows[static_cast<std::size_t>(t.cursor)].id;
+        if (rebuild(g, list, row)) out.v0 = 0u;
         return;
     }
-    if (status == 2 && t.page != Page::Top) {
-        std::int32_t row = kRowOpponent;
-        t.page = parent_of(t.page, row);
+    if (status == 2) {
+        if (t.page != Page::Picker) return;  // the pause closes
+        t.page = Page::Moves;
+        t.want_row = t.pick_back;
         g_call1(g, kMenuSound, 2u);
-        if (rebuild(g, list, row)) out.v0 = 0u;
+        if (rebuild(g, list, t.pick_back)) out.v0 = 0u;
         return;
     }
     if (status != 1) return;
     const std::int32_t id = static_cast<std::int32_t>(g_call1(g, kListSelected, list));
     Settings &s = settings();
-    std::int32_t row = id;
     bool changed = false;
     if (const Option *o = option_of_row(id)) {
-        const int side = page_side(t.page);
-        set_value(s, id, side, (value_of(s, id, side) + 1) % o->count);
+        set_value(s, o->row, value_side(t.page), (value_of(s, o->row, value_side(t.page)) + 1) % o->count);
         changed = true;
-    } else if (id >= kFirstMove && id <= kLastMove) {
-        // A move's row does nothing (the pause would take an id it does not
-        // know as Retry): the list stays on it.
+    } else if ((id >= kFirstMove && id <= kLastMove) || (id >= kFirstBranch && id <= kLastBranch)) {
+        const bool branch = id >= kFirstBranch;
+        const std::int32_t pick = branch ? open_picker(g, t, id - kFirstBranch, t.column & 1)
+                                         : open_picker(g, t, (t.column & 1) * 6 + (id - kFirstMove), -1);
+        if (pick >= 0) {
+            t.pick_back = id;
+            t.page = Page::Picker;
+            t.cursor = pick;
+            t.first = tp::view_first(pick, std::max(0, pick - 3), static_cast<int>(t.picks.size()),
+                                     page_places(Page::Picker));
+        }
+    } else if (id >= kFirstPick && id <= kLastPick) {
+        equip_pick(g, t, static_cast<std::size_t>(id - kFirstPick));
+        t.page = Page::Moves;
+        t.want_row = t.pick_back;
+        t.first = 0;
+    } else if (id == kRowForm) {
+        step_form(g, t, 1);
+    } else if (id == kRowDefaults) {
+        restore_defaults(t.page);
+        changed = true;
+    } else if (id == kRowLoadState && !t.state_shot) {
+        if (rebuild(g, list, id)) out.v0 = 0u;  // nothing saved: Cross does nothing
+        return;
     } else {
-        switch (id) {
-        case kRowOpponent:
-            t.page = Page::Opponent;
-            row = kRowControl;
-            break;
-        case kRowGauges:
-            t.page = Page::Gauges;
-            row = kRowYourGauges;
-            break;
-        case kRowDisplay:
-            t.page = Page::Display;
-            row = kRowInputs;
-            break;
-        case kRowCpu:
-            t.page = Page::Cpu;
-            row = kRowStrength;
-            break;
-        case kRowMoves:
-            t.page = Page::Moves;
-            row = kRowMyBravery;
-            break;
-        case kRowMyBravery:
-        case kRowMyHp:
-        case kRowTheirBravery:
-        case kRowTheirHp:
-            t.move_page = id - kRowMyBravery;
-            build_moves(g, t, t.move_page / 2, t.move_page % 2 == 1);
-            t.page = Page::MoveList;
-            row = t.move_labels.empty() ? kRowBack : kFirstMove;
-            break;
-        case kRowLeave:
-            t.page = Page::Leave;
-            row = kRowChange;
-            break;
-        case kRowYourGauges:
-        case kRowTheirGauges:
-            t.page = id == kRowYourGauges ? Page::YourGauges : Page::TheirGauges;
-            row = kRowHp;
-            break;
-        case kRowDefaults: {
-            const Settings defaults;
-            if (t.page == Page::Gauges) {
-                s.gauges[0] = defaults.gauges[0];
-                s.gauges[1] = defaults.gauges[1];
-            } else if (t.page == Page::Display) {
-                s.inputs = defaults.inputs;
-                s.damage = defaults.damage;
-            } else {
-                s.control = defaults.control;
-                s.stance = defaults.stance;
-                s.defence = defaults.defence;
-                s.strength = defaults.strength;
-                s.type = defaults.type;
-                s.start = defaults.start;
-            }
-            changed = true;
-            break;
-        }
-        case kRowBack: t.page = parent_of(t.page, row); break;
-        default: return;  // the game's rows, and Training's that leave: run_selected
-        }
+        return;  // the game's rows, Training's that leave and the state's: run_selected
     }
     if (changed) {
         save_settings();
         print_settings(s);
         gauges_changed(t);
     }
-    g_call1(g, kMenuSound, id == kRowBack ? 2u : 1u);
+    g_call1(g, kMenuSound, 1u);
     // Should the list not fill again, the pause closes (backed out) rather
     // than wait on a choice for good.
-    if (rebuild(g, list, row)) {
+    if (rebuild(g, list, id)) {
         out.v0 = 0u;
     } else {
-        t.page = Page::Top;
+        t.page = Page::Pause;
         out.v0 = 2u;
     }
     std::fflush(stdout);
@@ -1291,8 +2353,10 @@ void run_status(Guest *g, const decomp::CallState &in, GuestRegs &out) {
 
 // main 0x088D75F0 (list): the chosen row's id, for the pause's answer
 // (battle 0x08B1F538). In Training: Retry starts the fight again and answers
-// as Return to Game; Change fighters and Exit Training answer with the leave
-// event (below).
+// as Return to Game, as Save state and Load state do (the save waits for the
+// pause to shut, so the state is the fight's, not the pause's; the load is
+// Retry's with the saved state); Change fighters and Exit Training answer
+// with the leave event (below).
 void run_selected(Guest *g, const decomp::CallState &in, GuestRegs &out) {
     GuestRegs regs = regs_of(in);
     decomp::call_original(g, kListSelected, regs);
@@ -1304,6 +2368,14 @@ void run_selected(Guest *g, const decomp::CallState &in, GuestRegs &out) {
         t.want_load_start = true;
         out.v0 = static_cast<std::uint32_t>(kRowReturn);
         std::printf("[training] pause: Retry starts the fight again\n");
+    } else if (id == kRowSaveState && t.start) {
+        t.state_pending = true;
+        out.v0 = static_cast<std::uint32_t>(kRowReturn);
+        std::printf("[training] pause: Save state, once the pause shuts\n");
+    } else if (id == kRowLoadState) {
+        t.want_state_load = t.state_shot != nullptr;
+        out.v0 = static_cast<std::uint32_t>(kRowReturn);
+        std::printf("[training] pause: Load state%s\n", t.state_shot ? "" : " (nothing saved)");
     } else if (id == kRowChange || id == kRowExit) {
         t.leave = id == kRowExit ? Leave::Exit : Leave::Change;
         t.leave_reads = 0u;
@@ -1337,6 +2409,218 @@ constexpr std::uint32_t kExitSlots = 0x744u, kExitLoadsMenu = 0x750u;
 constexpr unsigned kLeaveTimeout = 300u;  // 10 s
 
 const char *leave_name(Leave leave) { return leave == Leave::Exit ? "Exit Training" : "Change fighters"; }
+
+// The pause drawn for large screens (steps 11 and 12). The game draws its
+// pause, all but the dimmed fight behind it, in one call: main
+// 0x088CEE0C(screen), the second layer of the battle's 2D screen (traced,
+// runs dt1 to dt3: PAUSED, the bars, the cursor, the rows' and the help
+// line's texts, from the list's opening, state 3, to the end of its closing,
+// state 5; the first layer, 0x088CED50, has the HUD's tip). Port markers in
+// the display list either side of that call have the renderer draw it as
+// Training lays the pause out (VulkanRenderer::set_interface_zoom,
+// panel_layout): PAUSED at the Pause size and moved to the top, the help band
+// at the Pause size along the screen's foot, and all between them (the
+// list's one row, its bar, label and cursor) not drawn: the port draws the
+// rows (display_draw).
+constexpr std::uint32_t kPauseLayerDraw = 0x088CEE0Cu;
+// main 0x088D9E48 (node, z): a layout node's texts drawn, with the pictures
+// in them (the help line's buttons).
+constexpr std::uint32_t kNodeTextsDraw = 0x088D9E48u;
+constexpr std::uint32_t kGuContext = 0x09AF6830u;  // libGu's current list: the write cursor at +8
+// GE NOPs carrying port markers: VulkanRenderer::kMarkerZoomBegin, kMarkerZoomEnd,
+// kMarkerZoomAcrossBegin, kMarkerZoomAcrossEnd. The help band keeps the
+// screen's width and is made lower; the help line on it is made smaller
+// across too, as its texts are drawn between the across markers.
+constexpr std::uint32_t kMarkerZoomBegin = 0x00A50003u, kMarkerZoomEnd = 0x00A50004u;
+constexpr std::uint32_t kMarkerZoomAcrossBegin = 0x00A50005u, kMarkerZoomAcrossEnd = 0x00A50006u;
+// PAUSED is drawn smaller about its middle (kPausedMiddle) and moved; a draw
+// whose middle is from the help band's top (kBandTop) down keeps the
+// screen's foot; one whose middle is from kHideFrom (under PAUSED) to the
+// band is not drawn.
+constexpr float kZoomAnchorX = 240.0f, kBandAnchorY = 272.0f, kHideFrom = 62.0f;
+
+
+void emit_marker(Guest *g, std::uint32_t word) {
+    const std::uint32_t context = g_ld32(g, kGuContext);
+    const std::uint32_t cursor = g_ld32(g, context + 8u);
+    g_st32(g, cursor, word);
+    g_st32(g, context + 8u, cursor + 4u);
+}
+
+// The game's pointing hand on the port's rows (step 13; the owner, 10
+// December: the game's own, so a texture pack's hand follows). Main
+// 0x088D7CB0(hand) places the list's hand (list +0x244, its part at +4, the
+// part's place at +0x10 and +0x14) by the chosen row's place each frame, from
+// the game's table (an override of it is not called: run hp2). For the pause's draw (run_pause_layer) Training puts the
+// hand kHandDrop lower, under the list's one row (at its first place), where
+// nothing else of the pause is, and back after; the renderer draws what is
+// drawn there (the pin's box) at the port's chosen row, its fingertip at the
+// row's left edge. D012_TRAINING_HAND_PROBE=1: nothing hidden or pinned, and
+// the hand's place printed (for the numbers below).
+constexpr std::uint32_t kListHand = 0x244u, kHandPart = 0x4u;
+constexpr std::uint32_t kPartX = 0x10u, kPartY = 0x14u;
+constexpr float kHandDrop = 100.0f;
+// From the part's place (125, 85 on the pause's list) to the drawn hand's
+// fingertip and middle, and the pin's box about them, in the game's pixels
+// (run hp4: the hand 22 wide and 11.5 tall, 12 left of the place and 3
+// lower); the hand on the port's rows as tall as kHandOfRow of a row.
+constexpr float kHandTipX = -12.0f, kHandMiddleY = 3.0f;
+constexpr float kHandBoxLeft = 40.0f, kHandBoxRight = 20.0f, kHandBoxHalf = 16.0f;
+constexpr float kHandHeight = 11.5f, kHandOfRow = 0.95f;
+
+bool hand_probe() {
+    static const bool on = env_on("D012_TRAINING_HAND_PROBE");
+    return on;
+}
+
+// Where the port wants the game's hand: its fingertip at the chosen row's
+// left edge, at the Pause size `s` (none when the row is not shown).
+struct HandPin {
+    bool shown = false;
+    float x = 0.0f, y = 0.0f;  // the fingertip, in the PSP's pixels
+    float scale = 1.0f;
+};
+
+HandPin hand_pin(const State &t, float s) {
+    HandPin pin;
+    if (t.rows.empty() || t.cursor < 0 || t.cursor >= static_cast<int>(t.rows.size())) return pin;
+    const bool head = headed(t, t.page);
+    const PanelLayout l = panel_layout(s, titled(t.page), head, described(t.page));
+    const int start = std::max(t.first, head ? 1 : 0);
+    const int last = std::min(static_cast<int>(t.rows.size()), start + l.places - (head ? 1 : 0));
+    float top = 0.0f;
+    if (head && t.cursor == 0) {
+        top = l.head;
+    } else if (t.cursor >= start && t.cursor < last) {
+        top = l.rows + static_cast<float>(t.cursor - start) * l.pitch;
+    } else {
+        return pin;
+    }
+    pin.shown = true;
+    // The game's hand is drawn under the port's rows: its fingertip at the
+    // row's left edge, all of it seen.
+    pin.x = 240.0f - l.width * 0.5f + 0.5f * s;
+    pin.y = top + l.row_height * 0.5f;
+    pin.scale = l.row_height * kHandOfRow / kHandHeight;
+    return pin;
+}
+
+// The game's hand's place as the game put it last (its part's), before the drop.
+struct HandPlace {
+    bool known = false;
+    float x = 0.0f, y = 0.0f;
+};
+
+HandPlace &hand_place() {
+    static HandPlace h;
+    return h;
+}
+
+void set_renderer_zoom(float scale, const HandPin &pin) {
+#if defined(PORTABLEKIT_HAS_RENDERER)
+    portablekit::ui::Layer &layer = portablekit::ui::Layer::get();
+    if (!layer.attached()) return;
+    portablekit::gpu::VulkanRenderer::InterfaceZoom zoom{};
+    zoom.scale = scale;
+    zoom.anchor_x = kZoomAnchorX;
+    zoom.anchor_y = kPausedMiddle;
+    zoom.shift_y = panel_layout(scale, false).paused - kPausedMiddle;
+    zoom.lower_from = kBandTop;
+    zoom.lower_anchor_y = kBandAnchorY;
+    zoom.lower_keeps_width = true;
+    if (!hand_probe()) {
+        zoom.hide_from = kHideFrom;
+        zoom.hide_to = kBandTop;
+    }
+    const HandPlace &h = hand_place();
+    if (pin.shown && h.known && !hand_probe()) {
+        const float tip_x = h.x + kHandTipX, middle_y = h.y + kHandDrop + kHandMiddleY;
+        zoom.pin = true;
+        zoom.pin_left = tip_x - kHandBoxLeft;
+        zoom.pin_right = tip_x + kHandBoxRight;
+        zoom.pin_top = middle_y - kHandBoxHalf;
+        zoom.pin_bottom = middle_y + kHandBoxHalf;
+        zoom.pin_from_x = tip_x;
+        zoom.pin_from_y = middle_y;
+        zoom.pin_to_x = pin.x;
+        zoom.pin_to_y = pin.y;
+        zoom.pin_scale = pin.scale;
+    }
+    static portablekit::gpu::VulkanRenderer::InterfaceZoom told{};
+    static bool any = false;
+    if (any && std::memcmp(&told, &zoom, sizeof zoom) == 0) return;
+    layer.renderer().set_interface_zoom(zoom);
+    told = zoom;
+    any = true;
+#else
+    (void)scale;
+    (void)pin;
+#endif
+}
+
+// Whether the pause is drawn as Training lays it out now: Training's fight,
+// the pause list not shut.
+bool pause_zoomed(Guest *g) {
+    if (!active() || state().start == nullptr) return false;
+    const gaddr field = g_ld32(g, kBattleManager);
+    return ram(field) && g_ld32(g, field + kPauseList + kListState) != 0u;
+}
+
+bool &in_zoomed_layer() {
+    static bool in = false;
+    return in;
+}
+
+void run_pause_layer(Guest *g, const decomp::CallState &in, GuestRegs &) {
+    const bool zoom = pause_zoomed(g);
+    gaddr hand = 0u;
+    float hand_y = 0.0f;
+    if (zoom) {
+        // The game's hand, put lower for this draw (above).
+        const gaddr list = pause_list(g);
+        hand = list != 0u ? g_ld32(g, list + kListHand + kHandPart) : 0u;
+        HandPlace &h = hand_place();
+        if (ram(hand)) {
+            const float x = as_float(g_ld32(g, hand + kPartX));
+            hand_y = as_float(g_ld32(g, hand + kPartY));
+            if (hand_probe() && (!h.known || x != h.x || hand_y != h.y))
+                std::printf("[training] hand probe: part %08X at %.2f, %.2f (scale %.3f, %.3f)\n", hand, x, hand_y,
+                            as_float(g_ld32(g, hand + 0x18u)), as_float(g_ld32(g, hand + 0x1Cu)));
+            h = {true, x, hand_y};
+            g_st32(g, hand + kPartY, as_bits(hand_y + kHandDrop));
+        } else {
+            h.known = false;
+            hand = 0u;
+        }
+        set_renderer_zoom(pause_scale(), hand_pin(state(), pause_scale()));
+        emit_marker(g, kMarkerZoomBegin);
+    }
+    in_zoomed_layer() = zoom;
+    GuestRegs regs = regs_of(in);
+    decomp::call_original(g, kPauseLayerDraw, regs);
+    in_zoomed_layer() = false;
+    if (zoom) emit_marker(g, kMarkerZoomEnd);
+    if (hand != 0u) g_st32(g, hand + kPartY, as_bits(hand_y));
+}
+
+// main 0x088CED50(screen), the battle 2D screen's first layer: the HUD's tip
+// ("An HP attack can win it!"), at the top left. Not drawn under Training's
+// pause, whose tabs are where it is.
+constexpr std::uint32_t kTipLayerDraw = 0x088CED50u;
+
+void run_tip_layer(Guest *g, const decomp::CallState &in, GuestRegs &) {
+    if (pause_zoomed(g)) return;
+    GuestRegs regs = regs_of(in);
+    decomp::call_original(g, kTipLayerDraw, regs);
+}
+
+void run_node_texts(Guest *g, const decomp::CallState &in, GuestRegs &) {
+    const bool across = in_zoomed_layer();
+    if (across) emit_marker(g, kMarkerZoomAcrossBegin);
+    GuestRegs regs = regs_of(in);
+    decomp::call_original(g, kNodeTextsDraw, regs);
+    if (across) emit_marker(g, kMarkerZoomAcrossEnd);
+}
 
 void run_end_battle(Guest *g, const decomp::CallState &in, GuestRegs &) {
     const State &t = state();
@@ -1386,15 +2670,23 @@ void leave_read(State &t, bool fighters) {
 //     lasts 34 frames, 7.2) or R + Cross for a dodge, for a few reads; Stance
 //     Jump, Cross whenever it is standing (motion 1). "After a hit": once one
 //     of the player's hits has landed (the dummy's motion 500 to 799), until
-//     it has stood for a second.
+//     it has stood for a second. Aerial recovery (step 15): Cross, tapped
+//     while a Bravery attack's knock-away flies the dummy (motion 701; 751,
+//     the same from behind). The game takes a tap from the flight's start
+//     (the next read, in the runs) and plays the recovery, motion 300;
+//     untouched, the flight ends in a fall (101) or at a wall (702, a wall
+//     rush), 15 to 30 reads in. An HP attack's knock-away (704, 754) takes no
+//     button. Random: one knock-away in three none, else the taps wait 0 to
+//     23 reads (a wall may come first).
 constexpr std::uint32_t kRawPad1 = 0x08C15BF0u;
 constexpr std::uint32_t kRawButtons = 0x44u, kRawStick = 0x48u, kRawMode = 0x50u;
 constexpr std::uint32_t kFighterAi = 0x5C4u, kAiMode = 0x54u;
-constexpr std::uint32_t kStart = 0x0008u, kR = 0x0200u;
 constexpr std::int32_t kMotionIdle = 1, kMotionAttack = 10000, kMotionHitFirst = 500, kMotionHitLast = 799;
 constexpr unsigned kDefencePressReads = 3u;
 constexpr unsigned kJumpPressReads = 3u, kJumpWaitReads = 20u;
 constexpr unsigned kCalmReads = 60u;
+constexpr std::int32_t kMotionFlying = 701, kMotionFlyingBehind = 751, kMotionRecovered = 300;
+constexpr std::uint32_t kRecoverTapReads = 3u, kRecoverSpread = 24u, kNoRecovery = 0xFFFFFFFFu;
 
 std::uint32_t next_random(State &t) {
     t.rng ^= t.rng << 13;
@@ -1432,6 +2724,27 @@ std::uint32_t dummy_buttons(const psprecomp::GuestMemory &m, State &t, const Set
         if (block || dodge) {
             t.press = block ? kR : kR | kCross;
             t.press_reads = kDefencePressReads;
+        }
+    }
+    const bool flying = dummy == kMotionFlying || dummy == kMotionFlyingBehind;
+    if (t.flying && dummy == kMotionRecovered) std::printf("[training] the dummy recovered in the air\n");
+    if (flying && !t.flying && s.recovery != Recovery::Off) {
+        t.recover_reads = 0u;
+        t.recover_wait = 0u;
+        if (s.recovery == Recovery::Random)
+            t.recover_wait = next_random(t) % 3u == 0u ? kNoRecovery : next_random(t) % kRecoverSpread;
+        if (t.recover_wait == kNoRecovery)
+            std::printf("[training] knocked away: no recovery this time\n");
+        else
+            std::printf("[training] knocked away: Cross from %u reads in\n", t.recover_wait);
+    }
+    t.flying = flying;
+    if (flying && s.recovery != Recovery::Off && t.recover_wait != kNoRecovery) {
+        if (t.recover_wait != 0u) {
+            --t.recover_wait;
+        } else {
+            const bool down = (t.recover_reads++ / kRecoverTapReads) % 2u == 0u;
+            return down ? kCross : 0u;
         }
     }
     if (t.press_reads != 0u) {
@@ -1697,7 +3010,7 @@ void run_hit_event(Guest *g, const decomp::CallState &in, GuestRegs &out) {
 //
 // Reset is Retry: the fight's snapshot loaded and the gauges set again. A
 // press of Select does it too, during the fight with the pause shut (the
-// pause's list, FIELD +0x230, has its state at +0x10: 3 open, 0 shut, the
+// pause's list, FIELD +0x230, has its state at +0x10: 4 open, 0 shut, the
 // others on the way between). In a Training fight Select is taken out of
 // player 1's samples, so it no longer recentres the camera; R3 still does
 // (d012_camera.cpp adds Select for it, before this read sees the samples).
@@ -1706,7 +3019,6 @@ void run_hit_event(Guest *g, const decomp::CallState &in, GuestRegs &out) {
 // (+0x90..+0x9C) exchanged; the game turns both to face each other (7.2).
 // The camera follows its fighter there but stays off to one side (run s5),
 // so Training then presses the game's recentre (Select) as R3 does.
-constexpr std::uint32_t kListState = 0x10u;
 constexpr unsigned kRecentreReads = 4u;
 
 bool pause_shut(const psprecomp::GuestMemory &m, std::uint32_t field) {
@@ -1781,8 +3093,6 @@ constexpr float kMsPerRead = 1000.0f / 30.0f;
 constexpr std::size_t kInputLines = 16u;
 constexpr std::uint32_t kRepeatReads = 30u;  // 1 s
 constexpr unsigned kComboGapReads = 10u;
-constexpr std::uint32_t kDpadUp = 0x0010u, kDpadRight = 0x0020u, kDpadDown = 0x0040u, kDpadLeft = 0x0080u;
-constexpr std::uint32_t kTriangle = 0x1000u, kSquare = 0x8000u, kL = 0x0100u;
 constexpr std::uint32_t kShownButtons = kTriangle | kCircle | kCross | kSquare | kL | kR;
 constexpr int kStickDead = 40;  // of 128 from the stick's centre
 
@@ -1830,11 +3140,46 @@ Track &track() {
     return t;
 }
 
+// The parts of Training's pause the port draws, while its list is open: the
+// tabs under PAUSED (the picker's heading in their place), the column
+// titles in the list's first place, the box on the chosen column, a line of
+// button prompts in the help band, and the picker's scroll bar and its
+// equipped attack's mark. Places are the PSP's pixels; a list place is a
+// bar's (the first at the top).
+// A column title over the rows (Gauges, Moves): over the names (0) or a
+// value's column (1, 2), a button drawn before it or none.
+struct Title {
+    int column = 0;
+    std::string text;
+    std::uint32_t button = 0u;
+};
+struct Prompt {
+    std::uint32_t button = 0u;  // 0: left and right
+    std::string text;
+};
+struct PauseView {
+    bool open = false;
+    float alpha = 1.0f;  // fading in as the pause opens, out as it closes
+    float scale = 1.0f;  // the Pause size
+    int tab = 0;         // -1: the picker, with its heading
+    std::string heading;
+    std::uint32_t heading_button = 0u;
+    std::vector<Title> titles;
+    std::vector<Prompt> prompts;
+    std::vector<PanelRow> rows;
+    int cursor = 0, first = 0, places = 0;
+    int column = -1;      // the box's column on Gauges and Moves (0, 1), or none
+    int marked = -1;      // the row marked "now": the picker's attack in the slot, the form in use
+    bool arrows = false;  // left and right by the chosen row's value
+    bool head = false;    // the first row is the Moves tab's form, drawn above the titles
+    bool info = false;    // room for an attack's description under the rows
+    std::shared_ptr<const Info> about;  // the chosen attack's, if any
+};
+
 // What the overlay draws, copied for the frame that draws it.
 struct Shown {
     bool visible = false;
-    // The pause's page, under PAUSED while it is open (none on the first page).
-    std::string heading;
+    PauseView pause;
     Inputs inputs = Inputs::You;
     bool damage = true;
     bool assist = false;  // you have an assist
@@ -1843,6 +3188,8 @@ struct Shown {
     std::int32_t hit = 0;
     bool has_combo = false, combo_live = false, has_best = false;
     Combo combo, best;
+    std::string notice;  // "State saved", for a moment
+    float notice_alpha = 0.0f;
 };
 
 std::mutex &shown_lock() {
@@ -1981,22 +3328,76 @@ void read_hits(const psprecomp::GuestMemory &m, std::uint32_t one, std::uint32_t
     d.reacting = reacting_now;
 }
 
-// The page the pause shows, as a path from its first page.
-std::string heading_of(const State &t) {
-    static constexpr const char *kMoveLists[] = {"Your Bravery attacks", "Your HP attacks",
-                                                 "The opponent's Bravery attacks", "The opponent's HP attacks"};
+// The parts of the pause the port draws, while its list is not shut.
+PauseView pause_view(const psprecomp::GuestMemory &m, const State &t) {
+    PauseView v;
+    const std::uint32_t field = m.load32(kBattleManager);
+    if (!ram(field)) return v;
+    const std::uint32_t list_state = m.load32(field + kPauseList + kListState);
+    if (list_state == 0u || t.rows.empty()) return v;
+    v.open = true;
+    const float faded = std::min(1.0f, static_cast<float>(t.state_reads + 1u) / 5.0f);
+    if (list_state == 3u && t.fresh_open) v.alpha = faded;
+    if (list_state == 5u) v.alpha = 1.0f - faded;
+    v.scale = pause_scale();
+    v.tab = t.page == Page::Picker ? -1 : tab_of(t.page);
+    v.rows = t.rows;
+    v.cursor = t.cursor;
+    v.first = t.first;
+    v.places = page_places(t.page);
     switch (t.page) {
-    case Page::Opponent: return "Opponent";
-    case Page::Cpu: return "Opponent > CPU";
-    case Page::Gauges: return "Gauges";
-    case Page::YourGauges: return "Gauges > Your gauges";
-    case Page::TheirGauges: return "Gauges > The opponent's gauges";
-    case Page::Display: return "Display";
-    case Page::Moves: return "Move list";
-    case Page::MoveList: return std::string("Move list > ") + kMoveLists[t.move_page & 3];
-    case Page::Leave: return "Leave";
-    default: return std::string();
+    case Page::Pause:
+        v.prompts = {{kCross, "Choose"}, {kCircle, "Close"}};
+        if (t.rows[static_cast<std::size_t>(t.cursor)].closed[0]) v.prompts.erase(v.prompts.begin());
+        break;
+    case Page::Opponent:
+    case Page::Display:
+        v.prompts = {{0u, "Change"}, {kTriangle, "Restore defaults"}, {kCircle, "Close"}};
+        v.arrows = true;
+        break;
+    case Page::Gauges:
+        v.prompts = {{kCross, "Next value"}, {kSquare, "Value before"}, {kTriangle, "Restore defaults"}, {kCircle, "Close"}};
+        v.titles = {{1, "You"}, {2, "Opponent"}};
+        v.column = t.column & 1;
+        break;
+    case Page::Moves: {
+        const PanelRow &chosen = t.rows[static_cast<std::size_t>(t.cursor)];
+        std::string change = "Choose an attack";
+        if (chosen.id == kRowForm && !chosen.name.empty()) {
+            change = "Change " + chosen.name.front().text;
+            for (std::size_t i = 7u; i < change.size(); ++i)
+                if (change[i] >= 'A' && change[i] <= 'Z') change[i] = static_cast<char>(change[i] - 'A' + 'a');
+        }
+        v.prompts = {{chosen.id == kRowForm ? 0u : kCross, change},
+                     {kSquare, t.move_side == 0 ? "Opponent's attacks" : "Your attacks"},
+                     {kTriangle, "Default moveset"},
+                     {kCircle, "Close"}};
+        if (chosen.closed[t.column & 1]) v.prompts.erase(v.prompts.begin());  // a branch cell with nothing to choose
+        v.titles = {{0, t.move_side == 0 ? "You" : "Opponent"}, {1, "Bravery", kCircle}, {2, "HP", kSquare}};
+        v.column = t.column & 1;
+        v.head = headed(t, t.page);
+        v.about = chosen.info[t.column & 1];
+        break;
     }
+    case Page::Picker: {
+        static constexpr const char *kSticks[] = {"", " ↑", " ↓"};
+        v.heading = std::string(t.move_side == 0 ? "Your attacks > " : "Opponent's attacks > ") +
+                    (t.pick_form.empty() ? "" : t.pick_form + " > ") + (t.pick_slot % 6 < 3 ? "Ground" : "Air") +
+                    kSticks[t.pick_slot % 3];
+        v.heading_button = t.pick_slot >= 6 ? kSquare : kCircle;
+        if (t.pick_type >= 0) {
+            v.heading += " > " + t.pick_from + " > " + (t.pick_type == ta::kHp ? "HP branch" : "Bravery branch");
+            v.heading_button = t.pick_type == ta::kHp ? kSquare : kCircle;
+        }
+        v.prompts = {{kCross, "Equip"}, {kCircle, "Back"}};
+        v.about = t.rows[static_cast<std::size_t>(t.cursor)].info[0];
+        break;
+    }
+    }
+    v.info = described(t.page);
+    for (std::size_t i = 0; i < v.rows.size() && v.marked < 0; ++i)
+        if (v.rows[i].now) v.marked = static_cast<int>(i);
+    return v;
 }
 
 // After Training's writes: what the next read compares with, the inputs, and
@@ -2028,8 +3429,12 @@ void read_display(const psprecomp::GuestMemory &m, const State &t, std::uint32_t
         }
     }
     Shown next;
-    if (live && pause_open) next.heading = heading_of(t);
-    next.visible = live && (s.inputs != Inputs::Off || s.damage == Damage::On || !next.heading.empty());
+    if (live && pause_open) next.pause = pause_view(m, t);
+    if (live && !pause_open && t.notice_reads != 0u) {
+        next.notice = t.notice;
+        next.notice_alpha = std::min(1.0f, static_cast<float>(t.notice_reads) / 20.0f);
+    }
+    next.visible = live && (s.inputs != Inputs::Off || s.damage == Damage::On || next.pause.open || !next.notice.empty());
     next.inputs = s.inputs;
     next.damage = s.damage == Damage::On;
     next.assist = ram(one) && m.load8(one + kHasAssist) != 0u;
@@ -2078,9 +3483,23 @@ constexpr float kLineStep = 10.0f;
 constexpr float kTextSize = 9.0f;
 constexpr float kLeftEdge = 4.0f, kRightEdge = 476.0f;
 constexpr float kDamageTop = 30.0f;
-// The pause's page heading: in the space between PAUSED and the first row.
-constexpr float kHeadingMiddle = 67.5f;
-constexpr float kHeadingSize = 10.5f;
+// The pause's parts the port draws (step 12, panel_layout): the tabs' and
+// titles' text sizes at the game's size; the prompts under the help line, in
+// its band. The rows after Dissidia NT's menus: dark bars with a thin edge,
+// the chosen one blue, a pointing hand at its left end.
+constexpr float kTabsMiddle = 67.5f, kTabSize = 9.5f;
+constexpr float kTitleSize = 8.5f;
+constexpr float kPromptsMiddle = 259.0f, kPromptSize = 7.5f;
+constexpr ImU32 kTitleColour = IM_COL32(236, 214, 150, 255);
+constexpr ImU32 kTabColour = IM_COL32(52, 58, 196, 240), kTabEdge = IM_COL32(150, 165, 255, 255);
+constexpr ImU32 kRowFill = IM_COL32(6, 9, 26, 205), kRowEdge = IM_COL32(100, 110, 165, 200);
+constexpr ImU32 kChosenTop = IM_COL32(72, 134, 238, 250), kChosenBottom = IM_COL32(20, 48, 152, 250);
+constexpr ImU32 kChosenEdge = IM_COL32(165, 205, 255, 255), kChosenShine = IM_COL32(190, 220, 255, 110);
+constexpr ImU32 kDimText = IM_COL32(140, 146, 172, 255);
+// An attack's effect in its description: the game's purple (129, 2, 129 on
+// its light box: run cz1), made light for the pause's dark box.
+constexpr ImU32 kAccentText = IM_COL32(232, 160, 255, 255);
+constexpr ImU32 kRuleColour = IM_COL32(170, 160, 230, 230);
 
 struct Canvas {
     ImDrawList *draw = nullptr;
@@ -2298,14 +3717,387 @@ float draw_damage(const Canvas &c, const Shown &s) {
     return top;
 }
 
-void draw_heading(const Canvas &c, const std::string &heading) {
-    const float size = kHeadingSize * c.sy;
-    const float w = text_width(c, size, heading);
-    const float x = c.x(240.0f) - w * 0.5f, top = c.y(kHeadingMiddle) - size * 0.5f;
-    const float pad = 4.0f * c.sx;
-    c.draw->AddRectFilled(ImVec2(x - pad, top - 0.5f * c.sy), ImVec2(x + w + pad, top + size + 0.5f * c.sy), kBand,
-                          size * 0.25f);
-    edged_text(c, x, top, size, kWhite, heading);
+// A notice over the fight, at the top in the middle ("State saved"), fading
+// out over its last reads.
+constexpr float kNoticeTop = 44.0f, kNoticeSize = 12.0f;
+
+void draw_notice(const Canvas &c, const std::string &text, float alpha) {
+    const int from = c.draw->VtxBuffer.Size;
+    const float size = kNoticeSize * c.sy, w = text_width(c, size, text);
+    const float x = c.x(240.0f) - w * 0.5f, top = c.y(kNoticeTop), pad = 5.0f * c.sx;
+    c.draw->AddRectFilled(ImVec2(x - pad, top - 1.5f * c.sy), ImVec2(x + w + pad, top + size + 1.5f * c.sy),
+                          IM_COL32(10, 12, 24, 170), size * 0.25f);
+    edged_text(c, x, top, size, kWhite, text);
+    for (int i = from; i < c.draw->VtxBuffer.Size; ++i) {
+        ImU32 &col = c.draw->VtxBuffer[i].col;
+        const std::uint32_t a = (col >> IM_COL32_A_SHIFT) & 0xFFu;
+        col = (col & ~IM_COL32_A_MASK) |
+              (static_cast<ImU32>(std::lround(static_cast<float>(a) * std::clamp(alpha, 0.0f, 1.0f))) << IM_COL32_A_SHIFT);
+    }
+}
+
+// Left and right, as a prompt: two arrows in a button's box.
+float sides_width(float h) { return h * 1.5f; }
+
+void draw_sides(const Canvas &c, float x, float top, float h) {
+    const float w = sides_width(h);
+    c.draw->AddRectFilled(ImVec2(x, top), ImVec2(x + w, top + h), IM_COL32(70, 72, 90, 235), h * 0.22f);
+    c.draw->AddRect(ImVec2(x, top), ImVec2(x + w, top + h), IM_COL32(220, 222, 235, 255), h * 0.22f, 0,
+                    std::max(1.0f, 0.3f * c.sy));
+    const float mid = top + h * 0.5f, r = h * 0.24f;
+    const float l = x + w * 0.3f, rr = x + w * 0.7f;
+    c.draw->AddTriangleFilled(ImVec2(l - r, mid), ImVec2(l + r * 0.7f, mid - r), ImVec2(l + r * 0.7f, mid + r), kWhite);
+    c.draw->AddTriangleFilled(ImVec2(rr + r, mid), ImVec2(rr - r * 0.7f, mid + r), ImVec2(rr - r * 0.7f, mid - r), kWhite);
+}
+
+// Text with a button before it, centred on x.
+void button_text(const Canvas &c, float x, float middle, float size, ImU32 colour, std::uint32_t button,
+                 const std::string &text) {
+    const float h = size * 1.05f, gap = 2.0f * c.sx;
+    const Face f = button != 0u ? face_of(button) : Face{};
+    const float bw = button != 0u ? button_width(c, h, f) + gap : 0.0f;
+    const float w = bw + text_width(c, size, text);
+    float left = x - w * 0.5f;
+    if (button != 0u) draw_button(c, left, middle - h * 0.5f, h, f);
+    edged_text(c, left + bw, middle - size * 0.5f, size, colour, text);
+}
+
+// The tabs, L and R either side; or the picker's heading in their place.
+void draw_tabs(const Canvas &c, const PauseView &v) {
+    const float size = kTabSize * c.sy, middle = c.y(kTabsMiddle);
+    const float pad = 4.0f * c.sx, gap = 8.0f * c.sx;
+    if (v.tab < 0) {
+        const float h = size * 1.05f;
+        const float w = text_width(c, size, v.heading) + 2.0f * c.sx + button_width(c, h, face_of(v.heading_button));
+        c.draw->AddRectFilled(ImVec2(c.x(240.0f) - w * 0.5f - pad, middle - size * 0.6f),
+                              ImVec2(c.x(240.0f) + w * 0.5f + pad, middle + size * 0.6f), kBand, size * 0.25f);
+        const float left = c.x(240.0f) - w * 0.5f;
+        edged_text(c, left, middle - size * 0.5f, size, kWhite, v.heading);
+        draw_button(c, left + w - button_width(c, h, face_of(v.heading_button)), middle - h * 0.5f, h,
+                    face_of(v.heading_button));
+        return;
+    }
+    float total = 0.0f;
+    float widths[kTabCount];
+    for (int i = 0; i < kTabCount; ++i) {
+        widths[i] = text_width(c, size, kTabNames[i]);
+        total += widths[i] + (i > 0 ? gap : 0.0f);
+    }
+    const float h = size * 1.05f;
+    const Face l = face_of(kL), r = face_of(kR);
+    const float lw = button_width(c, h, l), rw = button_width(c, h, r);
+    float x = c.x(240.0f) - total * 0.5f;
+    c.draw->AddRectFilled(ImVec2(x - lw - 2.0f * gap, middle - size * 0.75f),
+                          ImVec2(x + total + rw + 2.0f * gap, middle + size * 0.75f), kBand, size * 0.3f);
+    draw_button(c, x - gap - lw, middle - h * 0.5f, h, l);
+    draw_button(c, x + total + gap, middle - h * 0.5f, h, r);
+    for (int i = 0; i < kTabCount; ++i) {
+        if (i == v.tab) {
+            const ImVec2 a(x - pad, middle - size * 0.62f), b(x + widths[i] + pad, middle + size * 0.62f);
+            c.draw->AddRectFilled(a, b, kTabColour, size * 0.3f);
+            c.draw->AddRect(a, b, kTabEdge, size * 0.3f, 0, std::max(1.0f, 0.35f * c.sy));
+        }
+        edged_text(c, x, middle - size * 0.5f, size, i == v.tab ? kWhite : kGrey, kTabNames[i]);
+        x += widths[i] + gap;
+    }
+}
+
+// A row's runs: their width, and drawn from x with their middle at `middle`
+// (a smaller run on the same baseline).
+float runs_width(const Canvas &c, float size, const Runs &runs) {
+    float w = 0.0f;
+    for (const Run &r : runs) w += text_width(c, size * r.size, r.text);
+    return w;
+}
+
+void draw_runs(const Canvas &c, float x, float middle, float size, const Runs &runs, ImU32 colour) {
+    for (const Run &r : runs) {
+        const float rs = size * r.size;
+        const float top = middle - size * 0.5f + (size - rs) * 0.78f;
+        c.draw->AddText(c.font, rs, ImVec2(x, top), r.dim ? kDimText : r.accent ? kAccentText : colour, r.text.c_str());
+        x += text_width(c, rs, r.text);
+    }
+}
+
+// Runs cut back to `room` wide, "..." at their end.
+Runs fit_runs(const Canvas &c, float size, Runs runs, float room) {
+    if (runs_width(c, size, runs) <= room) return runs;
+    const float dots = text_width(c, size, "...");
+    while (!runs.empty()) {
+        std::string &text = runs.back().text;
+        if (text.empty()) {
+            runs.pop_back();
+            continue;
+        }
+        std::size_t n = text.size() - 1u;
+        while (n > 0u && (static_cast<unsigned char>(text[n]) & 0xC0u) == 0x80u) --n;
+        text.resize(n);
+        if (runs_width(c, size, runs) + dots <= room) break;
+    }
+    while (!runs.empty() && !runs.back().text.empty() && runs.back().text.back() == ' ') runs.back().text.pop_back();
+    runs.push_back(Run{"...", runs.empty() ? 1.0f : runs.back().size, runs.empty() ? false : runs.back().dim});
+    return runs;
+}
+
+// Where a page's columns go across its rows, in the window's pixels: the
+// names' left edge, each value column's centre and width, and the text size
+// (made smaller, to 0.8, when the page is too wide; past that its values are
+// cut back).
+struct Columns {
+    float names = 0.0f, names_width = 0.0f;
+    float centre[2] = {0.0f, 0.0f}, width[2] = {0.0f, 0.0f};
+    float size = 0.0f;
+    int values = 0;
+};
+
+Columns columns_of(const Canvas &c, const PauseView &v, const PanelLayout &l) {
+    Columns k;
+    const float left = c.x(240.0f - l.width * 0.5f), right = c.x(240.0f + l.width * 0.5f);
+    const float pad = 12.0f * l.s * c.sx, gap = 10.0f * l.s * c.sx;
+    k.size = l.text * c.sy;
+    k.names = left + pad;
+    for (const PanelRow &r : v.rows) {
+        if (r.value_count == 0) continue;
+        k.names_width = std::max(k.names_width, runs_width(c, k.size, r.name));
+        if (r.across) continue;
+        k.values = std::max(k.values, r.value_count);
+        for (int i = 0; i < r.value_count && i < 2; ++i)
+            k.width[i] = std::max(k.width[i], runs_width(c, k.size, r.values[i]));
+    }
+    if (k.values == 0) return k;
+    // Settings: the value's right edge, room left for its arrows.
+    const float arrows = v.arrows ? 6.0f * l.s * c.sx : 0.0f;
+    const float inner = right - pad - arrows - k.names;
+    float need = k.names_width + gap + k.width[0] + (k.values > 1 ? gap + k.width[1] : 0.0f);
+    if (need > inner) {
+        const float f = std::max(0.8f, inner / need);
+        k.size *= f;
+        k.names_width *= f;
+        k.width[0] *= f;
+        k.width[1] *= f;
+        need *= f;
+        if (need > inner) {
+            const float room = (inner - k.names_width - gap * static_cast<float>(k.values)) / static_cast<float>(k.values);
+            for (int i = 0; i < k.values; ++i) k.width[i] = std::min(k.width[i], room);
+        }
+    }
+    const float end = right - pad - arrows;
+    if (k.values == 1) {
+        k.centre[0] = end - k.width[0] * 0.5f;
+    } else {
+        k.centre[1] = end - k.width[1] * 0.5f;
+        k.centre[0] = end - k.width[1] - gap - k.width[0] * 0.5f;
+    }
+    return k;
+}
+
+// The rule under PAUSED: bright in the middle, fading to either end.
+void draw_rule(const Canvas &c, const PanelLayout &l) {
+    const float y = c.y(l.rule), h = std::max(1.0f, 0.5f * l.s * c.sy);
+    const float mid = c.x(240.0f), half = 95.0f * l.s * c.sx;
+    const ImU32 clear = kRuleColour & ~IM_COL32_A_MASK;
+    c.draw->AddRectFilledMultiColor(ImVec2(mid - half, y), ImVec2(mid, y + h), clear, kRuleColour, kRuleColour, clear);
+    c.draw->AddRectFilledMultiColor(ImVec2(mid, y), ImVec2(mid + half, y + h), kRuleColour, clear, clear, kRuleColour);
+}
+
+// The column titles over the rows: gold, over a thin rule.
+void draw_titles(const Canvas &c, const PauseView &v, const PanelLayout &l, const Columns &k) {
+    const float middle = c.y(l.titles + 6.0f * l.s), size = kTitleSize * l.s * c.sy;
+    for (const Title &t : v.titles) {
+        const float x = t.column == 0 ? k.names + k.names_width * 0.5f : k.centre[(t.column - 1) & 1];
+        button_text(c, x, middle, size, kTitleColour, t.button, t.text);
+        const float w = text_width(c, size, t.text) + (t.button != 0u ? size * 1.3f : 0.0f);
+        const float y = middle + size * 0.62f;
+        c.draw->AddLine(ImVec2(x - w * 0.5f - 2.0f * c.sx * l.s, y), ImVec2(x + w * 0.5f + 2.0f * c.sx * l.s, y),
+                        IM_COL32(236, 214, 150, 190), std::max(1.0f, 0.4f * l.s * c.sy));
+    }
+}
+
+// Left and right either side of a setting's value on the chosen row.
+void draw_arrows(const Canvas &c, float left, float right, float middle, float a) {
+    c.draw->AddTriangleFilled(ImVec2(left - a * 2.3f, middle), ImVec2(left - a * 1.0f, middle - a),
+                              ImVec2(left - a * 1.0f, middle + a), kWhite);
+    c.draw->AddTriangleFilled(ImVec2(right + a * 2.3f, middle), ImVec2(right + a * 1.0f, middle + a),
+                              ImVec2(right + a * 1.0f, middle - a), kWhite);
+}
+
+// The rows a view shows: from `start` to `last`, the form's row (0) above them
+// when it has one.
+struct RowSpan {
+    int start = 0, last = 0;
+};
+
+RowSpan shown_rows(const PauseView &v) {
+    const int count = static_cast<int>(v.rows.size());
+    const int start = std::max(v.first, v.head ? 1 : 0);
+    return {start, std::min(count, start + v.places - (v.head ? 1 : 0))};
+}
+
+// A shown row's top, in the PSP's pixels.
+float row_top(const PauseView &v, const PanelLayout &l, const RowSpan &span, int i) {
+    return v.head && i == 0 ? l.head : l.rows + static_cast<float>(i - span.start) * l.pitch;
+}
+
+// The rows shown (the game draws the hand: the pin, above), the "now" mark
+// and the picker's scroll bar.
+void draw_rows(const Canvas &c, const PauseView &v, const PanelLayout &l, const Columns &k) {
+    const float left = c.x(240.0f - l.width * 0.5f), right = c.x(240.0f + l.width * 0.5f);
+    const float edge = std::max(1.0f, 0.35f * l.s * c.sy);
+    const int count = static_cast<int>(v.rows.size());
+    const RowSpan span = shown_rows(v);
+    const int last = span.last;
+    for (int i = v.head ? 0 : span.start; i < last; i = i == 0 && v.head ? span.start : i + 1) {
+        const PanelRow &r = v.rows[static_cast<std::size_t>(i)];
+        const bool chosen = i == v.cursor;
+        const float top = c.y(row_top(v, l, span, i));
+        const float bottom = top + l.row_height * c.sy, middle = (top + bottom) * 0.5f;
+        const ImVec2 a(left, top), b(right, bottom);
+        if (chosen) {
+            c.draw->AddRectFilledMultiColor(a, b, kChosenTop, kChosenTop, kChosenBottom, kChosenBottom);
+            c.draw->AddLine(ImVec2(left + edge, top + edge * 1.5f), ImVec2(right - edge, top + edge * 1.5f), kChosenShine,
+                            edge);
+            c.draw->AddRect(a, b, kChosenEdge, 0.0f, 0, edge);
+        } else {
+            c.draw->AddRectFilled(a, b, kRowFill);
+            c.draw->AddRect(a, b, kRowEdge, 0.0f, 0, edge);
+        }
+        if (r.across && k.values > 0) {
+            // The form: its name across the value columns, left and right by it.
+            const float from = k.centre[0] - k.width[0] * 0.5f, to = k.centre[k.values - 1] + k.width[k.values - 1] * 0.5f;
+            draw_runs(c, k.names, middle, k.size, r.name, kWhite);
+            const Runs value = fit_runs(c, k.size, r.values[0], to - from);
+            const float width = runs_width(c, k.size, value), x = (from + to - width) * 0.5f;
+            draw_runs(c, x, middle, k.size, value, kWhite);
+            if (chosen) draw_arrows(c, x, x + width, middle, 2.0f * l.s * c.sy);
+        } else if (r.value_count == 0 || k.values == 0) {
+            const float w = runs_width(c, k.size, r.name);
+            draw_runs(c, (left + right - w) * 0.5f, middle, k.size, r.name, kWhite);
+        } else {
+            draw_runs(c, k.names, middle, k.size, fit_runs(c, k.size, r.name, k.centre[0] - k.width[0] * 0.5f - k.names),
+                      kWhite);
+            for (int col = 0; col < r.value_count && col < 2; ++col) {
+                const Runs value = fit_runs(c, k.size, r.values[col], k.width[col]);
+                const float w = runs_width(c, k.size, value);
+                const float x = k.values == 1 ? k.centre[0] + k.width[0] * 0.5f - w : k.centre[col] - w * 0.5f;
+                if (chosen && v.column == col) {
+                    const float pad = 4.0f * l.s * c.sx, in = 1.5f * l.s * c.sy;
+                    const ImVec2 ba(k.centre[col] - k.width[col] * 0.5f - pad, top + in);
+                    const ImVec2 bb(k.centre[col] + k.width[col] * 0.5f + pad, bottom - in);
+                    c.draw->AddRectFilled(ba, bb, IM_COL32(255, 255, 255, 50), 2.0f * l.s * c.sy);
+                    c.draw->AddRect(ba, bb, IM_COL32(255, 255, 255, 210), 2.0f * l.s * c.sy, 0, edge);
+                }
+                draw_runs(c, x, middle, k.size, value, kWhite);
+                if (chosen && v.arrows) draw_arrows(c, x, x + w, middle, 2.0f * l.s * c.sy);
+            }
+        }
+        if (i == v.marked) {
+            const float size = 6.5f * l.s * c.sy;
+            const std::string now = "now";
+            const float w = text_width(c, size, now) + 4.0f * l.s * c.sx;
+            const float at = right - 6.0f * l.s * c.sx;
+            c.draw->AddRectFilled(ImVec2(at - w, middle - size * 0.62f), ImVec2(at, middle + size * 0.62f),
+                                  IM_COL32(236, 190, 80, 235), size * 0.4f);
+            c.draw->AddText(c.font, size, ImVec2(at - w + 2.0f * l.s * c.sx, middle - size * 0.5f),
+                            IM_COL32(70, 45, 10, 255), now.c_str());
+        }
+    }
+    // The scroll bar, and arrows where there are more rows (beside the rows
+    // under the form's row, when there is one).
+    const int fixed = v.head ? 1 : 0, listed = count - fixed, places = v.places - fixed;
+    if (listed <= places) return;
+    const float x = right + 6.0f * l.s * c.sx, top = c.y(l.rows);
+    const float bottom = c.y(l.rows + static_cast<float>(places - 1) * l.pitch + l.row_height);
+    const float half = 1.5f * l.s * c.sx;
+    c.draw->AddRectFilled(ImVec2(x - half, top), ImVec2(x + half, bottom), IM_COL32(10, 10, 30, 170), half);
+    const float t0 = top + (bottom - top) * static_cast<float>(span.start - fixed) / static_cast<float>(listed);
+    const float t1 = top + (bottom - top) * static_cast<float>(last - fixed) / static_cast<float>(listed);
+    c.draw->AddRectFilled(ImVec2(x - half, t0), ImVec2(x + half, t1), IM_COL32(120, 150, 255, 255), half);
+    const float a = 3.0f * l.s * c.sx, up = 5.0f * l.s * c.sy, gap = 1.5f * l.s * c.sy;
+    if (span.start > fixed)
+        c.draw->AddTriangleFilled(ImVec2(x, top - up - gap), ImVec2(x + a, top - gap), ImVec2(x - a, top - gap), kWhite);
+    if (last < count)
+        c.draw->AddTriangleFilled(ImVec2(x, bottom + up + gap), ImVec2(x - a, bottom + gap), ImVec2(x + a, bottom + gap),
+                                  kWhite);
+}
+
+// The chosen attack's description (step 13), in a box under the rows shown:
+// its lines from the left, an effect in the game's colour for one. The box
+// stays while the chosen row has none (Empty, the form's row).
+void draw_info(const Canvas &c, const PauseView &v, const PanelLayout &l) {
+    const RowSpan span = shown_rows(v);
+    const float left = c.x(240.0f - l.width * 0.5f), right = c.x(240.0f + l.width * 0.5f);
+    const float edge = std::max(1.0f, 0.35f * l.s * c.sy);
+    const int end = std::max(span.start, span.last - 1);
+    const float under = row_top(v, l, span, end) + (span.last > span.start ? l.row_height : 0.0f);
+    const float top = c.y(under + kInfoGap * l.s), bottom = top + l.info_height * c.sy;
+    c.draw->AddRectFilled(ImVec2(left, top), ImVec2(right, bottom), kRowFill, 3.0f * l.s * c.sy);
+    c.draw->AddRect(ImVec2(left, top), ImVec2(right, bottom), kRowEdge, 3.0f * l.s * c.sy, 0, edge);
+    if (!v.about) return;
+    const float size = kInfoText * l.s * c.sy, x = left + 10.0f * l.s * c.sx, room = right - 8.0f * l.s * c.sx - x;
+    float middle = top + (kInfoPad + kInfoPitch * 0.5f) * l.s * c.sy;
+    for (std::size_t i = 0; i < v.about->lines.size() && i < static_cast<std::size_t>(kInfoLines); ++i) {
+        draw_runs(c, x, middle, size, fit_runs(c, size, v.about->lines[i], room), kWhite);
+        middle += kInfoPitch * l.s * c.sy;
+    }
+}
+
+// The button prompts, one line in the help band.
+void draw_prompts(const Canvas &c, const std::vector<Prompt> &prompts) {
+    const float size = kPromptSize * c.sy, h = size * 1.05f;
+    const float gap = 2.0f * c.sx, apart = 10.0f * c.sx;
+    float total = 0.0f;
+    for (const Prompt &p : prompts) {
+        const float bw = p.button != 0u ? button_width(c, h, face_of(p.button)) : sides_width(h);
+        total += bw + gap + text_width(c, size, p.text) + (total > 0.0f ? apart : 0.0f);
+    }
+    float x = c.x(240.0f) - total * 0.5f;
+    const float middle = c.y(kPromptsMiddle);
+    for (const Prompt &p : prompts) {
+        if (p.button != 0u) {
+            const Face f = face_of(p.button);
+            draw_button(c, x, middle - h * 0.5f, h, f);
+            x += button_width(c, h, f) + gap;
+        } else {
+            draw_sides(c, x, middle - h * 0.5f, h);
+            x += sides_width(h) + gap;
+        }
+        edged_text(c, x, middle - size * 0.5f, size, kWhite, p.text);
+        x += text_width(c, size, p.text) + apart;
+    }
+}
+
+// The canvas a part of the pause is drawn on at the Pause size `s`: what is
+// drawn at (x, y) in the game's pixels at its own size goes to (x, place)
+// when y is `from`, sizes at `s`. The help band's prompts are drawn about
+// the screen's foot (from = place = kBandAnchorY), as the game's band is.
+Canvas pause_canvas(const Canvas &c, float s, float from, float place) {
+    Canvas z = c;
+    z.sx = c.sx * s;
+    z.sy = c.sy * s;
+    z.picture.left = c.x(kZoomAnchorX) - kZoomAnchorX * z.sx;
+    z.picture.top = c.y(place) - from * z.sy;
+    return z;
+}
+
+void draw_pause(const Canvas &whole, const PauseView &v) {
+    ImDrawList *draw = whole.draw;
+    const int from = draw->VtxBuffer.Size;
+    const PanelLayout l = panel_layout(v.scale, !v.titles.empty(), v.head, v.info);
+    draw_rule(whole, l);
+    draw_tabs(pause_canvas(whole, v.scale, kTabsMiddle, l.tabs), v);
+    const Columns k = columns_of(whole, v, l);
+    if (!v.titles.empty()) draw_titles(whole, v, l, k);
+    draw_rows(whole, v, l, k);
+    if (v.info) draw_info(whole, v, l);
+    draw_prompts(pause_canvas(whole, v.scale, kBandAnchorY, kBandAnchorY), v.prompts);
+    // Faded as the pause opens and closes.
+    if (v.alpha < 0.999f)
+        for (int i = from; i < draw->VtxBuffer.Size; ++i) {
+            ImU32 &col = draw->VtxBuffer[i].col;
+            const std::uint32_t a = (col >> IM_COL32_A_SHIFT) & 0xFFu;
+            col = (col & ~IM_COL32_A_MASK) |
+                  (static_cast<ImU32>(std::lround(static_cast<float>(a) * std::max(0.0f, v.alpha))) << IM_COL32_A_SHIFT);
+        }
 }
 
 bool display_visible() { return copy_shown().visible; }
@@ -2319,13 +4111,53 @@ void display_draw() {
     c.picture = portablekit::ui::game_picture();
     c.sx = c.picture.width / 480.0f;
     c.sy = c.picture.height / 272.0f;
-    if (!s.heading.empty()) draw_heading(c, s.heading);
+    if (s.pause.open) draw_pause(c, s.pause);
     float right_top = kInputsTop;
     if (s.damage) right_top = std::max(right_top, draw_damage(c, s) + 4.0f);
     if (s.inputs == Inputs::You || s.inputs == Inputs::Both) draw_inputs(c, s.lines[0], false, kInputsTop);
     if (s.inputs == Inputs::Opponent || s.inputs == Inputs::Both) draw_inputs(c, s.lines[1], true, right_top);
+    if (!s.notice.empty()) draw_notice(c, s.notice, s.notice_alpha);
 }
 #endif
+
+// The pause's own buttons, while Training's pause is not shut (its list's
+// state not 0), the D-pad's and the stick's directions alike: all but Cross,
+// Circle and Start are taken out of the samples, so the game's list (one row,
+// run_list_finish) never moves; those pressed while it is open, and up or
+// down again while held, are kept for panel_input. None is taken while Cross
+// or Circle is held.
+// Up or down held moves the cursor again after kRepeatWait reads, then each
+// kRepeatEvery.
+constexpr unsigned kRepeatWait = 12u, kRepeatEvery = 4u;
+
+void pause_buttons(psprecomp::GuestMemory &m, State &t, std::uint32_t buffer, std::uint32_t count,
+                   std::uint32_t buttons, std::uint32_t list_state) {
+    constexpr std::uint32_t kTaken = kL | kR | kSquare | kTriangle | kDpadUp | kDpadDown | kDpadLeft | kDpadRight;
+    std::uint32_t held = 0u;
+    for (std::uint32_t i = 0; i < count; ++i) {
+        const std::uint32_t at = buffer + i * kSample;
+        const std::uint32_t b = m.load32(at + 4u);
+        const std::uint8_t lx = m.load8(at + 8u), ly = m.load8(at + 9u);
+        held |= b & kTaken;
+        if (lx < 0x40u) held |= kDpadLeft;
+        if (lx > 0xC0u) held |= kDpadRight;
+        if (ly < 0x40u) held |= kDpadUp;
+        if (ly > 0xC0u) held |= kDpadDown;
+        if (list_state != 0u) {
+            m.store32(at + 4u, b & ~kTaken);
+            m.store8(at + 8u, 0x80u);
+            m.store8(at + 9u, 0x80u);
+        }
+    }
+    const std::uint32_t pressed = held & ~t.pad_held;
+    t.pad_held = held;
+    const std::uint32_t vertical = held & (kDpadUp | kDpadDown);
+    t.hold_reads = vertical == kDpadUp || vertical == kDpadDown ? t.hold_reads + 1u : 0u;
+    if (list_state != kListOpen || (buttons & (kCross | kCircle)) != 0u) return;
+    t.panel_pressed |= pressed & (kL | kR | kSquare | kTriangle | kDpadLeft | kDpadRight);
+    const bool again = t.hold_reads > kRepeatWait && (t.hold_reads - kRepeatWait) % kRepeatEvery == 0u;
+    if (t.hold_reads != 0u && ((pressed & vertical) != 0u || again)) t.panel_steps += vertical == kDpadUp ? -1 : 1;
+}
 
 void update(psprecomp::GuestMemory &m, std::uint32_t buffer, std::uint32_t count) {
     State &t = state();
@@ -2347,7 +4179,24 @@ void update(psprecomp::GuestMemory &m, std::uint32_t buffer, std::uint32_t count
         }
     }
     t.last_buttons = buttons;
-    if ((buttons & (kCross | kCircle)) == 0u) t.pause_held = false;
+    std::uint32_t any = 0u;
+    for (std::uint32_t i = 0; ram(buffer) && i < count; ++i) any |= m.load32(buffer + i * kSample + 4u);
+    t.unheld_reads = (any & (kCross | kCircle | kStart)) == 0u ? t.unheld_reads + 1u : 0u;
+    if (t.unheld_reads >= 2u) t.pause_held = false;
+    const std::uint32_t list_state = active() && ram(field) ? m.load32(field + kPauseList + kListState) : 0u;
+    if (list_state != t.list_state) {
+        if (list_state == 3u) t.fresh_open = t.list_state == 0u;
+        t.list_state = list_state;
+        t.state_reads = 0u;
+    } else {
+        ++t.state_reads;
+    }
+    if (active() && ram(buffer) && ram(field)) {
+        pause_buttons(m, t, buffer, count, buttons, list_state);
+    } else {
+        t.pad_held = 0u;
+        t.hold_reads = 0u;
+    }
     if (active() && ram(one) && ram(two) && ram(buffer)) {
         // A new start of the fight loads the game's own record of the buttons
         // held then (none), so a button still held from the press that
@@ -2381,6 +4230,12 @@ void update(psprecomp::GuestMemory &m, std::uint32_t buffer, std::uint32_t count
     if (t.leave != Leave::None) leave_read(t, ram(one) && ram(two));
     if (enabled()) {
         const bool live = active() && ram(one) && ram(two) && t.start != nullptr && phase == 0 && t.leave == Leave::None;
+        const bool shut = live && pause_shut(m, field);
+        if (shut && t.state_pending) {
+            t.state_pending = false;
+            t.want_state_save = true;
+        }
+        if (shut && t.notice_reads != 0u) --t.notice_reads;
         if (live) read_hits(m, one, two);
         feed_opponent(m, t, one, two, live);
         if (live) apply_gauges(m, t, one, two);
@@ -2467,10 +4322,9 @@ Music music_of(const psprecomp::GuestMemory &m) {
 
 // Before the load: whether the music plays on through it (its context then
 // kept by the restore).
-bool keep_music(const psprecomp::GuestMemory &m, const State &t) {
+bool keep_music(const psprecomp::GuestMemory &m, const Music &then) {
     if (!keep_music_on()) return false;
     const Music now = music_of(m);
-    const Music &then = t.start_music;
     const char *why = !now.playing                                                              ? "no music plays"
                       : !then.playing                                                           ? "none at the fight's start"
                       : now.id != then.id || now.player != then.player || now.file != then.file ? "another track"
@@ -2485,10 +4339,10 @@ bool keep_music(const psprecomp::GuestMemory &m, const State &t) {
 }
 
 // After the load: the player's next read seeks to where its kept context is.
-void music_after_load(psprecomp::GuestMemory &m, const State &t) {
-    m.store8(t.start_music.player + kPlayerReading, 0u);
-    m.store32(t.start_music.player + kPlayerNextOffset, 0xFFFFFFFFu);
-    std::printf("[training] the music plays on through the load (ATRAC id %d)\n", t.start_music.id);
+void music_after_load(psprecomp::GuestMemory &m, const Music &then) {
+    m.store8(then.player + kPlayerReading, 0u);
+    m.store32(then.player + kPlayerNextOffset, 0xFFFFFFFFu);
+    std::printf("[training] the music plays on through the load (ATRAC id %d)\n", then.id);
 }
 
 constexpr const char *kTrainingKey = "game.training";
@@ -2531,6 +4385,55 @@ void set_chosen(bool chosen) {
     s.chosen = chosen;
 }
 
+namespace {
+
+constexpr unsigned kNoticeReads = 90u;  // 1.5 s
+
+// Save state: the fight as it is (once no read of the music is on, as for the
+// fight's start). Load state: Retry's load with the saved state, without what
+// is the fight's start alone: the gauges keep the saved state's (not set as
+// on a start) and the sides stay where they were.
+void save_or_load_state(psprecomp::Runtime &rt, State &t) {
+    psprecomp::GuestMemory &m = rt.memory();
+    const auto began = Clock::now();
+    const bool load = t.want_state_load && t.state_shot;
+    if (t.want_state_save) {
+        const Music music = music_of(m);
+        if (music.reading && t.state_waits < kStartWaits) {
+            ++t.state_waits;
+            return;
+        }
+        t.state_waits = 0u;
+        t.state_music = music;
+        t.state_shot = portablekit::snapshot::save(rt);
+        t.notice = "State saved";
+        t.notice_reads = kNoticeReads;
+    } else if (load) {
+        const bool kept = keep_music(m, t.state_music);
+        portablekit::snapshot::restore(rt, *t.state_shot);
+        if (kept) music_after_load(m, t.state_music);
+        const std::uint32_t field = m.load32(kBattleManager);
+        const std::uint32_t one = ram(field) ? m.load32(field + 0x38u) : 0u;
+        const std::uint32_t two = ram(field) ? m.load32(field + 0x3Cu) : 0u;
+        write_chosen(m, t, one, two);
+        t.quiet_reads = 0u;
+        t.assist_held[0] = t.assist_held[1] = -1.0f;
+        t.max_written[0] = t.max_written[1] = true;
+        t.held_through[0] = t.held_through[1] = kShownButtons;
+        t.notice_reads = 0u;
+        display_reset();
+    }
+    const bool saved = t.want_state_save;
+    t.want_state_save = t.want_state_load = false;
+    if (!saved && !load) return;
+    std::printf("[training] the saved state %s at read %llu in %.2f ms\n", saved ? "saved" : "loaded",
+                static_cast<unsigned long long>(t.reads),
+                std::chrono::duration<double, std::milli>(Clock::now() - began).count());
+    std::fflush(stdout);
+}
+
+} // namespace
+
 bool knockout() {
     State &t = state();
     if (!active() || !t.start || t.leave != Leave::None) return false;
@@ -2556,9 +4459,22 @@ void after_dispatch(psprecomp::Runtime &rt) {
             t.start_music = music;
             t.start = portablekit::snapshot::save(rt);
         } else if (load) {
-            const bool kept = keep_music(rt.memory(), t);
+            const bool kept = keep_music(rt.memory(), t.start_music);
             portablekit::snapshot::restore(rt, *t.start);
-            if (kept) music_after_load(rt.memory(), t);
+            if (kept) music_after_load(rt.memory(), t.start_music);
+        }
+        // The fighters' builds as the fight begins, or Training's attacks
+        // over the build a load put back.
+        {
+            psprecomp::GuestMemory &m = rt.memory();
+            const std::uint32_t field = m.load32(kBattleManager);
+            const std::uint32_t one = ram(field) ? m.load32(field + 0x38u) : 0u;
+            const std::uint32_t two = ram(field) ? m.load32(field + 0x3Cu) : 0u;
+            if (load) {
+                write_chosen(m, t, one, two);
+            } else if (t.start) {
+                read_builds(m, t, one, two);
+            }
         }
         t.want_load_start = false;
         // The gauges set once on the fight's start, and the held Assist and
@@ -2581,6 +4497,10 @@ void after_dispatch(psprecomp::Runtime &rt) {
                     std::chrono::duration<double, std::milli>(Clock::now() - began).count(),
                     swapped ? ", the sides swapped" : "");
         std::fflush(stdout);
+        return;
+    }
+    if (t.want_state_save || t.want_state_load) {
+        save_or_load_state(rt, t);
         return;
     }
     if (!t.want_save && !t.want_restore) return;
@@ -2675,6 +4595,9 @@ struct PauseHooks {
             {kListSelected, "training_pause_choice", Module::Main, Returns::Integer, &run_selected},
             {kListStatus, "training_pause_status", Module::Main, Returns::Integer, &run_status},
             {kEndBattle, "training_end_battle", Module::Main, Returns::Nothing, &run_end_battle},
+            {kPauseLayerDraw, "training_pause_zoom", Module::Main, Returns::Nothing, &run_pause_layer},
+            {kTipLayerDraw, "training_pause_tip", Module::Main, Returns::Nothing, &run_tip_layer},
+            {kNodeTextsDraw, "training_pause_zoom_texts", Module::Main, Returns::Nothing, &run_node_texts},
         };
         decomp::add_overrides(overrides, sizeof overrides / sizeof overrides[0], true);
     }
