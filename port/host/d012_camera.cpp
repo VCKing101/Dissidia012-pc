@@ -39,19 +39,30 @@
 
 #include "camera/camera_input.hpp"
 #include "hle/hle_common.hpp"
+#include "install/user_data.hpp"
 #include "portablekit/hle_extension.hpp"
+
+#if defined(PORTABLEKIT_HAS_RENDERER)
+#include "settings/settings.hpp"
+#include "ui/ui.hpp"
+#include "ui/widgets.hpp"
+#endif
 
 #include "psprecomp/runtime.hpp"
 
 #include <any>
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
+#include <filesystem>
 #include <iostream>
+#include <string>
 #include <vector>
 
 namespace d012::camera {
@@ -88,9 +99,12 @@ struct Options {
     // from 0 at its edge. On top of PortableKit's radial dead zone for the
     // stick (the menu's Dead zone), as the plugin's was on top of PPSSPP's.
     float dead_zone = 0.18f;
-    // Full deflection as a share of the stock D-pad speed. Lock-on caps the
-    // visible turn at the D-pad speed whatever this is.
+    // Full deflection as a share of the stock D-pad speed, when
+    // D012_CAMERA_SENSITIVITY sets it (else Controls > Stick camera speed,
+    // stick_speed() below). Lock-on caps the visible turn at the D-pad speed
+    // whatever this is.
     float sensitivity = 1.0f;
+    bool sensitivity_forced = false;
     bool invert_x = false;
     bool invert_y = false;
     bool trace = false;
@@ -110,6 +124,8 @@ const Options &options() {
         v.mouse = v.enabled && !flag("D012_NO_MOUSE_CAMERA");
         v.dead_zone = number("D012_CAMERA_DEAD_ZONE", v.dead_zone, 0.0f, 0.9f);
         v.sensitivity = number("D012_CAMERA_SENSITIVITY", v.sensitivity, 0.05f, 4.0f);
+        if (const char *text = std::getenv("D012_CAMERA_SENSITIVITY"); text != nullptr && *text != '\0')
+            v.sensitivity_forced = true;
         v.invert_x = flag("D012_CAMERA_INVERT_X");
         v.invert_y = flag("D012_CAMERA_INVERT_Y");
         v.trace = flag("D012_TRACE_STICK_CAMERA");
@@ -120,6 +136,73 @@ const Options &options() {
     }();
     return o;
 }
+
+// ---- Controls > Stick camera speed --------------------------------------------
+
+// settings.ini's game.stick_camera_speed: a full push as a share of the stock
+// D-pad step, 1 by default, which PortableKit's own settings leave alone.
+// D012_CAMERA_SENSITIVITY, when set, decides instead (and over a wider range).
+constexpr const char *kStickSpeedKey = "game.stick_camera_speed";
+// The menu's range, in percent.
+constexpr int kStickSpeedMin = 25, kStickSpeedMax = 400, kStickSpeedStep = 5;
+
+std::atomic<float> &stick_speed_setting() {
+    static std::atomic<float> value{[] {
+        if (options().sensitivity_forced) return options().sensitivity;
+        try {
+            const std::filesystem::path dir = portablekit::install::user_data_directory();
+            if (!std::filesystem::exists(dir / portablekit::install::kSettingsFile)) return 1.0f;
+            const portablekit::install::SettingsEntries entries = portablekit::install::read_settings_file(dir);
+            if (const auto found = entries.find(kStickSpeedKey); found != entries.end()) {
+                char *end = nullptr;
+                const float parsed = std::strtof(found->second.c_str(), &end);
+                if (end != found->second.c_str() && std::isfinite(parsed))
+                    return std::clamp(parsed, kStickSpeedMin / 100.0f, kStickSpeedMax / 100.0f);
+            }
+        } catch (const std::exception &e) {
+            std::cerr << "[camera] settings.ini not read for " << kStickSpeedKey << ": " << e.what() << "\n";
+        }
+        return 1.0f;
+    }()};
+    return value;
+}
+
+// The local stick's full push now. A linked battle uses the one its player
+// had as it linked (net::battle::camera), so a change mid-battle cannot put
+// the two copies out of step.
+float stick_speed() { return stick_speed_setting().load(std::memory_order_relaxed); }
+
+#if defined(PORTABLEKIT_HAS_RENDERER)
+void controls_rows() {
+    namespace ui = portablekit::ui;
+    namespace settings = portablekit::settings;
+    ui::section("Camera");
+    ui::RowOptions row;
+    row.description = "How fast the right stick turns the camera. 100% is the game's own camera speed option; "
+                      "locked on, the camera turns no faster than that. Online, changes count from the next battle.";
+    const settings::Settings &s = settings::current();
+    if (options().sensitivity_forced) {
+        row.disabled = true;
+        row.note = "Set by D012_CAMERA_SENSITIVITY";
+    } else if (s.right_stick != settings::RightStick::Camera && settings::kPlatform != settings::Platform::Android) {
+        row.disabled = true;
+        row.note = "Right stick is not the camera";
+    }
+    int percent = static_cast<int>(std::lround(stick_speed() * 100.0f));
+    if (!ui::slider_row("Stick camera speed", percent, kStickSpeedMin, kStickSpeedMax, kStickSpeedStep, "%d%%", row))
+        return;
+    stick_speed_setting().store(static_cast<float>(percent) / 100.0f);
+    try {
+        const std::filesystem::path dir = portablekit::install::user_data_directory();
+        portablekit::install::SettingsEntries entries = portablekit::install::read_settings_file(dir);
+        entries[kStickSpeedKey] = std::to_string(percent / 100) + "." + (percent % 100 < 10 ? "0" : "") +
+                                  std::to_string(percent % 100);
+        portablekit::install::write_settings_file(dir, entries);
+    } catch (const std::exception &e) {
+        std::cerr << "[camera] settings.ini not written for " << kStickSpeedKey << ": " << e.what() << "\n";
+    }
+}
+#endif
 
 // What the last pad read held.
 struct Pad {
@@ -359,8 +442,9 @@ bool camera_stick_input(Guest *g, gaddr camera, float full, bool free, float &tu
     }
     // The mouse turns the camera of the player who has the keyboard: player
     // 2's when Controls > Player 2 is the keyboard and mouse.
+    const float speed = stick_speed();
     if ((player == 1) == portablekit::hle_extension::second_pad().keyboard) {
-        mouse().full = full * options().sensitivity;
+        mouse().full = full * speed;
         note_update();
         if (free) {
             const Turn taken = take_mouse();
@@ -378,8 +462,8 @@ bool camera_stick_input(Guest *g, gaddr camera, float full, bool free, float &tu
     const Directions game = directions(g, camera, player_flags());
     const bool flip_x = o.invert_x != game.flip_x;
     const bool flip_y = o.invert_y != game.flip_y;
-    turn *= flip_x ? -o.sensitivity : o.sensitivity;
-    closer *= flip_y ? -o.sensitivity : o.sensitivity;
+    turn *= flip_x ? -speed : speed;
+    closer *= flip_y ? -speed : speed;
     if (flip_x) look.yaw = -look.yaw;
     if (flip_y) look.closer = -look.closer;
     return true;
@@ -646,6 +730,8 @@ bool mouse_enabled() { return options().enabled && options().mouse; }
 
 float follow_degrees() { return follow_zone_on() ? options().follow_dead_zone : 0.0f; }
 
+float link_stick_speed() { return stick_speed(); }
+
 void add_mouse(std::uint8_t &x, std::uint8_t &y) {
     namespace pk = portablekit::camera;
     const Options &o = options();
@@ -730,11 +816,17 @@ void install(portablekit::HleRegistrar &hle) {
         return;
     }
     const Options &o = options();
-    // What an online battle's other copy turns this player's camera with.
-    net::battle::set_camera({o.dead_zone, o.sensitivity, o.invert_x, o.invert_y});
-    std::cout << "[camera] right-stick battle camera on (dead zone " << o.dead_zone << ", sensitivity "
-              << o.sensitivity << (o.invert_x ? ", X inverted" : "") << (o.invert_y ? ", Y inverted" : "")
-              << "); R3 recentres" << std::endl;
+    // What an online battle's other copy turns this player's camera with; the
+    // stick speed is set again as each battle links (link_stick_speed).
+    net::battle::set_camera({o.dead_zone, stick_speed(), o.invert_x, o.invert_y});
+    std::cout << "[camera] right-stick battle camera on (dead zone " << o.dead_zone << ", stick speed "
+              << stick_speed() << (o.sensitivity_forced ? " from D012_CAMERA_SENSITIVITY" : "")
+              << (o.invert_x ? ", X inverted" : "") << (o.invert_y ? ", Y inverted" : "") << "); R3 recentres"
+              << std::endl;
+#if defined(PORTABLEKIT_HAS_RENDERER)
+    // Controls > Camera, after the port's Battle rows.
+    portablekit::ui::add_controls_rows(&controls_rows);
+#endif
     hle.bind("sceCtrl", kSceCtrlReadBufferPositive, [previous](psprecomp::Runtime &rt, psprecomp::AllegrexContext &ctx) {
         const std::uint32_t buffer = ctx.gpr[4];
         const std::uint32_t count = std::clamp<std::uint32_t>(ctx.gpr[5], 1u, 64u);

@@ -598,8 +598,10 @@ void run_handler(Guest *g, const decomp::CallState &in, GuestRegs &out) {
         const rollback_delay::RedoCost redo = read_redo_cost();
         net::battle::set_redo_cost(redo.ms, redo.frames);
         const int player = static_cast<int>(g_ld32(g, net + kLocal));
-        // This player's analog movement in battle, as the battle starts.
+        // This player's analog movement in battle and stick camera speed, as
+        // the battle starts.
         net::battle::set_analog_walk(decomp::analog_battle_setting());
+        net::battle::set_stick_speed(camera::link_stick_speed());
         s.linked = net::battle::open(player, tag);
         s.frame = 0u;
         camera::clear_linked_mouse();
@@ -939,6 +941,8 @@ void network_log_lines(std::vector<std::string> &lines) {
     const std::string reports = net::setting("D012_NET_BATTLE_REPORTS", kReportsKey);
     lines.push_back(std::string("analog movement in battle (this player's): ") +
                     (decomp::analog_battle_setting() ? "on" : "off"));
+    lines.push_back("stick camera speed (this player's): " +
+                    std::to_string(std::lround(camera::link_stick_speed() * 100.0f)) + "%");
     lines.push_back("battle: UDP " + std::to_string(net::battle::port()) + ", input delay " +
                     (delay.empty() ? "auto" : delay) + ", rollback " + (rollback.empty() ? "auto" : rollback) +
                     ", always through the server " + (always.empty() ? "0" : always) + ", battle reports " +
