@@ -1,0 +1,2218 @@
+From 72ed73e5f31e1a2395e815df4e02f46bc2c4b892 Mon Sep 17 00:00:00 2001
+From: VCKing101 <59761021+VCKing101@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 09:40:01 +1030
+Subject: [PATCH] Controls: a picture of the pad and of the keyboard and mouse
+ on their binding pages
+
+Gamepad buttons shows the pad in use (an Xbox pad, a DualSense, a Nintendo
+pad or a Steam Deck) with each button named by the control on it; Keys and
+mouse buttons shows the keyboard with each key's control written on it and a
+mouse with its buttons and wheel. The focused row's buttons or keys are lit, a
+held pad button lights too, and a row waiting for a press blinks. The picture
+is in the side panel under the row's description, or fixed above the rows in a
+narrow window and the classic menu; a row of names too wide for the room above
+or below the pad moves outside it.
+
+The Xbox and DualSense shapes are traced from the line drawings of Xelu's FREE
+Controllers & Keyboard PROMPTS (CC0) by tools/trace_pad_art.py into
+host/ui/pad_art.inc, logos and letters left out; the Steam Deck, the Nintendo
+marks and the buttons the drawings lack are drawn in code. Credited in
+docs/SOURCE_PROVENANCE.md. A Steam Deck's Misc button is named Quick access.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ cmake/PortableKit.cmake       |    1 +
+ docs/SOURCE_PROVENANCE.md     |    7 +
+ host/input/button_prompts.cpp |    2 +-
+ host/ui/binding_pictures.cpp  | 1091 +++++++++++++++++++++++++++++++++
+ host/ui/binding_pictures.hpp  |   42 ++
+ host/ui/menu.cpp              |  114 +++-
+ host/ui/menu_look.cpp         |   16 +-
+ host/ui/menu_look.hpp         |    5 +
+ host/ui/pad_art.inc           |  299 +++++++++
+ tools/trace_pad_art.py        |  363 +++++++++++
+ 10 files changed, 1914 insertions(+), 26 deletions(-)
+ create mode 100644 host/ui/binding_pictures.cpp
+ create mode 100644 host/ui/binding_pictures.hpp
+ create mode 100644 host/ui/pad_art.inc
+ create mode 100644 tools/trace_pad_art.py
+
+diff --git a/cmake/PortableKit.cmake b/cmake/PortableKit.cmake
+index 95ce918..78a6a59 100644
+--- a/cmake/PortableKit.cmake
++++ b/cmake/PortableKit.cmake
+@@ -123,6 +123,7 @@ set(PORTABLEKIT_RENDERER_SOURCES
+     host/ui/layer.cpp
+     host/ui/menu.cpp
+     host/ui/menu_look.cpp
++    host/ui/binding_pictures.cpp
+     host/ui/adhoc_chooser.cpp
+     host/ui/choice_screen.cpp
+     host/ui/dialog_skin.cpp
+diff --git a/docs/SOURCE_PROVENANCE.md b/docs/SOURCE_PROVENANCE.md
+index 685042f..9032b60 100644
+--- a/docs/SOURCE_PROVENANCE.md
++++ b/docs/SOURCE_PROVENANCE.md
+@@ -28,6 +28,12 @@ The router port mapping (`port_mapping.cpp`, which asks the router to forward a
+ 
+ `host/gpu/texture_pack.cpp` and `replacement_textures.cpp` load HD texture packs made for PPSSPP, in its `textures.ini` format. They were written for this project. The format was learnt from PPSSPP's public documentation and pull requests about texture replacement, from reading PPSSPP's GPL-licensed source to find the format's facts (the layout of a key, the hash seeds, how the palette and the texture's dimensions enter the key, the order in which wildcard keys are tried, the ini sections and options), and from the keys a real community pack for Monster Hunter Portable 3rd HD Ver. uses, which the implementation reproduces. Only those facts and constants were taken; no code was copied, adapted or translated line by line. PPSSPP's `quick` hash, the format's first, is implemented the same way: its definition was taken as facts (the two forms by length, the eight 16-bit starting factors and their step, and the order of the multiply, add and XOR operations in each 64-byte step), and `texture_pack_quick_hash()` was written for this project from them in plain C++ over 32-bit words, with no SIMD code; its tests check it against a separate model written for this project. Packs keyed with it can also be matched to the game's textures by picture (`host/gpu/texture_pack_match.cpp`, written for this project from no other code; it uses only the key layout above). Hashing uses xxHash, and PNG files are read and written with stb_image and stb_image_write, all unmodified (table below).
+ 
++## Controller pictures
++
++The pad pictures in the menu (`host/ui/binding_pictures.cpp`) are drawn in code. The Xbox pad, which Nintendo pads also use, and the DualSense are traced from two line drawings in [Xelu's FREE Controllers & Keyboard PROMPTS](https://thoseawesomeguys.com/prompts/) by Nicolae (Xelu) Berbece, updated by Paul Paun, released under [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/): `xboxseries/diagram.png` (SHA-256 `c0ab77511db9a8427e9ace0bd2aca64a7e013a9235979b50f9fccc4183ca6063`) and `ps5/diagram.png` (SHA-256 `b8273541d55921eeb71de5a90efcfa9335f786c9b41b06cf6b6625dc4a4f507d`), taken from the unmodified copy of the pack in [rsubtil/controller_icons](https://github.com/rsubtil/controller_icons) (`addons/controller_icons/assets/`). CC0 asks for nothing; the pack is credited here and in the generated file anyway.
++
++`tools/trace_pad_art.py`, written for this project, turns each drawing into outlines and lines (`host/ui/pad_art.inc`): it removes the letters, arrows and console logos from the drawing first, so no logo or other mark is in the result. The drawings themselves are not in the repository. The buttons the drawings lack (back paddles, an Xbox pad's touchpad, a DualSense's mic button), the Nintendo marks on the middle buttons and the whole Steam Deck picture are drawn by the code, written for this project.
++
+ ## Profile code
+ 
+ A profile owns its generated AOT corpus, address-specific lowering, HLE behavior and native fast paths. Those files stay in the profile's own repository, and generated code is never committed at all, so they do not become hidden dependencies of the generic framework.
+@@ -46,6 +52,7 @@ Third-party source, binary dependencies, shader code and notices stay beside the
+ | [SDL3](https://www.libsdl.org/) | window, input, audio output | zlib | External dependency, linked dynamically; Linux releases ship an unmodified build in `lib/` |
+ | [FFmpeg](https://ffmpeg.org/) (`libavcodec`, `libavutil`, `libavformat`, `libswresample`) | ATRAC3 music and H.264/ATRAC3plus movie decoding (`host/audio/atrac_decoder.cpp`, `host/movie/avc_decoder.cpp`); host audio files played in place of a track (`host/audio/host_audio.cpp`) | LGPL-2.1-or-later (the Windows build: LGPL-3.0-or-later) | Linked dynamically; no FFmpeg source is in the repository. By default the build downloads the unmodified [FFmpeg 7.1.5 release](https://ffmpeg.org/releases/ffmpeg-7.1.5.tar.xz) (SHA-256 `de668509caf9e35e3cd162473441fdb29538c6d96ed080292b3cf9e6fc5d558f`) and builds it with `--enable-shared --disable-static --disable-programs --disable-doc --disable-avdevice --disable-avfilter --disable-swscale --disable-network --disable-autodetect --disable-everything --enable-decoder=atrac3,atrac3p,h264,mp3float,vorbis,opus,flac,pcm_s16le,pcm_s24le,pcm_s32le,pcm_f32le,pcm_u8 --enable-demuxer=wav,mp3,ogg,flac --enable-parser=mpegaudio,vorbis,opus,flac --disable-x86asm --disable-debug` (`cmake/FFmpeg.cmake`). On Windows it uses the unmodified prebuilt [LGPL shared build](https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-06-30-13-34/ffmpeg-n7.1.5-1-g7d0e842004-win64-lgpl-shared-7.1.zip) of FFmpeg 7.1.5 (commit `7d0e842004`) from [BtbN/FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds). The licence text and a note with the source location and configuration are copied next to the libraries. `-DPORTABLEKIT_FFMPEG=system` uses an FFmpeg found through `pkg-config` instead |
+ | [Noto Sans CJK JP](https://github.com/notofonts/noto-cjk) | a port's releases: fallback font for Japanese text | SIL Open Font License 1.1 | Downloaded by the release build, shipped in `fonts/`; not in the repository |
++| [Xelu's FREE Controllers & Keyboard PROMPTS](https://thoseawesomeguys.com/prompts/) | the Xbox and DualSense pad pictures in the menu | CC0 1.0 | Two line drawings traced into outlines by `tools/trace_pad_art.py` (`host/ui/pad_art.inc`); the drawings are not in the repository (see Controller pictures) |
+ 
+ A port carries these notices in its own packaging, together with the license texts.
+ 
+diff --git a/host/input/button_prompts.cpp b/host/input/button_prompts.cpp
+index 51f76f4..b315d4d 100644
+--- a/host/input/button_prompts.cpp
++++ b/host/input/button_prompts.cpp
+@@ -85,7 +85,7 @@ const char *pad_button_name(PadKind pad, PadButton button) {
+     case PadButton::DPadDown: return "D-pad down";
+     case PadButton::DPadLeft: return "D-pad left";
+     case PadButton::DPadRight: return "D-pad right";
+-    case PadButton::Misc: return ps ? "Mic" : nintendo ? "Capture" : "Share";
++    case PadButton::Misc: return ps ? "Mic" : nintendo ? "Capture" : deck ? "Quick access" : "Share";
+     case PadButton::Touchpad: return "Touchpad";
+     // The back paddles: an Xbox Elite's P1 to P4, a Steam Deck's R4, L4,
+     // R5, L5, a DualSense Edge's back buttons, a Switch 2 pad's GR and GL.
+diff --git a/host/ui/binding_pictures.cpp b/host/ui/binding_pictures.cpp
+new file mode 100644
+index 0000000..f4afb7c
+--- /dev/null
++++ b/host/ui/binding_pictures.cpp
+@@ -0,0 +1,1091 @@
++#include "ui/binding_pictures.hpp"
++
++#include "input/pad_sdl.hpp"
++#include "settings/settings.hpp"
++#include "ui/layer.hpp"
++#include "ui/menu_look.hpp"
++#include "ui/widgets.hpp"
++
++#include "imgui.h"
++
++#include <SDL3/SDL.h>
++
++#include <algorithm>
++#include <cfloat>
++#include <cmath>
++#include <cstdint>
++#include <initializer_list>
++#include <iterator>
++#include <string>
++#include <utility>
++#include <vector>
++
++namespace portablekit::ui::look {
++namespace {
++
++using input::Action;
++using input::PadButton;
++
++float font() { return Layer::get().font_size(); }
++
++ImU32 opaque(ImU32 colour) { return colour | IM_COL32_A_MASK; }
++
++float width_of(const std::string &value, float size) {
++    return ImGui::GetFont()->CalcTextSizeA(size, FLT_MAX, 0.0f, value.c_str()).x;
++}
++
++void centred(ImDrawList *draw, ImVec2 c, float size, ImU32 ink, const char *value) {
++    const ImVec2 m = ImGui::GetFont()->CalcTextSizeA(size, FLT_MAX, 0.0f, value);
++    draw->AddText(ImGui::GetFont(), size, {std::round(c.x - m.x * 0.5f), std::round(c.y - m.y * 0.5f)}, ink, value);
++}
++
++// Which of the PSP's symbols `value` is (0 ×, 1 ○, 2 □, 3 △), or -1. The
++// menu's font draws them small, so the pictures draw them as shapes.
++int psp_symbol(const std::string &value) {
++    static const char *const kSymbols[] = {"\xC3\x97", "\xE2\x97\x8B", "\xE2\x96\xA1", "\xE2\x96\xB3"};
++    for (int i = 0; i < 4; ++i)
++        if (value == kSymbols[i]) return i;
++    return -1;
++}
++
++void draw_symbol(ImDrawList *draw, ImVec2 c, float r, int symbol, ImU32 ink) {
++    const float t = std::max(1.5f, r * 0.2f);
++    switch (symbol) {
++    case 0: {
++        const float k = r * 0.72f;
++        draw->AddLine({c.x - k, c.y - k}, {c.x + k, c.y + k}, ink, t);
++        draw->AddLine({c.x - k, c.y + k}, {c.x + k, c.y - k}, ink, t);
++        break;
++    }
++    case 1: draw->AddCircle(c, r * 0.8f, ink, 0, t); break;
++    case 2: draw->AddRect({c.x - r * 0.7f, c.y - r * 0.7f}, {c.x + r * 0.7f, c.y + r * 0.7f}, ink, 0.0f, 0, t); break;
++    default:
++        draw->AddTriangle({c.x, c.y - r * 0.85f}, {c.x + r * 0.9f, c.y + r * 0.65f}, {c.x - r * 0.9f, c.y + r * 0.65f}, ink, t);
++        break;
++    }
++}
++
++// A label's width at `size`: a symbol as drawn, else the text.
++float label_width(const std::string &value, float size) {
++    return psp_symbol(value) >= 0 ? std::round(size * 0.9f) : width_of(value, size);
++}
++
++// A label with its left edge at `x` and its middle at `y`.
++void draw_label(ImDrawList *draw, float x, float y, float size, ImU32 ink, const std::string &value) {
++    if (const int symbol = psp_symbol(value); symbol >= 0) {
++        draw_symbol(draw, {x + std::round(size * 0.45f), y}, size * 0.45f, symbol, ink);
++        return;
++    }
++    draw->AddText(ImGui::GetFont(), size, {std::round(x), std::round(y - size * 0.62f)}, ink, value.c_str());
++}
++
++// `value` cut to `width` at `size`, "..." marking the cut.
++std::string fitted(const std::string &value, float size, float width) {
++    if (width_of(value, size) <= width) return value;
++    std::string cut = value;
++    while (!cut.empty() && width_of(cut + "...", size) > width) {
++        // A whole character, not a byte of one.
++        while (!cut.empty() && (static_cast<unsigned char>(cut.back()) & 0xC0u) == 0x80u) cut.pop_back();
++        if (!cut.empty()) cut.pop_back();
++    }
++    return cut + "...";
++}
++
++// How a button or key is drawn: a control's or free, the focused row's,
++// held by the player.
++struct Look {
++    ImU32 fill, edge, ink;
++    float line;
++};
++
++Look look_of(bool bound, bool focused, bool held, bool waiting) {
++    const float thin = std::max(1.0f, px(1.0f));
++    const float thick = std::max(1.5f, px(2.0f));
++    if (focused) {
++        // A row waiting for a button: its buttons blink.
++        const float pulse = waiting ? 0.6f + 0.4f * static_cast<float>(std::sin(ImGui::GetTime() * 7.0)) : 1.0f;
++        return {held ? colors::kAccentBright : faded(colors::kAccent, pulse), colors::kAccentBright, opaque(colors::kPanel),
++                thick};
++    }
++    if (held) return {faded(colors::kHeading, 0.32f), colors::kHeading, colors::kHeading, thick};
++    if (bound) return {faded(colors::kText, 0.16f), colors::kTextDim, colors::kText, thin};
++    return {faded(colors::kText, 0.05f), faded(colors::kTextFaint, 0.8f), colors::kTextFaint, thin};
++}
++
++// What a callout says: the control's short name, or a dash.
++const std::string &name_of(const ControlNames &controls, Action action) {
++    static const std::string kNone = "\xE2\x80\x94";  // —
++    if (action == Action::Count) return kNone;
++    const std::string &name = controls.names[static_cast<std::size_t>(action)];
++    return name.empty() ? kNone : name;
++}
++
++bool listed(const ControlNames &controls, Action action) {
++    return action != Action::Count && !controls.names[static_cast<std::size_t>(action)].empty();
++}
++
++// Where a button's label goes: a column beside the picture, or a row above
++// or below it for a button in the middle, whose line would otherwise cross
++// the others.
++enum class Side : std::uint8_t { Left, Right, Top, Bottom };
++
++// A label beside the picture with a line to its button.
++struct Callout {
++    ImVec2 anchor;     // the button, in pixels
++    Side side{};
++    std::string text;  // what the button presses
++    std::string before;  // drawn dim before it, if any
++    ImU32 ink{};
++    ImU32 wire{};
++    float wire_width{};
++    float y{};  // the label's middle, once spread
++    float x{};  // a row label's middle, once spread
++    bool left() const { return side == Side::Left; }
++    bool row() const { return side == Side::Top || side == Side::Bottom; }
++};
++
++// Spreads one column's labels down [top, bottom] (their middles), each at
++// its button's height where it can be, a line apart and in the same order.
++void spread(std::vector<Callout *> &column, float top, float bottom, float line) {
++    std::sort(column.begin(), column.end(), [](const Callout *a, const Callout *b) { return a->anchor.y < b->anchor.y; });
++    float previous = top - line;
++    for (Callout *c : column) previous = c->y = std::max({c->anchor.y, top, previous + line});
++    float next = bottom + line;
++    for (auto it = column.rbegin(); it != column.rend(); ++it) next = (*it)->y = std::min((*it)->y, next - line);
++    previous = top - line;
++    for (Callout *c : column) previous = c->y = std::max(c->y, previous + line);
++}
++
++// The callouts' lines: from the label along to `elbow`, then to the button.
++void wires(ImDrawList *draw, const std::vector<Callout> &callouts, float left_end, float right_start, float left_elbow,
++           float right_elbow, bool pass) {
++    for (const Callout &c : callouts) {
++        // The focused row's lines last, over the others.
++        if ((c.wire_width > std::max(1.0f, px(1.0f))) != pass) continue;
++        if (c.row()) {
++            // From under (or over) the label straight to the button.
++            const float half = std::round(font() * 0.45f);
++            draw->AddLine({c.x, c.side == Side::Top ? c.y + half : c.y - half}, c.anchor, c.wire, c.wire_width);
++            continue;
++        }
++        const float from = c.left() ? left_end : right_start;
++        const float elbow = c.left() ? left_elbow : right_elbow;
++        draw->AddLine({from, c.y}, {elbow, c.y}, c.wire, c.wire_width);
++        draw->AddLine({elbow, c.y}, c.anchor, c.wire, c.wire_width);
++    }
++}
++
++void labels(ImDrawList *draw, const std::vector<Callout> &callouts, float size, float left_end, float right_start,
++            float left_width, float right_width) {
++    for (const Callout &c : callouts) {
++        const float before_w = c.before.empty() ? 0.0f : width_of(c.before + "  ", size);
++        std::string text = c.text;
++        if (!c.row()) {
++            const float column = c.left() ? left_width : right_width;
++            if (psp_symbol(text) < 0) text = fitted(text, size, std::max(0.0f, column - before_w));
++        }
++        const float w = before_w + label_width(text, size);
++        const float x = c.row() ? c.x - w * 0.5f : c.left() ? left_end - w : right_start;
++        if (!c.before.empty())
++            draw->AddText(ImGui::GetFont(), size, {std::round(x), std::round(c.y - size * 0.62f)}, colors::kTextFaint,
++                          c.before.c_str());
++        draw_label(draw, x + before_w, c.y, size, c.ink, text);
++    }
++}
++
++// The width of a callout's label: its button's name, if any, and the control.
++float callout_width(const Callout &c, float size) {
++    return (c.before.empty() ? 0.0f : width_of(c.before + "  ", size)) + label_width(c.text, size);
++}
++
++// --- The gamepad --------------------------------------------------------------
++
++enum class Form : std::uint8_t { Face, Stick, DPad, Pill, Shoulder, Trigger, Touchpad, Paddle };
++
++#include "ui/pad_art.inc"
++
++// A shape traced from a drawing (pad_art.inc): points in tenths of a unit.
++struct Traced {
++    const std::int16_t *data{};
++    std::size_t count{};  // values: two a point
++};
++template <std::size_t N>
++constexpr Traced traced(const std::int16_t (&values)[N]) {
++    return {values, N};
++}
++
++// A button of the picture, in the layout's units.
++struct Part {
++    PadButton button;
++    Form form;
++    ImVec2 min, max;
++    ImVec2 anchor;  // where its callout's line ends and its name is drawn
++    // Labelled above or below the pad rather than beside it: Left means
++    // beside, on the side it is.
++    Side side{Side::Left};
++    Traced shape{};  // its outline in the drawing, if it has one
++};
++// A button with a traced outline, its box and anchor from the outline.
++Part shaped(PadButton b, Form f, Traced shape) {
++    ImVec2 min{FLT_MAX, FLT_MAX}, max{-FLT_MAX, -FLT_MAX};
++    for (std::size_t i = 0; i + 1 < shape.count; i += 2) {
++        const ImVec2 p{shape.data[i] * 0.1f, shape.data[i + 1] * 0.1f};
++        min = {std::min(min.x, p.x), std::min(min.y, p.y)};
++        max = {std::max(max.x, p.x), std::max(max.y, p.y)};
++    }
++    return {b, f, min, max, {(min.x + max.x) * 0.5f, (min.y + max.y) * 0.5f}, Side::Left, shape};
++}
++Part labelled(Part part, Side side) {
++    part.side = side;
++    return part;
++}
++
++Part round_part(PadButton b, Form f, float x, float y, float r) { return {b, f, {x - r, y - r}, {x + r, y + r}, {x, y}}; }
++Part pill(PadButton b, float x, float y, float half_w, float half_h) {
++    return {b, Form::Pill, {x - half_w, y - half_h}, {x + half_w, y + half_h}, {x, y}};
++}
++Part boxed(PadButton b, Form f, float x0, float y0, float x1, float y1, float anchor_y) {
++    return {b, f, {x0, y0}, {x1, y1}, {(x0 + x1) * 0.5f, anchor_y}};
++}
++// One arm of a D-pad centred on (x, y).
++Part arm(PadButton b, float x, float y, float length, float half) {
++    switch (b) {
++    case PadButton::DPadUp: return {b, Form::DPad, {x - half, y - length}, {x + half, y - half}, {x, y - length * 0.62f}};
++    case PadButton::DPadDown: return {b, Form::DPad, {x - half, y + half}, {x + half, y + length}, {x, y + length * 0.62f}};
++    case PadButton::DPadLeft: return {b, Form::DPad, {x - length, y - half}, {x - half, y + half}, {x - length * 0.62f, y}};
++    default: return {b, Form::DPad, {x + half, y - half}, {x + length, y + half}, {x + length * 0.62f, y}};
++    }
++}
++void add_dpad(std::vector<Part> &parts, float x, float y, float length, float half) {
++    for (const PadButton b : {PadButton::DPadUp, PadButton::DPadDown, PadButton::DPadLeft, PadButton::DPadRight})
++        parts.push_back(arm(b, x, y, length, half));
++}
++void add_face(std::vector<Part> &parts, float x, float y, float offset, float r) {
++    parts.push_back(round_part(PadButton::North, Form::Face, x, y - offset, r));
++    parts.push_back(round_part(PadButton::West, Form::Face, x - offset, y, r));
++    parts.push_back(round_part(PadButton::East, Form::Face, x + offset, y, r));
++    parts.push_back(round_part(PadButton::South, Form::Face, x, y + offset, r));
++}
++
++// A curve of the body's outline, from where the last one ended.
++struct Curve {
++    ImVec2 c1, c2, to;
++};
++Curve straight(ImVec2 from, ImVec2 to) {
++    return {{from.x + (to.x - from.x) / 3.0f, from.y + (to.y - from.y) / 3.0f},
++            {from.x + (to.x - from.x) * 2.0f / 3.0f, from.y + (to.y - from.y) * 2.0f / 3.0f}, to};
++}
++
++struct PadLayout {
++    float w{}, h{};
++    // A drawn pad: its body's outline, and the lines of the drawing, each a
++    // count of points then the points, a count of 0 at the end.
++    Traced body{};
++    const std::int16_t *lines{};
++    const std::int16_t *icons{};  // the lines on its small middle buttons, if drawn
++    float line_width{};
++    // Else a pad of shapes: the body's curves from `start`, its D-pad's middle.
++    ImVec2 start;
++    std::vector<Curve> outline;
++    ImVec2 dpad;
++    float dpad_half{};
++    std::vector<Part> parts;
++    ImVec2 guide;  // the system button: drawn, never a control's (none at radius 0)
++    float guide_r{};
++    ImVec2 screen_min, screen_max;  // a Steam Deck's screen and trackpads
++    std::vector<std::pair<ImVec2, ImVec2>> trackpads;
++    // The labels above and below the pad: their middle, and the room between
++    // what sticks out there (left and right), in units. A row wider than its
++    // room goes outside the pad.
++    float top_row{3.4f}, top_from{30.0f}, top_to{70.0f};
++    float bottom_row{61.0f}, bottom_from{30.0f}, bottom_to{70.0f};
++};
++
++// A pad held in two hands, traced from Xelu's drawings (pad_art.inc): an
++// Xbox pad, which Nintendo pads share (the same offset sticks; not the Xbox
++// icons on the middle buttons), or a DualSense. The buttons the drawings lack are drawn in where they would be:
++// the back paddles on the grips, an Xbox pad's touchpad between its D-pad
++// and right stick, a DualSense's mic button under its PS button.
++PadLayout gamepad(input::PadKind kind) {
++    PadLayout l;
++    l.w = 100.0f;
++    if (kind == input::PadKind::PlayStation) {
++        l.h = kPs5Height;
++        l.body = traced(kPs5Body);
++        l.lines = kPs5Lines;
++        l.line_width = kPs5Line;
++        l.parts = {shaped(PadButton::LeftTrigger, Form::Trigger, traced(kPs5_lt)),
++                   shaped(PadButton::RightTrigger, Form::Trigger, traced(kPs5_rt)),
++                   shaped(PadButton::LeftShoulder, Form::Shoulder, traced(kPs5_lb)),
++                   shaped(PadButton::RightShoulder, Form::Shoulder, traced(kPs5_rb)),
++                   shaped(PadButton::Back, Form::Pill, traced(kPs5_back)),
++                   shaped(PadButton::Start, Form::Pill, traced(kPs5_start)),
++                   labelled(shaped(PadButton::Touchpad, Form::Touchpad, traced(kPs5_touchpad)), Side::Top),
++                   shaped(PadButton::LeftStick, Form::Stick, traced(kPs5_ls)),
++                   shaped(PadButton::RightStick, Form::Stick, traced(kPs5_rs)),
++                   shaped(PadButton::DPadUp, Form::DPad, traced(kPs5_up)),
++                   shaped(PadButton::DPadDown, Form::DPad, traced(kPs5_down)),
++                   shaped(PadButton::DPadLeft, Form::DPad, traced(kPs5_left)),
++                   shaped(PadButton::DPadRight, Form::DPad, traced(kPs5_right)),
++                   shaped(PadButton::South, Form::Face, traced(kPs5_south)),
++                   shaped(PadButton::East, Form::Face, traced(kPs5_east)),
++                   shaped(PadButton::West, Form::Face, traced(kPs5_west)),
++                   shaped(PadButton::North, Form::Face, traced(kPs5_north)),
++                   labelled(pill(PadButton::Misc, 50.3f, 43.6f, 1.7f, 0.75f), Side::Bottom),
++                   boxed(PadButton::LeftPaddle1, Form::Paddle, 5, 44, 14, 47.5f, 45.75f),
++                   boxed(PadButton::LeftPaddle2, Form::Paddle, 8, 50, 17, 53.5f, 51.75f),
++                   boxed(PadButton::RightPaddle1, Form::Paddle, 86, 44, 95, 47.5f, 45.75f),
++                   boxed(PadButton::RightPaddle2, Form::Paddle, 83, 50, 92, 53.5f, 51.75f)};
++        l.guide = {50.3f, 39.7f};
++        l.guide_r = 1.5f;
++        l.top_from = 26.5f;
++        l.top_to = 73.5f;
++        l.bottom_row = 52.5f;
++        l.bottom_from = 21.0f;
++        l.bottom_to = 79.0f;
++    } else {
++        l.h = kXboxHeight;
++        l.body = traced(kXboxBody);
++        l.lines = kXboxLines;
++        l.icons = kind == input::PadKind::Nintendo ? nullptr : kXboxIcons;
++        l.line_width = kXboxLine;
++        l.parts = {shaped(PadButton::LeftTrigger, Form::Trigger, traced(kXbox_lt)),
++                   shaped(PadButton::RightTrigger, Form::Trigger, traced(kXbox_rt)),
++                   shaped(PadButton::LeftShoulder, Form::Shoulder, traced(kXbox_lb)),
++                   shaped(PadButton::RightShoulder, Form::Shoulder, traced(kXbox_rb)),
++                   labelled(shaped(PadButton::Back, Form::Pill, traced(kXbox_back)), Side::Top),
++                   labelled(shaped(PadButton::Start, Form::Pill, traced(kXbox_start)), Side::Top),
++                   labelled(shaped(PadButton::Misc, Form::Pill, traced(kXbox_misc)), Side::Bottom),
++                   shaped(PadButton::LeftStick, Form::Stick, traced(kXbox_ls)),
++                   shaped(PadButton::RightStick, Form::Stick, traced(kXbox_rs)),
++                   shaped(PadButton::DPadUp, Form::DPad, traced(kXbox_up)),
++                   shaped(PadButton::DPadDown, Form::DPad, traced(kXbox_down)),
++                   shaped(PadButton::DPadLeft, Form::DPad, traced(kXbox_left)),
++                   shaped(PadButton::DPadRight, Form::DPad, traced(kXbox_right)),
++                   shaped(PadButton::South, Form::Face, traced(kXbox_south)),
++                   shaped(PadButton::East, Form::Face, traced(kXbox_east)),
++                   shaped(PadButton::West, Form::Face, traced(kXbox_west)),
++                   shaped(PadButton::North, Form::Face, traced(kXbox_north)),
++                   labelled(boxed(PadButton::Touchpad, Form::Touchpad, 47.7f, 41.2f, 54.7f, 45.7f, 43.45f), Side::Bottom),
++                   boxed(PadButton::LeftPaddle1, Form::Paddle, 6, 48, 15, 51.5f, 49.75f),
++                   boxed(PadButton::LeftPaddle2, Form::Paddle, 9, 54, 18, 57.5f, 55.75f),
++                   boxed(PadButton::RightPaddle1, Form::Paddle, 85, 48, 94, 51.5f, 49.75f),
++                   boxed(PadButton::RightPaddle2, Form::Paddle, 82, 54, 91, 57.5f, 55.75f)};
++        l.top_from = 26.5f;
++        l.top_to = 73.5f;
++        l.bottom_row = 59.5f;
++        l.bottom_from = 29.0f;
++        l.bottom_to = 71.0f;
++    }
++    return l;
++}
++
++// A Steam Deck: wide, its screen between the hands, four grip buttons.
++PadLayout steam_deck() {
++    PadLayout l;
++    l.w = 100.0f;
++    l.h = 54.0f;
++    l.start = {50.0f, 10.0f};
++    l.outline = {straight({50, 10}, {90, 10}),  {{96, 10}, {100, 14}, {100, 20}}, straight({100, 20}, {100, 38}),
++                 {{100, 48}, {95, 52}, {88, 52}}, {{82, 52}, {78, 48}, {73, 45}},   straight({73, 45}, {27, 45}),
++                 {{22, 48}, {18, 52}, {12, 52}},  {{5, 52}, {0, 48}, {0, 38}},      straight({0, 38}, {0, 20}),
++                 {{0, 14}, {4, 10}, {10, 10}},    straight({10, 10}, {50, 10})};
++    l.screen_min = {28.0f, 13.0f};
++    l.screen_max = {72.0f, 42.0f};
++    l.trackpads = {{{12.0f, 28.0f}, {25.0f, 41.0f}}, {{75.0f, 28.0f}, {88.0f, 41.0f}}};
++    l.parts = {boxed(PadButton::LeftTrigger, Form::Trigger, 6, 0, 18, 8, 2.6f),
++               boxed(PadButton::RightTrigger, Form::Trigger, 82, 0, 94, 8, 2.6f),
++               boxed(PadButton::LeftShoulder, Form::Shoulder, 4, 5, 24, 13, 7.5f),
++               boxed(PadButton::RightShoulder, Form::Shoulder, 76, 5, 96, 13, 7.5f),
++               boxed(PadButton::LeftPaddle1, Form::Paddle, 2.5f, 39.5f, 9.5f, 43.0f, 41.25f),
++               boxed(PadButton::LeftPaddle2, Form::Paddle, 4.5f, 45.0f, 11.5f, 48.5f, 46.75f),
++               boxed(PadButton::RightPaddle1, Form::Paddle, 90.5f, 39.5f, 97.5f, 43.0f, 41.25f),
++               boxed(PadButton::RightPaddle2, Form::Paddle, 88.5f, 45.0f, 95.5f, 48.5f, 46.75f)};
++    l.dpad = {8.5f, 21.0f};
++    l.dpad_half = 1.6f;
++    add_dpad(l.parts, 8.5f, 21.0f, 4.4f, 1.6f);
++    add_face(l.parts, 91.5f, 21.0f, 4.3f, 2.2f);
++    l.parts.push_back(round_part(PadButton::LeftStick, Form::Stick, 20.0f, 18.0f, 4.3f));
++    l.parts.push_back(round_part(PadButton::RightStick, Form::Stick, 80.0f, 18.0f, 4.3f));
++    l.parts.push_back(pill(PadButton::Back, 25.0f, 12.0f, 1.5f, 0.9f));
++    l.parts.push_back(pill(PadButton::Start, 75.0f, 12.0f, 1.5f, 0.9f));
++    l.parts.push_back(pill(PadButton::Misc, 81.0f, 47.0f, 1.6f, 0.9f));
++    l.parts.push_back(boxed(PadButton::Touchpad, Form::Touchpad, 75, 28, 88, 41, 34.5f));
++    l.guide = {19.0f, 47.0f};
++    l.guide_r = 1.4f;
++    return l;
++}
++
++bool optional_button(PadButton b) {
++    switch (b) {
++    case PadButton::Misc:
++    case PadButton::Touchpad:
++    case PadButton::RightPaddle1:
++    case PadButton::LeftPaddle1:
++    case PadButton::RightPaddle2:
++    case PadButton::LeftPaddle2: return true;
++    default: return false;
++    }
++}
++
++bool behind_body(Form f) { return f == Form::Trigger || f == Form::Shoulder; }
++
++bool held_on(SDL_Gamepad *pad, PadButton b) {
++    if (pad == nullptr) return false;
++    if (b == PadButton::LeftTrigger || b == PadButton::RightTrigger) {
++        const SDL_GamepadAxis axis = b == PadButton::LeftTrigger ? SDL_GAMEPAD_AXIS_LEFT_TRIGGER : SDL_GAMEPAD_AXIS_RIGHT_TRIGGER;
++        return static_cast<float>(SDL_GetGamepadAxis(pad, axis)) / 32767.0f > settings::current().trigger;
++    }
++    const SDL_GamepadButton sdl = input::to_sdl(b);
++    return sdl != SDL_GAMEPAD_BUTTON_INVALID && SDL_GetGamepadButton(pad, sdl);
++}
++
++void arrow(ImDrawList *draw, ImVec2 c, float s, int direction, ImU32 ink) {
++    switch (direction) {
++    case 0: draw->AddTriangleFilled({c.x, c.y - s}, {c.x + s, c.y + s * 0.7f}, {c.x - s, c.y + s * 0.7f}, ink); break;
++    case 1: draw->AddTriangleFilled({c.x, c.y + s}, {c.x - s, c.y - s * 0.7f}, {c.x + s, c.y - s * 0.7f}, ink); break;
++    case 2: draw->AddTriangleFilled({c.x - s, c.y}, {c.x + s * 0.7f, c.y - s}, {c.x + s * 0.7f, c.y + s}, ink); break;
++    default: draw->AddTriangleFilled({c.x + s, c.y}, {c.x - s * 0.7f, c.y + s}, {c.x - s * 0.7f, c.y - s}, ink); break;
++    }
++}
++
++void draw_part(ImDrawList *draw, const Part &part, ImVec2 origin, float k, Look look, input::PadKind kind,
++               float text_size, float stroke) {
++    look.line = std::max(look.line, stroke);
++    const auto at = [&](ImVec2 p) { return ImVec2{origin.x + p.x * k, origin.y + p.y * k}; };
++    const ImVec2 min = at(part.min), max = at(part.max), anchor = at(part.anchor);
++    const ImVec2 centre{(min.x + max.x) * 0.5f, (min.y + max.y) * 0.5f};
++    const char *name = input::pad_button_name(kind, part.button);
++    switch (part.form) {
++    case Form::Face: {
++        const float r = (max.x - min.x) * 0.5f;
++        draw->AddCircleFilled(centre, r, look.fill);
++        draw->AddCircle(centre, r, look.edge, 0, look.line);
++        input::FaceButton face{};
++        if (input::face_of(part.button, face)) face_glyph(draw, centre, r, kind, face, look.ink);
++        break;
++    }
++    case Form::Stick: {
++        const float r = (max.x - min.x) * 0.5f;
++        draw->AddCircleFilled(centre, r, faded(colors::kText, 0.05f));
++        draw->AddCircle(centre, r, colors::kTextDim, 0, stroke);
++        const float cap = r * 0.72f;
++        draw->AddCircleFilled(centre, cap, look.fill);
++        draw->AddCircle(centre, cap, look.edge, 0, look.line);
++        if (text_size >= 7.0f) centred(draw, centre, std::min(text_size, std::round(cap * 0.9f)), look.ink, name);
++        break;
++    }
++    case Form::DPad: {
++        draw->AddRectFilled(min, max, look.fill, k * 0.6f);
++        draw->AddRect(min, max, look.edge, k * 0.6f, 0, look.line);
++        // An arrow pointing out from the middle.
++        arrow(draw, anchor, std::min(max.x - min.x, max.y - min.y) * 0.28f, input::dpad_direction(part.button), look.ink);
++        break;
++    }
++    case Form::Pill: {
++        const float rounding = std::min(max.x - min.x, max.y - min.y) * 0.5f;
++        draw->AddRectFilled(min, max, look.fill, rounding);
++        draw->AddRect(min, max, look.edge, rounding, 0, look.line);
++        break;
++    }
++    case Form::Shoulder:
++    case Form::Trigger:
++    case Form::Touchpad:
++    case Form::Paddle: {
++        const float rounding = k * (part.form == Form::Trigger ? 3.0f : part.form == Form::Paddle ? 1.2f : 2.2f);
++        const ImDrawFlags corners = part.form == Form::Shoulder || part.form == Form::Trigger
++                                        ? ImDrawFlags_RoundCornersTop
++                                        : ImDrawFlags_RoundCornersAll;
++        draw->AddRectFilled(min, max, look.fill, rounding, corners);
++        draw->AddRect(min, max, look.edge, rounding, corners, look.line);
++        if (part.form != Form::Touchpad && text_size >= 7.0f) centred(draw, anchor, text_size, look.ink, name);
++        break;
++    }
++    }
++}
++
++// A traced shape in pixels.
++std::vector<ImVec2> traced_points(const Traced &shape, ImVec2 origin, float k) {
++    std::vector<ImVec2> points;
++    points.reserve(shape.count / 2u);
++    for (std::size_t i = 0; i + 1 < shape.count; i += 2)
++        points.push_back({origin.x + shape.data[i] * 0.1f * k, origin.y + shape.data[i + 1] * 0.1f * k});
++    return points;
++}
++
++// The lines of a drawing, round at their ends so they meet cleanly.
++void draw_lines(ImDrawList *draw, const std::int16_t *lines, ImVec2 origin, float k, ImU32 ink, float thickness) {
++    std::vector<ImVec2> points;
++    for (const std::int16_t *at = lines; *at > 0; at += 1 + *at * 2) {
++        const int n = *at;
++        points.clear();
++        for (int i = 0; i < n; ++i)
++            points.push_back({origin.x + at[1 + i * 2] * 0.1f * k, origin.y + at[2 + i * 2] * 0.1f * k});
++        draw->AddPolyline(points.data(), n, ink, ImDrawFlags_None, thickness);
++        if (thickness > 1.5f) {
++            draw->AddCircleFilled(points.front(), thickness * 0.5f, ink, 8);
++            draw->AddCircleFilled(points.back(), thickness * 0.5f, ink, 8);
++        }
++    }
++}
++
++// A traced button: its fill under the drawing's lines, then what goes over
++// them (its outline when focused or held, its symbol, arrow or name).
++void fill_traced(ImDrawList *draw, const Part &part, ImVec2 origin, float k, const Look &look) {
++    const std::vector<ImVec2> points = traced_points(part.shape, origin, k);
++    draw->AddConcavePolyFilled(points.data(), static_cast<int>(points.size()), look.fill);
++}
++void mark_traced(ImDrawList *draw, const Part &part, ImVec2 origin, float k, const Look &look, bool outlined,
++                 input::PadKind kind, float text_size) {
++    const auto at = [&](ImVec2 p) { return ImVec2{origin.x + p.x * k, origin.y + p.y * k}; };
++    const ImVec2 min = at(part.min), max = at(part.max), centre = at(part.anchor);
++    if (outlined) {
++        const std::vector<ImVec2> points = traced_points(part.shape, origin, k);
++        draw->AddPolyline(points.data(), static_cast<int>(points.size()), look.edge, ImDrawFlags_Closed, look.line);
++    }
++    const char *name = input::pad_button_name(kind, part.button);
++    switch (part.form) {
++    case Form::Face: {
++        input::FaceButton face{};
++        if (input::face_of(part.button, face)) face_glyph(draw, centre, (max.x - min.x) * 0.47f, kind, face, look.ink);
++        break;
++    }
++    case Form::DPad:
++        arrow(draw, centre, std::min(max.x - min.x, max.y - min.y) * 0.2f, input::dpad_direction(part.button), look.ink);
++        break;
++    case Form::Stick:
++        if (text_size >= 7.0f)
++            centred(draw, {centre.x, centre.y + (max.y - min.y) * 0.1f},
++                    std::min(text_size, std::round((max.x - min.x) * 0.22f)), look.ink, name);
++        break;
++    case Form::Shoulder:
++    case Form::Trigger:
++        if (text_size >= 7.0f) centred(draw, centre, std::min(text_size, std::round((max.y - min.y) * 0.62f)), look.ink, name);
++        break;
++    case Form::Pill:
++        // A Nintendo pad's −, + and Capture on the drawing's buttons.
++        if (kind == input::PadKind::Nintendo) {
++            const float r = std::min(max.x - min.x, max.y - min.y) * 0.24f;
++            const float t = std::max(1.0f, r * 0.35f);
++            if (part.button == PadButton::Misc) {
++                draw->AddCircle(centre, r * 0.8f, look.ink, 0, t);
++            } else {
++                draw->AddLine({centre.x - r, centre.y}, {centre.x + r, centre.y}, look.ink, t);
++                if (part.button == PadButton::Start) draw->AddLine({centre.x, centre.y - r}, {centre.x, centre.y + r}, look.ink, t);
++            }
++        }
++        break;
++    default: break;
++    }
++}
++
++// The body's outline in pixels: the curves, flattened.
++std::vector<ImVec2> outline(ImDrawList *draw, const PadLayout &l, ImVec2 origin, float k) {
++    const auto at = [&](ImVec2 p) { return ImVec2{origin.x + p.x * k, origin.y + p.y * k}; };
++    draw->PathClear();
++    draw->PathLineTo(at(l.start));
++    for (const Curve &c : l.outline) draw->PathBezierCubicCurveTo(at(c.c1), at(c.c2), at(c.to), 12);
++    std::vector<ImVec2> points(draw->_Path.begin(), draw->_Path.end());
++    draw->PathClear();
++    if (points.size() > 1u && std::abs(points.front().x - points.back().x) < 0.5f &&
++        std::abs(points.front().y - points.back().y) < 0.5f)
++        points.pop_back();
++    return points;
++}
++
++} // namespace
++
++void pad_picture(const input::PadBindings &bindings, input::PadKind kind, SDL_Gamepad *pad,
++                 const ControlNames &controls, float width, float height) {
++    ImDrawList *draw = ImGui::GetWindowDrawList();
++    const ImVec2 start = ImGui::GetCursorScreenPos();
++    const PadLayout layout = kind == input::PadKind::SteamDeck ? steam_deck() : gamepad(kind);
++
++    // The buttons shown: the usual ones, and the extra ones this pad has or
++    // a control is on.
++    struct Shown {
++        const Part *part;
++        Action action;
++        bool held;
++    };
++    std::vector<Shown> shown;
++    for (const Part &part : layout.parts) {
++        const Action action = input::pad_button_action(bindings, part.button);
++        const bool bound = listed(controls, action);
++        const bool has = pad != nullptr && SDL_GamepadHasButton(pad, input::to_sdl(part.button));
++        const bool own = part.button == PadButton::Touchpad && kind == input::PadKind::PlayStation;
++        if (optional_button(part.button) && !has && !bound && !own) continue;
++        shown.push_back({&part, action, held_on(pad, part.button)});
++    }
++
++    // The two columns of labels, the pad between them, and the rows above
++    // and below it for the buttons in its middle.
++    float size = std::round(font() * 0.82f);
++    float line = std::round(font() * 1.12f);
++    const float gap = std::round(font() * 1.5f);
++    const auto side_of = [&](const Part &part) {
++        if (part.side == Side::Top || part.side == Side::Bottom) return part.side;
++        return part.anchor.x < layout.w * 0.5f ? Side::Left : Side::Right;
++    };
++    // The labels first, for the columns' widths; placed once the pad is.
++    std::vector<Callout> callouts;
++    callouts.reserve(shown.size());
++    for (const Shown &s : shown) {
++        const bool focused = s.action != Action::Count && s.action == controls.focused;
++        const bool bound = listed(controls, s.action);
++        Callout c;
++        c.side = side_of(*s.part);
++        c.text = name_of(controls, s.action);
++        // A button the picture cannot name on itself is named in its label.
++        if (s.part->form == Form::Pill || s.part->form == Form::Touchpad)
++            c.before = input::pad_button_name(kind, s.part->button);
++        c.ink = focused ? colors::kAccentBright : s.held ? colors::kHeading : bound ? colors::kText : colors::kTextFaint;
++        c.wire = focused ? colors::kAccent : faded(colors::kTextFaint, s.held ? 1.0f : 0.55f);
++        c.wire_width = focused ? std::max(1.5f, px(2.0f)) : std::max(1.0f, px(1.0f));
++        callouts.push_back(c);
++    }
++    std::size_t left_n = 0u, right_n = 0u;
++    for (const Callout &c : callouts) {
++        if (c.side == Side::Left) ++left_n;
++        else if (c.side == Side::Right) ++right_n;
++    }
++    // A short space packs the columns' lines closer, and their text smaller.
++    if (const std::size_t n = std::max(left_n, right_n); height > 0.0f && n > 0u) {
++        line = std::min(line, std::floor(height / static_cast<float>(n)));
++        size = std::max(8.0f, std::min(size, std::round(line * 0.8f)));
++    }
++    float left_w = 0.0f, right_w = 0.0f, top_w = 0.0f, bottom_w = 0.0f;
++    for (const Callout &c : callouts) {
++        const float w = callout_width(c, size);
++        if (c.side == Side::Left) left_w = std::max(left_w, w);
++        else if (c.side == Side::Right) right_w = std::max(right_w, w);
++        else (c.side == Side::Top ? top_w : bottom_w) += w + gap * 0.6f;
++    }
++    left_w = std::min(left_w, width * 0.28f);
++    right_w = std::min(right_w, width * 0.28f);
++    // The pad as large as the room allows; a row of labels too wide for the
++    // room between what sticks out of the pad goes outside it, a line more.
++    const auto body_width = [&](float room_h) {
++        float w = std::min(width - left_w - right_w - gap * 2.0f, std::round(font() * 28.0f));
++        if (room_h > 0.0f) w = std::min(w, room_h / layout.h * layout.w);
++        return std::max(w, std::round(font() * 7.0f));
++    };
++    float body_w = body_width(height);
++    const bool top_out = top_w > (layout.top_to - layout.top_from) * body_w / layout.w;
++    const bool bottom_out = bottom_w > (layout.bottom_to - layout.bottom_from) * body_w / layout.w;
++    const float top_band = top_out ? line : 0.0f, bottom_band = bottom_out ? line : 0.0f;
++    if (top_out || bottom_out) body_w = body_width(height > 0.0f ? std::max(0.0f, height - top_band - bottom_band) : 0.0f);
++    const float k = body_w / layout.w;
++    const float body_h = layout.h * k;
++    const float labels_h = static_cast<float>(std::max(left_n, right_n)) * line;
++    const float total_h = std::max(top_band + body_h + bottom_band, labels_h);
++    const float total_w = left_w + gap + body_w + gap + right_w;
++    const float x0 = start.x + std::max(0.0f, std::round((width - total_w) * 0.5f));
++    const ImVec2 origin{x0 + left_w + gap,
++                        start.y + top_band + std::round((total_h - top_band - body_h - bottom_band) * 0.5f)};
++    const auto at = [&](ImVec2 p) { return ImVec2{origin.x + p.x * k, origin.y + p.y * k}; };
++    for (std::size_t i = 0; i < shown.size(); ++i) callouts[i].anchor = at(shown[i].part->anchor);
++
++    std::vector<Callout *> left, right;
++    for (Callout &c : callouts)
++        if (!c.row()) (c.left() ? left : right).push_back(&c);
++    const float top = start.y + line * 0.5f, bottom = start.y + total_h - line * 0.5f;
++    spread(left, top, bottom, line);
++    spread(right, top, bottom, line);
++    // A row's labels over (or under) their buttons, side by side, the group
++    // centred on its buttons.
++    for (const Side side : {Side::Top, Side::Bottom}) {
++        std::vector<Callout *> row;
++        for (Callout &c : callouts)
++            if (c.side == side) row.push_back(&c);
++        if (row.empty()) continue;
++        std::sort(row.begin(), row.end(), [](const Callout *a, const Callout *b) { return a->anchor.x < b->anchor.x; });
++        const float y = side == Side::Top ? (top_out ? origin.y - std::round(line * 0.6f) : origin.y + layout.top_row * k)
++                                          : (bottom_out ? origin.y + body_h + std::round(line * 0.6f)
++                                                        : origin.y + layout.bottom_row * k);
++        float right_edge = -FLT_MAX, anchors = 0.0f, middles = 0.0f;
++        for (Callout *c : row) {
++            const float half = callout_width(*c, size) * 0.5f;
++            c->x = std::max(c->anchor.x, right_edge + gap * 0.6f + half);
++            c->y = y;
++            right_edge = c->x + half;
++            anchors += c->anchor.x;
++            middles += c->x;
++        }
++        const float shift = (anchors - middles) / static_cast<float>(row.size());
++        for (Callout *c : row) c->x = std::round(c->x + shift);
++    }
++    const float left_end = origin.x - gap, right_start = origin.x + body_w + gap;
++    const float left_elbow = origin.x - gap * 0.35f, right_elbow = origin.x + body_w + gap * 0.35f;
++    const float wire_left = left_end + px(6.0f), wire_right = right_start - px(6.0f);
++
++    const float text_size = std::round(std::min(font() * 0.62f, k * 3.4f));
++    const auto look_for = [&](const Shown &s) {
++        return look_of(listed(controls, s.action), s.action != Action::Count && s.action == controls.focused, s.held,
++                       controls.waiting);
++    };
++
++    if (layout.body.data != nullptr) {
++        // A drawn pad: the body, the lines to the buttons under everything
++        // else, the buttons' fills, the drawing's lines over them, then
++        // what goes on the buttons and the focused button's line on top.
++        const std::vector<ImVec2> body = traced_points(layout.body, origin, k);
++        draw->AddConcavePolyFilled(body.data(), static_cast<int>(body.size()), opaque(colors::kPanel));
++        draw->AddConcavePolyFilled(body.data(), static_cast<int>(body.size()), faded(colors::kText, 0.07f));
++        wires(draw, callouts, wire_left, wire_right, left_elbow, right_elbow, false);
++        for (const Shown &s : shown) {
++            if (s.part->shape.data != nullptr) fill_traced(draw, *s.part, origin, k, look_for(s));
++            else draw_part(draw, *s.part, origin, k, look_for(s), kind, text_size, std::max(1.0f, layout.line_width * k * 0.7f));
++        }
++        draw_lines(draw, layout.lines, origin, k, colors::kTextDim, std::max(1.0f, layout.line_width * k));
++        if (layout.icons != nullptr)
++            draw_lines(draw, layout.icons, origin, k, colors::kTextDim, std::max(1.0f, layout.line_width * k * 0.8f));
++        if (layout.guide_r > 0.0f)
++            draw->AddCircle(at(layout.guide), layout.guide_r * k, colors::kTextDim, 0, std::max(1.0f, layout.line_width * k));
++        for (const Shown &s : shown) {
++            if (s.part->shape.data == nullptr) continue;
++            const bool focused = s.action != Action::Count && s.action == controls.focused;
++            mark_traced(draw, *s.part, origin, k, look_for(s), focused || s.held, kind, text_size);
++        }
++        wires(draw, callouts, wire_left, wire_right, left_elbow, right_elbow, true);
++        labels(draw, callouts, size, left_end, right_start, left_w, right_w);
++        ImGui::Dummy({width, total_h + px(6.0f)});
++        return;
++    }
++
++    // A pad of shapes, its lines as heavy as a drawn pad's: the triggers and
++    // shoulders, behind the body, with their lines.
++    const float stroke = std::max(1.0f, 0.46f * k);
++    std::vector<Callout> behind, front;
++    for (std::size_t i = 0; i < shown.size(); ++i)
++        (behind_body(shown[i].part->form) ? behind : front).push_back(callouts[i]);
++    wires(draw, behind, wire_left, wire_right, left_elbow, right_elbow, false);
++    wires(draw, behind, wire_left, wire_right, left_elbow, right_elbow, true);
++    for (const Shown &s : shown)
++        if (behind_body(s.part->form)) draw_part(draw, *s.part, origin, k, look_for(s), kind, text_size, stroke);
++
++    // The body.
++    const std::vector<ImVec2> body = outline(draw, layout, origin, k);
++    draw->AddConcavePolyFilled(body.data(), static_cast<int>(body.size()), opaque(colors::kPanel));
++    draw->AddConcavePolyFilled(body.data(), static_cast<int>(body.size()), faded(colors::kText, 0.07f));
++    draw->AddPolyline(body.data(), static_cast<int>(body.size()), colors::kTextDim, ImDrawFlags_Closed, stroke);
++    if (layout.screen_max.x > layout.screen_min.x) {
++        // The screen in its bezel.
++        const ImVec2 bezel{k * 1.3f, k * 1.3f};
++        draw->AddRect({at(layout.screen_min).x - bezel.x, at(layout.screen_min).y - bezel.y},
++                      {at(layout.screen_max).x + bezel.x, at(layout.screen_max).y + bezel.y}, colors::kTextDim, k * 2.0f,
++                      0, stroke);
++        draw->AddRectFilled(at(layout.screen_min), at(layout.screen_max), faded(colors::kBackdrop, 1.0f), k * 0.8f);
++        draw->AddRect(at(layout.screen_min), at(layout.screen_max), colors::kTextDim, k * 0.8f, 0, stroke * 0.6f);
++    }
++    for (const auto &[a, b] : layout.trackpads) {
++        draw->AddRect(at(a), at(b), colors::kTextDim, k * 2.0f, 0, stroke);
++        const ImVec2 inset{k * 1.2f, k * 1.2f};
++        draw->AddRect({at(a).x + inset.x, at(a).y + inset.y}, {at(b).x - inset.x, at(b).y - inset.y},
++                      faded(colors::kTextFaint, 0.6f), k * 1.2f, 0, std::max(1.0f, stroke * 0.5f));
++    }
++    if (layout.guide_r > 0.0f) {
++        draw->AddCircleFilled(at(layout.guide), layout.guide_r * k, faded(colors::kText, 0.1f));
++        draw->AddCircle(at(layout.guide), layout.guide_r * k, colors::kTextDim, 0, stroke);
++    }
++    if (layout.dpad_half > 0.0f) {
++        const float h = layout.dpad_half * k;
++        const ImVec2 c = at(layout.dpad);
++        draw->AddRectFilled({c.x - h, c.y - h}, {c.x + h, c.y + h}, faded(colors::kText, 0.16f));
++    }
++
++    // The lines to the buttons on the body, then the buttons over them.
++    wires(draw, front, wire_left, wire_right, left_elbow, right_elbow, false);
++    for (const Shown &s : shown)
++        if (!behind_body(s.part->form)) draw_part(draw, *s.part, origin, k, look_for(s), kind, text_size, stroke);
++    wires(draw, front, wire_left, wire_right, left_elbow, right_elbow, true);
++    labels(draw, callouts, size, left_end, right_start, left_w, right_w);
++    ImGui::Dummy({width, total_h + px(6.0f)});
++}
++
++// --- The keyboard and mouse ---------------------------------------------------
++
++namespace {
++
++// A key of the picture, in key widths.
++struct Key {
++    std::uint16_t usage;  // its position, as SDL's scancodes number them
++    float x, y, w, h;
++    const char *legend;
++    int arrow;  // an arrow key's direction (input::dpad_direction's), else -1
++};
++
++#ifdef _WIN32
++constexpr const char *kSuper = "Win";
++#else
++constexpr const char *kSuper = "Super";
++#endif
++
++// The main block, the function row, and the keys between it and the
++// keypad: 18.25 key widths across.
++std::vector<Key> main_keys() {
++    std::vector<Key> keys;
++    const auto row = [&](float y, float x, std::initializer_list<std::pair<std::uint16_t, const char *>> list,
++                         float w = 1.0f) {
++        for (const auto &[usage, legend] : list) {
++            keys.push_back({usage, x, y, w, 1.0f, legend, -1});
++            x += w;
++        }
++        return x;
++    };
++    const auto key = [&](std::uint16_t usage, float x, float y, float w, const char *legend, int arrow = -1) {
++        keys.push_back({usage, x, y, w, 1.0f, legend, arrow});
++    };
++    key(41, 0.0f, 0.0f, 1.0f, "Esc");
++    row(0.0f, 2.0f, {{58, "F1"}, {59, "F2"}, {60, "F3"}, {61, "F4"}});
++    row(0.0f, 6.5f, {{62, "F5"}, {63, "F6"}, {64, "F7"}, {65, "F8"}});
++    row(0.0f, 11.0f, {{66, "F9"}, {67, "F10"}, {68, "F11"}, {69, "F12"}});
++    row(0.0f, 15.25f, {{70, "PrtSc"}, {71, "ScrLk"}, {72, "Pause"}});
++
++    float x = row(1.25f, 0.0f,
++                  {{53, "`"}, {30, "1"}, {31, "2"}, {32, "3"}, {33, "4"}, {34, "5"}, {35, "6"}, {36, "7"}, {37, "8"},
++                   {38, "9"}, {39, "0"}, {45, "-"}, {46, "="}});
++    key(42, x, 1.25f, 2.0f, "Bksp");
++    key(43, 0.0f, 2.25f, 1.5f, "Tab");
++    x = row(2.25f, 1.5f,
++            {{20, "Q"}, {26, "W"}, {8, "E"}, {21, "R"}, {23, "T"}, {28, "Y"}, {24, "U"}, {12, "I"}, {18, "O"}, {19, "P"},
++             {47, "["}, {48, "]"}});
++    key(49, x, 2.25f, 1.5f, "\\");
++    key(57, 0.0f, 3.25f, 1.75f, "Caps");
++    x = row(3.25f, 1.75f,
++            {{4, "A"}, {22, "S"}, {7, "D"}, {9, "F"}, {10, "G"}, {11, "H"}, {13, "J"}, {14, "K"}, {15, "L"}, {51, ";"},
++             {52, "'"}});
++    key(40, x, 3.25f, 2.25f, "Enter");
++    key(225, 0.0f, 4.25f, 2.25f, "Shift");
++    x = row(4.25f, 2.25f,
++            {{29, "Z"}, {27, "X"}, {6, "C"}, {25, "V"}, {5, "B"}, {17, "N"}, {16, "M"}, {54, ","}, {55, "."}, {56, "/"}});
++    key(229, x, 4.25f, 2.75f, "Shift");
++    x = row(5.25f, 0.0f, {{224, "Ctrl"}, {227, kSuper}, {226, "Alt"}}, 1.25f);
++    key(44, x, 5.25f, 6.25f, "");
++    row(5.25f, x + 6.25f, {{230, "Alt"}, {231, kSuper}, {101, "Menu"}, {228, "Ctrl"}}, 1.25f);
++
++    row(1.25f, 15.25f, {{73, "Ins"}, {74, "Home"}, {75, "PgUp"}});
++    row(2.25f, 15.25f, {{76, "Del"}, {77, "End"}, {78, "PgDn"}});
++    key(82, 16.25f, 4.25f, 1.0f, "", 0);
++    key(80, 15.25f, 5.25f, 1.0f, "", 2);
++    key(81, 16.25f, 5.25f, 1.0f, "", 1);
++    key(79, 17.25f, 5.25f, 1.0f, "", 3);
++    return keys;
++}
++
++// The keypad, from 18.5 key widths.
++std::vector<Key> keypad_keys() {
++    return {{83, 18.5f, 1.25f, 1, 1, "Num", -1},  {84, 19.5f, 1.25f, 1, 1, "/", -1},     {85, 20.5f, 1.25f, 1, 1, "*", -1},
++            {86, 21.5f, 1.25f, 1, 1, "-", -1},    {95, 18.5f, 2.25f, 1, 1, "7", -1},     {96, 19.5f, 2.25f, 1, 1, "8", -1},
++            {97, 20.5f, 2.25f, 1, 1, "9", -1},    {87, 21.5f, 2.25f, 1, 2, "+", -1},     {92, 18.5f, 3.25f, 1, 1, "4", -1},
++            {93, 19.5f, 3.25f, 1, 1, "5", -1},    {94, 20.5f, 3.25f, 1, 1, "6", -1},     {89, 18.5f, 4.25f, 1, 1, "1", -1},
++            {90, 19.5f, 4.25f, 1, 1, "2", -1},    {91, 20.5f, 4.25f, 1, 1, "3", -1},     {88, 21.5f, 4.25f, 1, 2, "Enter", -1},
++            {98, 18.5f, 5.25f, 2, 1, "0", -1},    {99, 20.5f, 5.25f, 1, 1, ".", -1}};
++}
++
++bool keypad_usage(int usage) { return usage >= 83 && usage <= 99; }
++
++// The control's name on a key: whole if it fits, else its first word, else
++// smaller; nothing if even that does not fit.
++void key_tag(ImDrawList *draw, ImVec2 centre, float room, float size, ImU32 ink, const std::string &name) {
++    std::string tag = name;
++    if (width_of(tag, size) > room) {
++        if (const auto space = tag.find(' '); space != std::string::npos) tag.erase(space);
++    }
++    if (const int symbol = psp_symbol(tag); symbol >= 0) {
++        draw_symbol(draw, centre, std::round(size * 0.45f), symbol, ink);
++        return;
++    }
++    float s = size;
++    while (width_of(tag, s) > room && s > size * 0.6f) s -= 1.0f;
++    if (width_of(tag, s) > room || s < 7.0f) return;
++    centred(draw, centre, s, ink, tag.c_str());
++}
++
++} // namespace
++
++void keys_picture(const input::Bindings &bindings, const ControlNames &controls, float width, float height) {
++    ImDrawList *draw = ImGui::GetWindowDrawList();
++    const ImVec2 start = ImGui::GetCursorScreenPos();
++
++    // What each key and mouse button presses: the first control the page
++    // lists that has it.
++    std::vector<Action> on_key(input::kKeyPositions, Action::Count);
++    std::array<Action, 8> on_mouse{};  // 1-5 the buttons, 6 wheel up, 7 down
++    on_mouse.fill(Action::Count);
++    bool keypad = false;
++    for (std::size_t i = 0; i < input::kActions; ++i) {
++        const auto action = static_cast<Action>(i);
++        if (!listed(controls, action)) continue;
++        for (const input::Binding b : bindings[i]) {
++            if (const int position = input::key_position(b); position >= 0) {
++                if (on_key[static_cast<std::size_t>(position)] == Action::Count) on_key[static_cast<std::size_t>(position)] = action;
++                keypad = keypad || keypad_usage(position);
++            } else if (const int button = input::mouse_button_of(b); button != 0) {
++                if (on_mouse[static_cast<std::size_t>(button)] == Action::Count) on_mouse[static_cast<std::size_t>(button)] = action;
++            } else if (const int wheel = input::wheel_of(b); wheel != 0) {
++                const std::size_t slot = wheel > 0 ? 6u : 7u;
++                if (on_mouse[slot] == Action::Count) on_mouse[slot] = action;
++            }
++        }
++    }
++    std::vector<Key> keys = main_keys();
++    if (keypad) {
++        const std::vector<Key> more = keypad_keys();
++        keys.insert(keys.end(), more.begin(), more.end());
++    }
++    const float across = keypad ? 22.5f : 18.25f;
++
++    int key_count = 0;
++    const bool *held_keys = SDL_GetKeyboardState(&key_count);
++    float mouse_x = 0.0f, mouse_y = 0.0f;
++    const SDL_MouseButtonFlags held_mouse = SDL_GetMouseState(&mouse_x, &mouse_y);
++
++    // The mouse's labels: its button's name, then the control.
++    static const char *const kMouseNames[] = {"", "Mouse Left", "Mouse Middle", "Mouse Right", "Mouse 4", "Mouse 5",
++                                              "Wheel Up", "Wheel Down"};
++    const auto mouse_labels_width = [&](float at) {
++        float w = 0.0f;
++        for (std::size_t slot = 1; slot < on_mouse.size(); ++slot)
++            w = std::max(w, width_of(std::string(kMouseNames[slot]) + "  ", at) + label_width(name_of(controls, on_mouse[slot]), at));
++        return w;
++    };
++
++    // Sizes: a key width from the panel's width, smaller to fit `height`.
++    // The mouse goes under the keyboard, or beside it in a short space where
++    // that leaves the keys larger.
++    float size = std::round(font() * 0.78f);
++    float line = std::round(font() * 1.08f);
++    const float gap = std::round(font() * 1.1f);
++    constexpr int kMouseRows = 7;
++    constexpr float kRows = 6.25f;        // the keyboard's height in keys
++    constexpr float kMouseBeside = 4.4f;  // the mouse and its gap beside it, in keys
++    const float largest = std::round(font() * 2.6f);
++    float u = std::min(width / across, largest);
++    bool beside = false;
++    if (height > 0.0f) {
++        const float under = std::min(u, (height - gap - static_cast<float>(kMouseRows) * line) / kRows);
++        const float side = std::min({largest, height / kRows,
++                                     (width - gap * 1.6f - mouse_labels_width(size)) / (across + kMouseBeside)});
++        beside = side > under;
++        u = beside ? side : std::max(under, std::round(font() * 1.2f));
++    }
++    u = std::floor(u);
++    const float kb_w = across * u;
++    if (beside) {
++        line = std::min(line, std::floor(kRows * u / static_cast<float>(kMouseRows)));
++        size = std::max(8.0f, std::min(size, std::round(line * 0.8f)));
++    }
++    const float whole_w = beside ? kb_w + kMouseBeside * u + gap * 1.6f + mouse_labels_width(size) : kb_w;
++    const ImVec2 origin{start.x + std::max(0.0f, std::round((width - whole_w) * 0.5f)), start.y};
++    const float inset = std::max(1.0f, std::round(u * 0.06f));
++    const float rounding = std::round(u * 0.12f);
++    const float legend_size = std::max(8.0f, std::round(u * 0.3f));
++    const float tag_size = std::max(8.0f, std::round(std::min(u * 0.34f, font() * 0.72f)));
++
++    for (const Key &key : keys) {
++        const Action action = on_key[key.usage];
++        const bool held = held_keys != nullptr && key.usage < key_count && held_keys[key.usage];
++        const bool focused = action != Action::Count && action == controls.focused;
++        const Look look = look_of(action != Action::Count, focused, held, controls.waiting);
++        const ImVec2 min{origin.x + key.x * u + inset, origin.y + key.y * u + inset};
++        const ImVec2 max{origin.x + (key.x + key.w) * u - inset, origin.y + (key.y + key.h) * u - inset};
++        draw->AddRectFilled(min, max, look.fill, rounding);
++        draw->AddRect(min, max, look.edge, rounding, 0, look.line);
++        const ImU32 legend_ink = action != Action::Count ? faded(look.ink, 0.75f) : look.ink;
++        if (key.arrow >= 0) {
++            const float s = u * 0.13f;
++            const ImVec2 c{min.x + u * 0.22f, min.y + u * 0.24f};
++            switch (key.arrow) {
++            case 0: draw->AddTriangleFilled({c.x, c.y - s}, {c.x + s, c.y + s * 0.7f}, {c.x - s, c.y + s * 0.7f}, legend_ink); break;
++            case 1: draw->AddTriangleFilled({c.x, c.y + s}, {c.x - s, c.y - s * 0.7f}, {c.x + s, c.y - s * 0.7f}, legend_ink); break;
++            case 2: draw->AddTriangleFilled({c.x - s, c.y}, {c.x + s * 0.7f, c.y - s}, {c.x + s * 0.7f, c.y + s}, legend_ink); break;
++            default: draw->AddTriangleFilled({c.x + s, c.y}, {c.x - s * 0.7f, c.y + s}, {c.x - s * 0.7f, c.y - s}, legend_ink); break;
++            }
++        } else if (key.legend[0] != '\0') {
++            draw->AddText(ImGui::GetFont(), legend_size, {std::round(min.x + u * 0.1f), std::round(min.y + u * 0.05f)},
++                          legend_ink, key.legend);
++        }
++        if (action != Action::Count)
++            key_tag(draw, {(min.x + max.x) * 0.5f, max.y - u * 0.3f}, max.x - min.x - u * 0.12f, tag_size, look.ink,
++                    name_of(controls, action));
++    }
++
++    // The mouse, under the keyboard's left or beside it, its buttons named
++    // on its right.
++    const float mouse_top = beside ? origin.y : origin.y + kRows * u + gap;
++    const float rows_h = static_cast<float>(kMouseRows) * line;
++    const float mw = beside ? std::round(kRows * u * 0.9f / 1.6f) : std::round(std::max(u * 2.7f, font() * 4.0f));
++    const float mh = beside ? std::round(mw * 1.6f) : std::round(std::max(mw * 1.6f, rows_h * 0.9f));
++    const float block_h = beside ? kRows * u : std::max(mh, rows_h);
++    const float mouse_left = beside ? origin.x + kb_w + std::round(u * 0.9f) : origin.x + std::round(u * 0.9f);
++    const ImVec2 m0{mouse_left, mouse_top + std::round((block_h - mh) * 0.5f)};
++    const ImVec2 m1{m0.x + mw, m0.y + mh};
++    const float body_round = mw * 0.46f;
++    const float split = m0.y + mh * 0.42f;
++    const float mid = (m0.x + m1.x) * 0.5f;
++    const float seam = std::max(1.0f, px(2.0f));
++    struct MousePart {
++        int slot;  // on_mouse's index
++        ImVec2 min, max;
++        ImDrawFlags corners;
++        float rounding;
++        ImVec2 anchor;
++        bool held;
++    };
++    const float wheel_w = std::round(mw * 0.16f), wheel_h = std::round(mh * 0.2f);
++    const float wheel_top = m0.y + mh * 0.1f;
++    const auto mouse_held = [&](int button) { return (held_mouse & SDL_BUTTON_MASK(button)) != 0u; };
++    const float side_w = std::round(mw * 0.12f), side_h = std::round(mh * 0.11f);
++    const MousePart parts[] = {
++        {1, m0, {mid - seam, split}, ImDrawFlags_RoundCornersTopLeft, body_round, {m0.x + mw * 0.22f, m0.y + mh * 0.2f}, mouse_held(1)},
++        {3, {mid + seam, m0.y}, {m1.x, split}, ImDrawFlags_RoundCornersTopRight, body_round, {m1.x - mw * 0.22f, m0.y + mh * 0.2f}, mouse_held(3)},
++        {2, {mid - wheel_w * 0.5f, wheel_top}, {mid + wheel_w * 0.5f, wheel_top + wheel_h}, ImDrawFlags_RoundCornersAll,
++         wheel_w * 0.5f, {mid, wheel_top + wheel_h * 0.5f}, mouse_held(2)},
++        {6, {mid - wheel_w * 0.5f, wheel_top - wheel_h * 0.32f}, {mid + wheel_w * 0.5f, wheel_top - seam},
++         ImDrawFlags_RoundCornersTop, wheel_w * 0.5f, {mid, wheel_top - wheel_h * 0.16f}, false},
++        {7, {mid - wheel_w * 0.5f, wheel_top + wheel_h + seam}, {mid + wheel_w * 0.5f, wheel_top + wheel_h * 1.32f},
++         ImDrawFlags_RoundCornersBottom, wheel_w * 0.5f, {mid, wheel_top + wheel_h * 1.16f}, false},
++        {5, {m0.x - side_w * 0.5f, m0.y + mh * 0.47f}, {m0.x + side_w * 0.5f, m0.y + mh * 0.47f + side_h},
++         ImDrawFlags_RoundCornersAll, side_w * 0.4f, {m0.x, m0.y + mh * 0.47f + side_h * 0.5f}, mouse_held(5)},
++        {4, {m0.x - side_w * 0.5f, m0.y + mh * 0.6f}, {m0.x + side_w * 0.5f, m0.y + mh * 0.6f + side_h},
++         ImDrawFlags_RoundCornersAll, side_w * 0.4f, {m0.x, m0.y + mh * 0.6f + side_h * 0.5f}, mouse_held(4)},
++    };
++    std::vector<Callout> callouts;
++    std::vector<Callout *> column;
++    for (const MousePart &p : parts) {
++        const Action action = on_mouse[static_cast<std::size_t>(p.slot)];
++        const bool focused = action != Action::Count && action == controls.focused;
++        Callout c;
++        c.anchor = p.anchor;
++        c.side = Side::Right;
++        c.text = name_of(controls, action);
++        c.before = kMouseNames[p.slot];
++        c.ink = focused ? colors::kAccentBright : p.held ? colors::kHeading : action != Action::Count ? colors::kText : colors::kTextFaint;
++        c.wire = focused ? colors::kAccent : faded(colors::kTextFaint, p.held ? 1.0f : 0.55f);
++        c.wire_width = focused ? std::max(1.5f, px(2.0f)) : std::max(1.0f, px(1.0f));
++        callouts.push_back(c);
++    }
++    for (Callout &c : callouts) column.push_back(&c);
++    spread(column, mouse_top + line * 0.5f, mouse_top + block_h - line * 0.5f, line);
++    const float label_x = m1.x + gap * 1.6f;
++    const float right_w = std::max(0.0f, start.x + width - label_x);
++
++    draw->AddRectFilled(m0, m1, opaque(colors::kPanel), body_round);
++    draw->AddRectFilled(m0, m1, faded(colors::kText, 0.07f), body_round);
++    draw->AddRect(m0, m1, colors::kTextDim, body_round, 0, std::max(1.0f, px(1.5f)));
++    wires(draw, callouts, 0.0f, label_x - px(6.0f), 0.0f, m1.x + gap * 0.5f, false);
++    for (std::size_t i = 0; i < std::size(parts); ++i) {
++        const MousePart &p = parts[i];
++        const Action action = on_mouse[static_cast<std::size_t>(p.slot)];
++        const Look look = look_of(action != Action::Count, action != Action::Count && action == controls.focused, p.held,
++                                  controls.waiting);
++        draw->AddRectFilled(p.min, p.max, look.fill, p.rounding, p.corners);
++        draw->AddRect(p.min, p.max, look.edge, p.rounding, p.corners, look.line);
++    }
++    wires(draw, callouts, 0.0f, label_x - px(6.0f), 0.0f, m1.x + gap * 0.5f, true);
++    labels(draw, callouts, size, 0.0f, label_x, 0.0f, right_w);
++    ImGui::Dummy({width, mouse_top + block_h - start.y + px(6.0f)});
++}
++
++} // namespace portablekit::ui::look
+diff --git a/host/ui/binding_pictures.hpp b/host/ui/binding_pictures.hpp
+new file mode 100644
+index 0000000..9591e63
+--- /dev/null
++++ b/host/ui/binding_pictures.hpp
+@@ -0,0 +1,42 @@
++#pragma once
++
++#include "input/bindings.hpp"
++#include "input/button_prompts.hpp"
++#include "input/pad_bindings.hpp"
++
++#include <array>
++#include <string>
++
++struct SDL_Gamepad;
++
++// The pictures beside Controls > Gamepad buttons and Keys and mouse buttons:
++// the gamepad, or the keyboard and mouse, with what each button or key
++// presses. The focused row's buttons are lit, and so is what the player
++// holds, so a button can be found by pressing it. Drawn with the menu's
++// colours from its text size; no images.
++namespace portablekit::ui::look {
++
++// What the pictures say about the game's controls.
++struct ControlNames {
++    // A short name for each control the page lists ("×", "Dodge", "Move
++    // forward"); empty for one it does not, whose buttons show as free.
++    std::array<std::string, input::kActions> names;
++    // The focused row's control, lit; Count for none.
++    input::Action focused{input::Action::Count};
++    // The focused row waits for a button or key: its own blink.
++    bool waiting{};
++};
++
++// The pad of `kind` as `bindings` (with the switches over it, as the rows
++// show them) puts the controls on its buttons, drawn at the cursor across
++// `width` and at most `height` tall. The buttons `pad` holds light up, and
++// the back paddles, touchpad and extra button are drawn when `pad` has
++// them or a control is on them.
++void pad_picture(const input::PadBindings &bindings, input::PadKind kind, SDL_Gamepad *pad,
++                 const ControlNames &controls, float width, float height);
++
++// The keyboard and the mouse with the controls on their keys and buttons,
++// drawn the same way; the keypad only when a control is on it.
++void keys_picture(const input::Bindings &bindings, const ControlNames &controls, float width, float height);
++
++} // namespace portablekit::ui::look
+diff --git a/host/ui/menu.cpp b/host/ui/menu.cpp
+index 82be58f..24b204e 100644
+--- a/host/ui/menu.cpp
++++ b/host/ui/menu.cpp
+@@ -4,6 +4,7 @@
+ 
+ #include "../profile.hpp"
+ #include "ui/ui.hpp"
++#include "ui/binding_pictures.hpp"
+ 
+ #include "ui/font_menu.hpp"
+ #include "ui/input_script.hpp"
+@@ -247,6 +248,10 @@ private:
+     // Controls' two pages of their own, false while closed.
+     bool gamepad_buttons();
+     bool key_bindings();
++    // The pad, or the keyboard and mouse, with what their buttons press, for
++    // a row whose key is one of the two pictures'; false for any other.
++    bool binding_picture(const std::string &key, float width, float height);
++    bool rows_picture(float width, float height);
+     void tilt_controls();
+     void network();
+     void network_status();
+@@ -308,6 +313,7 @@ private:
+     bool key_page_open_{};         // the Controls page shows Keys and mouse buttons
+     bool focus_key_row_{};         // back from it: the row that opened it
+     bool page_opened_{};           // one of them opened: its first row focused at its first frame
++    input::Action picture_focus_{input::Action::Count};  // the control of their focused row, lit in the picture
+ };
+ 
+ bool Menu::sub_screen_open() const {
+@@ -387,6 +393,10 @@ void Menu::classic_frame() {
+     const std::vector<const char *> tabs = tab_names();
+     const bool switched = tab_bar(tabs.data(), static_cast<int>(tabs.size()), tab_) || first_frame_;
+     first_frame_ = false;
++    {
++        const ImVec2 room = ImGui::GetContentRegionAvail();
++        if (rows_picture(room.x, std::round(room.y * 0.4f))) ImGui::Dummy({0.0f, std::round(Layer::get().font_size() * 0.4f)});
++    }
+     begin_content();
+     if (switched) {
+         focus_next_row();
+@@ -850,8 +860,66 @@ bool pad_row_listed(input::Action action) {
+     return true;
+ }
+ 
++// Whether Keys and mouse buttons lists a row for `action`: every control but
++// the tilt for a game without it, the extra buttons the port does not read
++// and the combos the game does not name.
++bool key_row_listed(input::Action action) {
++    if (action == input::Action::Jump && portablekit::game().tilt == nullptr) return false;
++    if (const std::uint32_t extra = input::extra_bit(action);
++        extra != 0u && (portablekit::active_extra_buttons() & extra) == 0u)
++        return false;
++    if (input::combo_index(action) >= 0) return portablekit::combo_control(action) != nullptr;
++    return true;
++}
++
++// A control's name in the pictures: its row's name without what follows in
++// brackets ("Dodge", "×", "L2").
++std::string short_label(input::Action action) {
++    std::string label = control_label(action);
++    if (const std::size_t cut = label.find(" ("); cut != std::string::npos) label.erase(cut);
++    while (!label.empty() && label.back() == ' ') label.pop_back();
++    return label;
++}
++
++// The rows' keys (RowOptions::key) that show the two pictures.
++constexpr const char *kPadPicture = "input.pad_buttons";
++constexpr const char *kKeysPicture = "input.keys";
++
+ } // namespace
+ 
++bool Menu::binding_picture(const std::string &key, float width, float height) {
++    const bool pad = key == kPadPicture;
++    if (!pad && key != kKeysPicture) return false;
++    const settings::Settings &s = settings::current();
++    look::ControlNames controls;
++    for (std::size_t i = 0; i < input::kActions; ++i) {
++        const auto action = static_cast<input::Action>(i);
++        if (pad ? pad_row_listed(action) : key_row_listed(action)) controls.names[i] = short_label(action);
++    }
++    // The page's focused row, or the one waiting for a button; none on the
++    // Controls page, whose row opens it.
++    const bool open = pad ? pad_page_open_ : key_page_open_;
++    const std::optional<input::Action> &waiting = pad ? pad_binding_ : binding_;
++    controls.focused = !open ? input::Action::Count : waiting ? *waiting : picture_focus_;
++    controls.waiting = open && waiting.has_value();
++    if (pad) {
++        const bool cross_confirms = portablekit::game().confirm_button == 1u;
++        SDL_Gamepad *gamepad = Layer::get().attached() ? Layer::get().menu_gamepad() : nullptr;
++        look::pad_picture(input::with_switches(s.pad_buttons, s.confirm_south != cross_confirms, s.swap_triggers),
++                          menu_pad_kind(), gamepad, controls, width, height);
++    } else {
++        look::keys_picture(s.bindings, controls, width, height);
++    }
++    return true;
++}
++
++// Without the side panel, the open Gamepad buttons or Keys and mouse
++// buttons page has its picture above its rows, where scrolling leaves it.
++bool Menu::rows_picture(float width, float height) {
++    if (tab_ != 2 || (!pad_page_open_ && !key_page_open_)) return false;
++    return binding_picture(pad_page_open_ ? kPadPicture : kKeysPicture, width, height);
++}
++
+ // Controls > Gamepad buttons, a page of its own: each control on any button
+ // of the pad. The rows show the buttons with Confirm button and Swap
+ // shoulders and triggers over them, which is what the game gets;
+@@ -872,6 +940,7 @@ bool Menu::gamepad_buttons() {
+         focus_next_row();
+     }
+     section("Gamepad buttons");
++    picture_focus_ = input::Action::Count;
+     const bool cross_confirms = portablekit::game().confirm_button == 1u;
+     const std::uint32_t extras = portablekit::active_extra_buttons();
+     const bool off = portablekit::env_set("NO_PAD_BUTTONS");
+@@ -911,7 +980,8 @@ bool Menu::gamepad_buttons() {
+     const RowOptions o{off, off ? "Set by " + portablekit::env_name("NO_PAD_BUTTONS") : std::string(),
+                        "Press a gamepad button to put this control on it. A button no control has is added "
+                        "(two at most); one another control has trades places with this control's. Its own button, "
+-                       "or Esc, leaves it as it is; pressed again, a second button is removed."};
++                       "or Esc, leaves it as it is; pressed again, a second button is removed.",
++                       kPadPicture};
+     // The PSP's buttons first, then the D-pad, the extra buttons and the moves.
+     static constexpr input::Action kOrder[] = {
+         input::Action::Cross, input::Action::Circle, input::Action::Square, input::Action::Triangle,
+@@ -930,11 +1000,13 @@ bool Menu::gamepad_buttons() {
+         if (pad_binding_ == action) value = "Press a button on the gamepad";
+         else if (pad_refusal_.row == action && ImGui::GetTime() - pad_refusal_.when < 3.0)
+             value = "The only button of " + control_label(pad_refusal_.other);
+-        if (value_row(control_label(action).c_str(), value, o) && !pad_binding_ && !off) {
++        const std::string label = control_label(action);
++        if (value_row(label.c_str(), value, o) && !pad_binding_ && !off) {
+             pad_binding_ = action;
+             pad_refusal_ = {};
+             layer.begin_pad_capture();
+         }
++        if (layer.focused_label() == label) picture_focus_ = action;
+     };
+     // The keyboard rows below have the same names.
+     ImGui::PushID("gamepad buttons");
+@@ -942,7 +1014,7 @@ bool Menu::gamepad_buttons() {
+     for (std::size_t i = 0; i < input::kCombos; ++i) row(input::combo_action(i));
+     if (button_row("Default buttons",
+                    {off, {}, "Every control back on its usual button, Confirm button and Swap shoulders and triggers "
+-                             "included."})) {
++                             "included.", kPadPicture})) {
+         const settings::Settings &d = settings::defaults();
+         s.pad_buttons = d.pad_buttons;
+         if (settings::overridden_by("input.confirm").empty()) s.confirm_south = d.confirm_south;
+@@ -969,6 +1041,7 @@ bool Menu::key_bindings() {
+         focus_next_row();
+     }
+     section("Keys and mouse buttons");
++    picture_focus_ = input::Action::Count;
+     if (binding_) {
+         if (const auto pressed = layer.take_captured_binding()) {
+             if (*pressed != input::kNone) {
+@@ -982,38 +1055,33 @@ bool Menu::key_bindings() {
+     }
+     for (std::size_t i = 0; i < input::kActions; ++i) {
+         const auto action = static_cast<input::Action>(i);
+-        if (action == input::Action::Jump && portablekit::game().tilt == nullptr) continue;
+-        // The extra buttons only for a port that reads them.
+-        if (const std::uint32_t extra = input::extra_bit(action);
+-            extra != 0u && (portablekit::active_extra_buttons() & extra) == 0u)
+-            continue;
+-        // The combos the game names, under their own names.
+-        const ComboControl *combo = portablekit::combo_control(action);
+-        if (input::combo_index(action) >= 0 && combo == nullptr) continue;
++        if (!key_row_listed(action)) continue;
+         std::string value = input::format(s.bindings[i]);
+         if (binding_ == action) value = "Press a key or a mouse button";
+         else if (value.empty()) value = "None";
+         const RowOptions o{false, {},
+                            "Press a key or a mouse button, or turn the mouse wheel, to add it, or one it has "
+                            "already to remove it; Esc cancels. A key taken from another control leaves that one. "
+-                           "A notch of the wheel is a short press."};
++                           "A notch of the wheel is a short press.",
++                           kKeysPicture};
+         const std::string label = control_label(action);
+         if (value_row(label.c_str(), value, o) && !binding_) {
+             binding_ = action;
+             layer.begin_binding_capture();
+         }
++        if (layer.focused_label() == label) picture_focus_ = action;
+     }
+     info_row("Esc", "This menu");
+     info_row("F3", "Performance overlay");
+ 
+     ImGui::Dummy({0.0f, font_gap()});
+-    if (button_row("Default keys", {false, {}, "Every control back on its usual key and mouse button."})) {
++    if (button_row("Default keys", {false, {}, "Every control back on its usual key and mouse button.", kKeysPicture})) {
+         s.bindings = settings::defaults().bindings;
+         settings::save();
+     }
+     if (button_row("Use the classic keyboard layout",
+                    {false, {}, "The keys of earlier versions, for play without a mouse: I J K L move, Z X A S are "
+-                               "the face buttons, Q and W are L and R."})) {
++                               "the face buttons, Q and W are L and R.", kKeysPicture})) {
+         // The game's combos keep their keys, but for those the layout uses.
+         input::Bindings classic = input::classic_bindings();
+         std::array<bool, input::kActions> kept{};
+@@ -1354,7 +1422,7 @@ void Menu::controls() {
+         }
+         if (value_row("Gamepad buttons", usual ? "Default" : "Changed",
+                       {false, off ? "Set by " + portablekit::env_name("NO_PAD_BUTTONS") : std::string(),
+-                       "Put each control on any button of the gamepad, the back paddles too."})) {
++                       "Put each control on any button of the gamepad, the back paddles too.", kPadPicture})) {
+             pad_page_open_ = true;
+             page_opened_ = true;
+             ImGui::SetScrollY(0.0f);
+@@ -1430,7 +1498,7 @@ void Menu::controls() {
+         focus_key_row_ = false;
+     }
+     if (value_row("Keys and mouse buttons", s.bindings == settings::defaults().bindings ? "Default" : "Changed",
+-                  {false, {}, "Put each control on any key or mouse button."})) {
++                  {false, {}, "Put each control on any key or mouse button.", kKeysPicture})) {
+         key_page_open_ = true;
+         page_opened_ = true;
+         ImGui::SetScrollY(0.0f);
+@@ -2715,8 +2783,14 @@ void Menu::settings_screen() {
+                                          : width - margin * 2.0f + look::px(24.0f);
+     const float description_height = pane_shown_ ? 0.0f : std::round(font * 2.6f);
+     const float body_height = footer_top - body_top - font * 0.5f - description_height;
+-    ImGui::SetCursorScreenPos({rows_left, body_top});
+-    ImGui::BeginChild("content", {rows_width, body_height}, ImGuiChildFlags_NavFlattened,
++    float picture_height = 0.0f;
++    if (!pane_shown_) {
++        ImGui::SetCursorScreenPos({margin, body_top});
++        if (rows_picture(width - margin * 2.0f, std::round(body_height * 0.4f)))
++            picture_height = ImGui::GetCursorScreenPos().y - body_top + std::round(font * 0.4f);
++    }
++    ImGui::SetCursorScreenPos({rows_left, body_top + picture_height});
++    ImGui::BeginChild("content", {rows_width, body_height - picture_height}, ImGuiChildFlags_NavFlattened,
+                       ImGuiWindowFlags_NoBackground);
+     if (switched) {
+         focus_next_row();
+@@ -2795,7 +2869,9 @@ void Menu::side_panel(float width) {
+             ImGui::PopFont();
+         }
+         ImGui::Dummy({0.0f, std::round(font * 0.9f)});
+-        if (look::preview(layer.focused_key(), renderer(), width)) ImGui::Dummy({0.0f, std::round(font * 0.6f)});
++        const float room = panel_bottom - ImGui::GetCursorScreenPos().y - std::round(font * 0.6f);
++        if (binding_picture(layer.focused_key(), width, room) || look::preview(layer.focused_key(), renderer(), width))
++            ImGui::Dummy({0.0f, std::round(font * 0.6f)});
+     }
+     // The page's card stays at the panel's bottom while the focus moves from
+     // row to row, and goes below a preview only when one reaches down to it.
+diff --git a/host/ui/menu_look.cpp b/host/ui/menu_look.cpp
+index c3c244d..c0cddd3 100644
+--- a/host/ui/menu_look.cpp
++++ b/host/ui/menu_look.cpp
+@@ -210,12 +210,7 @@ void face_button(ImDrawList *draw, ImVec2 c, float r, input::PadKind kind, input
+     const ImU32 ink = lit ? colors::kHeading : colors::kTextDim;
+     draw->AddCircleFilled(c, r, disc);
+     draw->AddCircle(c, r, lit ? colors::kHeading : colors::kTextFaint, 0, std::max(1.0f, px(1.0f)));
+-    switch (kind) {
+-    case input::PadKind::Xbox:
+-    case input::PadKind::SteamDeck: letter(draw, c, r, xbox_letter(face), ink); break;
+-    case input::PadKind::Nintendo: letter(draw, c, r, nintendo_letter(face), ink); break;
+-    default: shape(draw, c, r, shape_at(face), ink); break;
+-    }
++    face_glyph(draw, c, r, kind, face, ink);
+ }
+ 
+ // --- The paused frame ------------------------------------------------------------
+@@ -1491,6 +1486,15 @@ void diamond(ImDrawList *draw, ImVec2 c, float r, ImU32 colour) {
+     draw->AddQuadFilled({c.x, c.y - r}, {c.x + r, c.y}, {c.x, c.y + r}, {c.x - r, c.y}, colour);
+ }
+ 
++void face_glyph(ImDrawList *draw, ImVec2 c, float r, input::PadKind kind, input::FaceButton face, ImU32 ink) {
++    switch (kind) {
++    case input::PadKind::Xbox:
++    case input::PadKind::SteamDeck: letter(draw, c, r, xbox_letter(face), ink); break;
++    case input::PadKind::Nintendo: letter(draw, c, r, nintendo_letter(face), ink); break;
++    default: shape(draw, c, r, shape_at(face), ink); break;
++    }
++}
++
+ bool preview(const std::string &key, gpu::VulkanRenderer &renderer, float width) {
+     if (key == "input.dead_zone") return stick(renderer, width);
+     if (key == "input.stick_square") return diagonals(renderer, width);
+diff --git a/host/ui/menu_look.hpp b/host/ui/menu_look.hpp
+index 5564f05..e1a3229 100644
+--- a/host/ui/menu_look.hpp
++++ b/host/ui/menu_look.hpp
+@@ -2,6 +2,8 @@
+ 
+ #include "imgui.h"
+ 
++#include "input/button_prompts.hpp"
++
+ #include <string>
+ 
+ namespace portablekit::gpu {
+@@ -29,6 +31,9 @@ void hairline(ImDrawList *draw, ImVec2 from, float width);
+ float cap(ImDrawList *draw, ImVec2 at, const char *text);
+ // A diamond centred on `centre`.
+ void diamond(ImDrawList *draw, ImVec2 centre, float radius, ImU32 colour);
++// What the pad of `kind` prints on its face button at `face` (A, ×, B...),
++// centred on `centre` for a button `radius` large.
++void face_glyph(ImDrawList *draw, ImVec2 centre, float radius, input::PadKind kind, input::FaceButton face, ImU32 ink);
+ 
+ // The preview for the setting under `key` (RowOptions::key), drawn at the
+ // cursor across `width`. False when that setting has none.
+diff --git a/host/ui/pad_art.inc b/host/ui/pad_art.inc
+new file mode 100644
+index 0000000..e2fb774
+--- /dev/null
++++ b/host/ui/pad_art.inc
+@@ -0,0 +1,299 @@
++// Generated by tools/trace_pad_art.py: do not edit by hand.
++// Traced from the Xbox Series and DualSense diagrams of Xelu's FREE
++// Controllers & Keyboard PROMPTS, by Nicolae (XELU) Berbece, public domain
++// (CC0). Points in tenths of a unit; a pad is 100 units wide. Lines (and
++// Icons, the lines on the small middle buttons): each a count of points,
++// then the points; a count of 0 ends them.
++
++// Xbox: 100 x 65.6 units, lines 0.49 wide.
++inline constexpr float kXboxHeight = 65.60f;
++inline constexpr float kXboxLine = 0.486f;
++inline constexpr std::int16_t kXboxBody[] = {
++    226, 0, 239, 1, 247, 7, 259, 44, 266, 60, 294, 58, 308, 59, 320, 62, 348, 78, 652, 78, 680, 62, 692, 59,
++    706, 58, 734, 60, 741, 45, 752, 9, 759, 2, 764, 1, 778, 1, 795, 8, 801, 15, 814, 37, 835, 83, 851, 94,
++    858, 101, 863, 110, 887, 136, 896, 151, 922, 216, 946, 281, 978, 382, 990, 429, 997, 464, 1000, 492, 1000, 521, 997, 549,
++    990, 577, 981, 596, 967, 614, 944, 636, 925, 649, 907, 655, 895, 656, 879, 652, 857, 642, 793, 598, 761, 577, 737, 566,
++    705, 557, 677, 553, 641, 551, 359, 551, 304, 556, 282, 560, 259, 568, 239, 577, 220, 589, 147, 640, 129, 649, 114, 655,
++    100, 656, 84, 653, 71, 647, 56, 636, 33, 614, 22, 600, 10, 577, 3, 549, 0, 521, 1, 481, 6, 446, 18, 395,
++    33, 343, 52, 286, 72, 231, 106, 146, 117, 131, 137, 110, 142, 101, 152, 92, 166, 82, 178, 54, 189, 30, 202, 11,
++    211, 4};
++inline constexpr std::int16_t kXbox_lt[] = {
++    224, 5, 236, 5, 241, 7, 244, 10, 252, 39, 260, 59, 221, 65, 216, 51, 212, 24, 212, 49, 214, 61, 216, 66,
++    197, 70, 172, 79, 188, 43, 202, 19, 210, 10};
++inline constexpr std::int16_t kXbox_rt[] = {
++    766, 5, 776, 5, 785, 7, 791, 11, 796, 16, 808, 36, 828, 79, 805, 71, 785, 66, 788, 51, 788, 26, 785, 48,
++    779, 65, 756, 61, 740, 60, 748, 39, 756, 12, 761, 7};
++inline constexpr std::int16_t kXbox_lb[] = {
++    282, 63, 306, 63, 320, 68, 342, 80, 348, 82, 354, 97, 320, 83, 305, 79, 278, 78, 247, 82, 185, 94, 166, 100,
++    148, 102, 153, 97, 165, 88, 174, 84, 196, 76, 218, 71, 245, 66};
++inline constexpr std::int16_t kXbox_rb[] = {
++    694, 63, 715, 63, 753, 66, 792, 73, 804, 76, 826, 84, 835, 88, 853, 102, 838, 100, 765, 84, 722, 78, 695, 79,
++    680, 83, 646, 97, 652, 82, 658, 80, 680, 68};
++inline constexpr std::int16_t kXbox_back[] = {
++    421, 267, 430, 267, 435, 269, 441, 274, 444, 280, 444, 290, 441, 295, 438, 299, 431, 303, 420, 303, 416, 302, 411, 297,
++    407, 290, 407, 279, 409, 275, 415, 269};
++inline constexpr std::int16_t kXbox_start[] = {
++    570, 267, 580, 267, 585, 269, 591, 274, 594, 281, 594, 288, 592, 293, 586, 300, 580, 303, 568, 302, 560, 296, 557, 291,
++    556, 282, 559, 276, 564, 270};
++inline constexpr std::int16_t kXbox_misc[] = {
++    486, 316, 516, 316, 522, 321, 523, 324, 523, 330, 518, 337, 514, 338, 484, 337, 478, 333, 477, 329, 477, 325, 478, 321,
++    482, 317};
++inline constexpr std::int16_t kXbox_ls[] = {
++    231, 230, 241, 230, 251, 231, 260, 234, 273, 241, 280, 248, 288, 258, 292, 267, 296, 282, 295, 299, 294, 302, 289, 302,
++    289, 314, 288, 321, 280, 336, 270, 347, 264, 351, 258, 354, 244, 358, 228, 358, 221, 357, 212, 353, 203, 347, 195, 340,
++    190, 332, 184, 316, 184, 302, 178, 302, 178, 299, 178, 276, 181, 266, 188, 254, 196, 244, 207, 237, 218, 232};
++inline constexpr std::int16_t kXbox_rs[] = {
++    632, 378, 642, 378, 656, 381, 665, 385, 674, 391, 683, 400, 688, 407, 692, 416, 695, 427, 695, 447, 695, 449, 689, 450,
++    689, 466, 686, 475, 681, 484, 675, 491, 666, 499, 657, 504, 646, 507, 627, 507, 617, 504, 604, 496, 597, 490, 591, 481,
++    585, 466, 584, 451, 579, 450, 578, 449, 577, 434, 579, 421, 585, 407, 591, 400, 596, 394, 607, 386, 617, 381};
++inline constexpr std::int16_t kXbox_up[] = {
++    356, 371, 377, 371, 390, 374, 390, 411, 343, 411, 343, 373};
++inline constexpr std::int16_t kXbox_down[] = {
++    343, 467, 390, 467, 390, 499, 388, 501, 374, 503, 360, 503, 343, 500};
++inline constexpr std::int16_t kXbox_left[] = {
++    334, 416, 337, 416, 337, 463, 300, 466, 297, 461, 293, 446, 293, 432, 296, 420};
++inline constexpr std::int16_t kXbox_right[] = {
++    395, 416, 437, 421, 440, 435, 440, 445, 438, 455, 433, 466, 395, 463};
++inline constexpr std::int16_t kXbox_south[] = {
++    760, 316, 772, 316, 782, 320, 787, 324, 790, 328, 796, 340, 796, 353, 791, 363, 786, 369, 781, 373, 770, 377, 758, 376,
++    747, 371, 738, 360, 736, 349, 736, 339, 742, 327, 751, 319};
++inline constexpr std::int16_t kXbox_east[] = {
++    835, 248, 846, 249, 855, 253, 863, 259, 867, 267, 868, 272, 868, 285, 864, 296, 854, 305, 845, 308, 830, 308, 819, 302,
++    813, 295, 810, 289, 808, 282, 808, 273, 811, 266, 814, 261, 820, 254, 826, 250};
++inline constexpr std::int16_t kXbox_west[] = {
++    691, 254, 703, 254, 712, 258, 721, 266, 727, 277, 727, 290, 724, 297, 714, 309, 704, 314, 690, 314, 682, 311, 672, 302,
++    667, 291, 666, 281, 668, 273, 671, 267, 678, 260, 684, 256};
++inline constexpr std::int16_t kXbox_north[] = {
++    764, 186, 775, 186, 786, 191, 793, 198, 799, 210, 799, 220, 798, 226, 794, 233, 786, 241, 776, 246, 764, 246, 753, 241,
++    745, 234, 742, 230, 740, 223, 740, 211, 744, 199, 749, 194, 754, 190};
++inline constexpr std::int16_t kXboxLines[] = {
++    7, 737, 62, 738, 62, 744, 62, 745, 63, 753, 63, 759, 65, 781, 68, 2, 339, 464, 339, 414, 18, 693, 453, 692,
++    452, 692, 443, 689, 433, 683, 422, 673, 412, 664, 405, 656, 401, 643, 398, 630, 398, 617, 401, 609, 405, 597, 415, 589,
++    424, 585, 432, 582, 443, 581, 453, 580, 454, 6, 169, 82, 166, 85, 163, 86, 150, 96, 146, 100, 145, 104, 10, 340,
++    466, 340, 499, 343, 503, 357, 504, 357, 505, 377, 505, 377, 504, 390, 503, 392, 501, 392, 466, 19, 180, 305, 181, 305,
++    181, 294, 184, 285, 186, 279, 192, 270, 201, 262, 207, 257, 215, 253, 228, 250, 244, 250, 248, 250, 262, 255, 270, 260,
++    281, 271, 284, 276, 290, 290, 291, 304, 293, 305, 2, 341, 465, 392, 465, 3, 392, 464, 392, 415, 393, 414, 17, 675,
++    474, 678, 464, 678, 456, 675, 447, 672, 440, 662, 430, 656, 426, 650, 424, 639, 422, 634, 422, 621, 425, 611, 431, 603,
++    440, 597, 449, 596, 456, 597, 467, 599, 473, 118, 130, 123, 129, 122, 128, 123, 114, 137, 105, 154, 103, 161, 99, 169,
++    94, 184, 75, 229, 58, 277, 56, 279, 54, 288, 53, 290, 34, 345, 34, 348, 27, 368, 21, 394, 19, 397, 18, 405,
++    16, 408, 7, 448, 7, 452, 4, 470, 3, 482, 2, 483, 1, 518, 2, 519, 2, 528, 3, 529, 3, 536, 4, 537,
++    4, 547, 7, 560, 10, 565, 13, 577, 21, 594, 33, 612, 49, 628, 61, 637, 79, 649, 88, 652, 101, 653, 102, 654,
++    115, 652, 127, 648, 139, 641, 142, 640, 224, 584, 238, 576, 258, 566, 272, 561, 296, 555, 316, 553, 316, 552, 330, 551,
++    331, 551, 357, 550, 357, 549, 600, 548, 600, 549, 658, 550, 659, 551, 669, 551, 670, 551, 695, 553, 715, 557, 718, 559,
++    728, 561, 747, 568, 762, 576, 795, 597, 854, 638, 880, 651, 889, 653, 896, 653, 897, 654, 908, 653, 921, 649, 934, 641,
++    951, 628, 967, 611, 977, 598, 986, 581, 992, 563, 992, 560, 995, 550, 996, 539, 996, 539, 997, 519, 998, 519, 998, 494,
++    997, 493, 996, 475, 996, 474, 995, 464, 994, 463, 990, 435, 978, 386, 968, 356, 968, 354, 964, 344, 964, 342, 941, 272,
++    939, 270, 938, 264, 934, 256, 932, 247, 918, 212, 917, 208, 915, 204, 914, 201, 904, 178, 895, 152, 890, 144, 883, 134,
++    872, 123, 871, 122, 870, 123, 18, 179, 306, 181, 314, 185, 328, 188, 334, 195, 342, 201, 348, 210, 354, 215, 357, 226,
++    360, 247, 360, 253, 359, 264, 354, 272, 348, 279, 341, 284, 335, 288, 327, 292, 314, 293, 306, 4, 475, 157, 477, 153,
++    481, 150, 486, 149, 6, 830, 82, 826, 82, 816, 77, 803, 73, 785, 69, 782, 68, 4, 132, 123, 138, 113, 141, 106,
++    145, 104, 6, 527, 157, 534, 164, 539, 175, 539, 192, 536, 199, 535, 201, 16, 262, 61, 262, 57, 257, 45, 250, 21,
++    250, 19, 246, 9, 242, 5, 235, 2, 223, 2, 208, 8, 198, 19, 192, 29, 179, 56, 179, 57, 170, 76, 169, 81,
++    8, 356, 99, 360, 100, 368, 100, 369, 101, 631, 101, 632, 100, 640, 100, 644, 99, 2, 351, 80, 649, 80, 7, 263,
++    62, 279, 61, 280, 60, 306, 60, 322, 65, 343, 78, 351, 80, 4, 495, 153, 492, 153, 488, 152, 487, 149, 5, 262,
++    62, 260, 62, 246, 63, 245, 64, 219, 68, 3, 218, 67, 213, 48, 212, 25, 8, 466, 200, 464, 198, 462, 189, 462,
++    178, 464, 170, 468, 163, 472, 158, 474, 158, 9, 338, 465, 299, 468, 295, 462, 290, 446, 291, 427, 295, 418, 302, 417,
++    303, 416, 338, 413, 10, 467, 201, 469, 206, 480, 217, 486, 220, 498, 223, 508, 222, 520, 218, 528, 211, 532, 207, 534,
++    201, 5, 649, 81, 649, 82, 649, 85, 644, 96, 644, 98, 21, 178, 305, 176, 303, 175, 297, 175, 280, 179, 264, 186,
++    253, 195, 242, 205, 235, 217, 230, 232, 227, 247, 227, 262, 232, 275, 240, 285, 250, 289, 256, 295, 267, 297, 275, 298,
++    296, 297, 297, 297, 302, 293, 305, 15, 737, 61, 745, 40, 747, 30, 754, 9, 759, 4, 766, 2, 776, 2, 786, 5,
++    790, 7, 799, 16, 809, 32, 819, 51, 819, 52, 831, 77, 831, 81, 5, 782, 67, 785, 54, 785, 51, 787, 45, 788,
++    27, 5, 856, 104, 855, 101, 849, 95, 834, 85, 831, 82, 6, 515, 149, 513, 147, 504, 145, 493, 146, 488, 147, 487,
++    149, 27, 855, 105, 843, 104, 836, 103, 832, 101, 829, 101, 825, 100, 822, 100, 819, 98, 816, 98, 812, 97, 805, 96,
++    802, 94, 785, 91, 763, 86, 759, 86, 741, 82, 736, 82, 736, 82, 721, 81, 720, 80, 701, 80, 697, 81, 686, 84,
++    681, 86, 679, 86, 649, 99, 645, 99, 4, 351, 81, 351, 85, 356, 95, 356, 98, 4, 516, 149, 520, 150, 525, 154,
++    526, 156, 8, 340, 412, 340, 374, 342, 371, 356, 368, 377, 368, 389, 370, 392, 372, 392, 412, 4, 340, 412, 341, 413,
++    392, 413, 392, 412, 8, 170, 82, 174, 82, 187, 76, 189, 76, 199, 72, 212, 69, 215, 69, 218, 68, 4, 857, 105,
++    860, 108, 861, 111, 868, 122, 33, 132, 124, 132, 127, 129, 137, 129, 140, 130, 140, 139, 140, 158, 134, 186, 128, 203,
++    125, 234, 117, 248, 115, 252, 114, 256, 114, 267, 111, 273, 111, 274, 111, 724, 111, 725, 111, 732, 111, 733, 112, 747,
++    114, 758, 117, 793, 123, 796, 125, 807, 126, 841, 134, 860, 140, 866, 140, 866, 141, 871, 140, 871, 134, 868, 127, 868,
++    124, 28, 145, 104, 146, 105, 156, 104, 160, 103, 168, 102, 178, 99, 181, 99, 187, 97, 198, 95, 201, 94, 212, 92,
++    223, 89, 227, 89, 230, 88, 237, 86, 241, 86, 249, 84, 253, 84, 258, 82, 263, 82, 270, 81, 279, 81, 280, 80,
++    299, 80, 303, 81, 321, 86, 351, 99, 355, 99, 18, 199, 325, 196, 318, 196, 311, 195, 310, 197, 301, 199, 296, 202,
++    291, 212, 281, 221, 276, 232, 273, 241, 273, 253, 276, 260, 280, 270, 289, 276, 299, 277, 305, 277, 316, 274, 325, 17,
++    694, 454, 689, 473, 681, 489, 672, 498, 665, 502, 652, 508, 640, 509, 640, 510, 622, 508, 608, 502, 602, 498, 594, 490,
++    588, 481, 584, 473, 584, 471, 581, 464, 579, 455, 20, 695, 453, 697, 451, 698, 444, 698, 443, 698, 425, 695, 415, 686,
++    400, 674, 388, 665, 382, 647, 376, 632, 375, 615, 379, 605, 383, 596, 391, 586, 401, 579, 415, 575, 428, 574, 441, 577,
++    452, 579, 454, 3, 515, 149, 508, 153, 504, 153, 11, 393, 465, 434, 468, 437, 465, 439, 460, 442, 447, 441, 427, 440,
++    421, 438, 418, 430, 417, 429, 416, 394, 413, 9, 736, 62, 727, 62, 727, 61, 718, 61, 717, 60, 694, 60, 678, 65,
++    657, 78, 649, 80, 18, 501, 313, 487, 313, 481, 315, 476, 319, 474, 325, 474, 328, 476, 334, 479, 337, 484, 340, 516,
++    340, 520, 338, 524, 334, 525, 331, 525, 322, 524, 319, 519, 315, 513, 313, 501, 313, 42, 393, 363, 377, 359, 356, 359,
++    355, 360, 346, 360, 334, 364, 317, 372, 307, 380, 294, 394, 286, 408, 282, 419, 280, 431, 281, 448, 286, 466, 290, 473,
++    295, 481, 308, 494, 319, 502, 330, 508, 343, 513, 351, 513, 352, 514, 361, 514, 362, 515, 386, 513, 400, 509, 412, 503,
++    426, 493, 437, 481, 446, 467, 450, 453, 452, 435, 451, 435, 451, 425, 450, 424, 449, 417, 442, 400, 435, 389, 421, 377,
++    412, 371, 402, 366, 393, 363, 22, 814, 258, 817, 253, 825, 248, 836, 245, 841, 245, 851, 247, 857, 251, 866, 259, 871,
++    270, 871, 287, 866, 298, 859, 305, 854, 308, 847, 311, 831, 311, 819, 305, 810, 295, 808, 290, 805, 281, 805, 276, 808,
++    264, 814, 258, 18, 578, 305, 576, 306, 568, 305, 564, 303, 556, 296, 553, 287, 553, 282, 556, 274, 565, 266, 572, 264,
++    579, 264, 585, 266, 592, 272, 596, 279, 596, 290, 592, 298, 584, 305, 578, 305, 25, 666, 272, 670, 264, 678, 256, 682,
++    254, 692, 251, 702, 251, 710, 253, 716, 257, 723, 264, 728, 273, 729, 282, 730, 283, 728, 295, 723, 304, 716, 311, 710,
++    314, 706, 316, 699, 316, 698, 316, 686, 315, 678, 311, 669, 302, 666, 296, 663, 285, 666, 272, 19, 406, 275, 414, 267,
++    419, 264, 429, 264, 437, 267, 442, 272, 446, 279, 446, 291, 443, 297, 440, 301, 432, 305, 425, 306, 424, 305, 419, 305,
++    414, 303, 407, 296, 404, 289, 404, 282, 406, 275, 26, 747, 319, 755, 315, 758, 315, 762, 314, 770, 314, 782, 317, 792,
++    326, 797, 335, 799, 346, 798, 347, 797, 357, 794, 363, 788, 371, 783, 374, 775, 378, 760, 379, 753, 377, 747, 374, 738,
++    364, 735, 358, 733, 352, 733, 348, 733, 348, 733, 340, 737, 330, 747, 319, 23, 750, 190, 757, 186, 764, 184, 774, 184,
++    782, 186, 788, 189, 795, 195, 801, 207, 802, 222, 801, 226, 797, 233, 791, 241, 786, 244, 778, 248, 762, 248, 750, 243,
++    743, 236, 740, 231, 737, 222, 737, 211, 739, 204, 742, 198, 750, 190, 0};
++inline constexpr std::int16_t kXboxIcons[] = {
++    6, 426, 279, 426, 277, 415, 277, 414, 279, 414, 285, 416, 287, 6, 487, 326, 487, 331, 489, 333, 512, 333, 513, 332,
++    513, 325, 2, 567, 279, 584, 279, 2, 500, 322, 500, 325, 2, 584, 285, 567, 285, 2, 584, 292, 567, 292, 9, 423,
++    294, 423, 293, 423, 286, 424, 285, 434, 285, 435, 286, 435, 293, 434, 294, 423, 294, 0};
++
++// Ps5: 100 x 58.6 units, lines 0.48 wide.
++inline constexpr float kPs5Height = 58.60f;
++inline constexpr float kPs5Line = 0.484f;
++inline constexpr std::int16_t kPs5Body[] = {
++    200, 0, 220, 1, 234, 4, 242, 7, 252, 16, 257, 25, 261, 36, 264, 75, 336, 69, 437, 65, 590, 66, 664, 69,
++    736, 75, 738, 48, 740, 34, 745, 21, 756, 9, 772, 2, 789, 0, 800, 0, 810, 2, 827, 12, 844, 26, 856, 39,
++    869, 59, 875, 71, 875, 75, 880, 80, 884, 88, 885, 89, 894, 92, 900, 98, 923, 143, 944, 194, 972, 275, 983, 311,
++    993, 357, 998, 387, 1000, 414, 999, 445, 996, 469, 990, 495, 976, 525, 967, 539, 954, 555, 941, 567, 929, 576, 917, 582,
++    902, 585, 893, 585, 873, 582, 860, 579, 849, 573, 837, 561, 769, 474, 756, 462, 748, 459, 739, 456, 726, 456, 719, 464,
++    707, 471, 700, 483, 690, 492, 675, 500, 663, 503, 645, 502, 628, 496, 618, 488, 607, 476, 587, 464, 412, 464, 400, 473,
++    395, 475, 391, 480, 375, 494, 360, 501, 351, 503, 338, 503, 322, 498, 310, 491, 301, 483, 293, 471, 281, 463, 274, 456,
++    261, 456, 244, 462, 232, 474, 162, 563, 150, 574, 137, 580, 126, 583, 101, 586, 77, 579, 63, 570, 45, 554, 26, 529,
++    13, 501, 5, 476, 1, 445, 0, 413, 4, 375, 12, 332, 28, 275, 52, 204, 76, 146, 100, 98, 106, 92, 115, 89,
++    116, 88, 120, 80, 125, 75, 127, 66, 140, 45, 148, 35, 163, 20, 182, 7, 192, 1};
++inline constexpr std::int16_t kPs5_lt[] = {
++    197, 5, 217, 5, 229, 7, 239, 11, 249, 19, 252, 25, 256, 38, 258, 57, 258, 75, 252, 64, 247, 59, 237, 56,
++    227, 55, 203, 55, 179, 57, 155, 63, 130, 72, 138, 56, 154, 35, 175, 16, 187, 9};
++inline constexpr std::int16_t kPs5_rt[] = {
++    783, 5, 806, 6, 816, 10, 830, 20, 850, 40, 863, 58, 870, 72, 853, 66, 821, 57, 797, 55, 774, 55, 754, 58,
++    746, 66, 742, 75, 742, 61, 744, 39, 750, 22, 756, 15, 766, 9};
++inline constexpr std::int16_t kPs5_lb[] = {
++    194, 61, 235, 61, 246, 64, 254, 77, 258, 92, 255, 106, 249, 116, 242, 120, 233, 122, 163, 130, 127, 131, 119, 129,
++    115, 125, 113, 118, 114, 107, 119, 92, 127, 80, 144, 72, 161, 67, 181, 63};
++inline constexpr std::int16_t kPs5_rb[] = {
++    765, 61, 806, 61, 819, 63, 852, 71, 873, 80, 876, 83, 880, 89, 885, 103, 887, 119, 884, 127, 878, 130, 874, 131,
++    837, 130, 767, 122, 754, 118, 750, 115, 745, 106, 743, 100, 743, 87, 746, 77, 754, 65, 757, 63};
++inline constexpr std::int16_t kPs5_back[] = {
++    255, 173, 263, 173, 266, 174, 270, 179, 274, 200, 274, 206, 270, 211, 264, 211, 259, 208, 256, 204, 252, 182, 252, 177,
++    253, 174};
++inline constexpr std::int16_t kPs5_start[] = {
++    737, 173, 745, 173, 747, 174, 748, 178, 748, 185, 745, 201, 742, 207, 738, 210, 730, 211, 726, 206, 727, 195, 730, 180,
++    732, 176};
++inline constexpr std::int16_t kPs5_touchpad[] = {
++    494, 106, 577, 108, 661, 112, 671, 115, 683, 120, 690, 124, 697, 132, 703, 142, 706, 153, 707, 166, 705, 177, 690, 237,
++    679, 282, 674, 294, 669, 302, 657, 315, 642, 324, 622, 329, 378, 329, 364, 326, 351, 320, 343, 315, 332, 303, 328, 296,
++    320, 279, 294, 173, 295, 150, 298, 141, 304, 131, 310, 124, 317, 120, 329, 115, 339, 112, 423, 108};
++inline constexpr std::int16_t kPs5_ls[] = {
++    337, 369, 354, 369, 361, 371, 375, 377, 383, 382, 391, 390, 398, 400, 403, 413, 404, 422, 404, 439, 398, 440, 397, 458,
++    394, 467, 389, 476, 380, 485, 370, 492, 359, 497, 350, 498, 340, 498, 331, 497, 326, 495, 313, 488, 303, 478, 299, 471,
++    293, 459, 292, 442, 287, 442, 286, 437, 287, 415, 290, 405, 297, 392, 306, 383, 316, 376, 326, 372};
++inline constexpr std::int16_t kPs5_rs[] = {
++    646, 369, 664, 369, 672, 371, 681, 374, 691, 380, 701, 389, 707, 398, 713, 411, 716, 424, 715, 439, 714, 441, 709, 442,
++    709, 453, 707, 459, 705, 466, 699, 477, 692, 485, 681, 492, 670, 497, 661, 498, 651, 498, 642, 497, 631, 492, 620, 485,
++    613, 477, 606, 465, 603, 453, 603, 442, 598, 441, 597, 438, 596, 424, 598, 414, 601, 405, 608, 393, 617, 383, 623, 378,
++    635, 372};
++inline constexpr std::int16_t kPs5_up[] = {
++    173, 214, 190, 214, 200, 216, 206, 219, 209, 226, 209, 244, 208, 257, 205, 262, 188, 278, 183, 278, 176, 272, 164, 260,
++    160, 251, 158, 230, 159, 223, 161, 219, 164, 217};
++inline constexpr std::int16_t kPs5_down[] = {
++    185, 304, 188, 304, 191, 305, 208, 321, 211, 328, 214, 357, 213, 361, 210, 364, 203, 367, 176, 367, 168, 364, 164, 358,
++    163, 343, 164, 329, 165, 324, 168, 319};
++inline constexpr std::int16_t kPs5_left[] = {
++    115, 266, 144, 267, 150, 268, 154, 270, 172, 287, 173, 290, 173, 293, 160, 308, 151, 314, 132, 316, 116, 316, 112, 313,
++    109, 310, 106, 298, 106, 275, 108, 271, 112, 267};
++inline constexpr std::int16_t kPs5_right[] = {
++    240, 266, 255, 266, 259, 267, 264, 274, 267, 288, 267, 305, 264, 312, 258, 316, 243, 316, 232, 316, 222, 313, 216, 310,
++    200, 293, 200, 287, 217, 270, 226, 267};
++inline constexpr std::int16_t kPs5_south[] = {
++    811, 326, 824, 326, 834, 330, 843, 338, 847, 348, 847, 359, 843, 369, 838, 375, 833, 378, 822, 383, 809, 383, 797, 378,
++    790, 372, 787, 367, 785, 360, 785, 351, 790, 339, 799, 331};
++inline constexpr std::int16_t kPs5_east[] = {
++    893, 261, 904, 263, 914, 268, 919, 273, 923, 280, 924, 291, 920, 303, 914, 311, 900, 318, 887, 319, 880, 317, 873, 313,
++    867, 309, 863, 302, 861, 289, 864, 278, 872, 269, 881, 264};
++inline constexpr std::int16_t kPs5_west[] = {
++    736, 264, 747, 264, 754, 266, 759, 269, 768, 278, 772, 287, 771, 299, 767, 308, 762, 313, 758, 316, 747, 321, 733, 321,
++    722, 316, 715, 310, 710, 299, 710, 288, 712, 281, 715, 277, 725, 268};
++inline constexpr std::int16_t kPs5_north[] = {
++    814, 197, 825, 197, 837, 201, 844, 208, 847, 212, 850, 219, 850, 229, 847, 236, 844, 241, 840, 246, 835, 249, 825, 253,
++    811, 253, 800, 249, 793, 243, 789, 236, 787, 231, 787, 221, 792, 209, 801, 201};
++inline constexpr std::int16_t kPs5Lines[] = {
++    4, 115, 92, 118, 89, 121, 82, 127, 75, 5, 902, 112, 899, 101, 897, 97, 893, 93, 885, 92, 3, 260, 80, 260,
++    87, 261, 89, 2, 250, 155, 252, 159, 2, 726, 132, 727, 135, 6, 98, 112, 99, 104, 102, 99, 102, 98, 107, 93,
++    115, 92, 8, 402, 444, 402, 448, 401, 451, 401, 454, 399, 457, 399, 460, 396, 468, 396, 470, 17, 115, 581, 116, 577,
++    119, 574, 124, 567, 133, 547, 156, 508, 189, 459, 210, 431, 243, 391, 254, 378, 287, 344, 302, 327, 307, 320, 312, 309,
++    315, 299, 316, 287, 317, 286, 2, 265, 159, 267, 153, 7, 739, 89, 740, 90, 740, 99, 742, 107, 746, 114, 752, 120,
++    753, 122, 23, 270, 134, 264, 133, 258, 131, 242, 131, 241, 132, 237, 132, 232, 133, 208, 136, 204, 138, 195, 138, 191,
++    140, 173, 141, 173, 142, 157, 143, 156, 144, 144, 144, 144, 144, 120, 144, 112, 141, 103, 134, 99, 124, 98, 113, 98,
++    112, 18, 739, 77, 739, 60, 739, 59, 740, 44, 742, 34, 748, 20, 757, 10, 765, 7, 782, 2, 803, 2, 806, 3,
++    818, 8, 830, 17, 847, 33, 859, 47, 867, 60, 872, 69, 873, 74, 35, 97, 112, 93, 115, 88, 125, 88, 127, 82,
++    138, 65, 177, 51, 214, 45, 232, 43, 235, 25, 292, 13, 334, 5, 377, 4, 394, 3, 395, 3, 402, 2, 403, 2,
++    443, 3, 444, 3, 451, 4, 452, 4, 457, 4, 458, 7, 474, 16, 503, 24, 521, 38, 543, 45, 552, 57, 563, 74,
++    576, 86, 581, 92, 582, 96, 583, 102, 583, 103, 584, 114, 582, 12, 115, 582, 127, 581, 139, 577, 148, 573, 154, 568,
++    165, 556, 229, 474, 240, 463, 249, 458, 255, 456, 263, 454, 272, 454, 2, 721, 136, 724, 133, 6, 257, 395, 256, 418,
++    258, 424, 265, 441, 271, 449, 273, 453, 4, 599, 445, 600, 454, 605, 467, 605, 470, 19, 599, 445, 600, 444, 600, 437,
++    603, 425, 606, 418, 611, 411, 622, 400, 628, 396, 635, 392, 650, 389, 662, 389, 675, 392, 684, 396, 690, 400, 701, 412,
++    704, 416, 710, 430, 711, 443, 713, 445, 12, 886, 581, 885, 582, 880, 582, 866, 579, 858, 576, 848, 570, 838, 559, 772,
++    475, 760, 463, 748, 456, 737, 454, 729, 454, 2, 258, 156, 258, 151, 17, 383, 465, 386, 456, 386, 445, 384, 439, 381,
++    433, 370, 421, 366, 418, 351, 413, 339, 413, 328, 416, 319, 421, 312, 429, 306, 439, 304, 448, 305, 450, 305, 456, 307,
++    464, 3, 753, 123, 734, 127, 726, 131, 18, 885, 92, 889, 109, 889, 121, 887, 127, 883, 131, 880, 133, 876, 133, 835,
++    133, 834, 132, 818, 131, 818, 130, 798, 129, 797, 128, 786, 127, 780, 126, 775, 126, 770, 124, 754, 123, 16, 682, 287,
++    678, 290, 675, 298, 668, 308, 658, 317, 649, 323, 640, 328, 624, 331, 376, 331, 360, 328, 351, 323, 341, 316, 330, 305,
++    325, 298, 321, 288, 318, 286, 3, 291, 467, 287, 465, 273, 454, 2, 276, 132, 273, 131, 4, 292, 466, 292, 461, 290,
++    456, 287, 446, 4, 710, 466, 714, 465, 726, 454, 727, 454, 14, 125, 103, 130, 108, 136, 112, 149, 115, 187, 114, 188,
++    113, 204, 112, 205, 112, 217, 110, 232, 106, 243, 99, 245, 95, 246, 89, 246, 80, 3, 272, 130, 266, 127, 247, 123,
++    13, 709, 467, 705, 471, 704, 474, 698, 483, 690, 489, 678, 497, 672, 499, 664, 500, 663, 500, 643, 500, 628, 494, 622,
++    489, 605, 471, 21, 713, 445, 717, 441, 718, 421, 716, 410, 709, 395, 706, 391, 694, 379, 687, 374, 674, 369, 663, 366,
++    646, 366, 630, 372, 619, 378, 607, 390, 599, 404, 594, 419, 594, 424, 593, 425, 594, 438, 596, 443, 598, 445, 6, 728,
++    453, 729, 450, 735, 442, 741, 429, 744, 415, 743, 395, 19, 288, 445, 289, 445, 290, 435, 293, 424, 300, 411, 311, 400,
++    316, 396, 326, 392, 340, 389, 351, 389, 361, 391, 371, 395, 380, 401, 389, 410, 392, 415, 398, 425, 400, 433, 401, 442,
++    402, 443, 2, 276, 133, 278, 135, 17, 693, 465, 696, 456, 696, 445, 695, 439, 692, 433, 678, 419, 672, 416, 662, 413,
++    649, 413, 639, 416, 630, 421, 622, 429, 617, 439, 614, 448, 615, 450, 615, 456, 617, 464, 21, 287, 445, 284, 443, 283,
++    436, 283, 421, 285, 410, 290, 399, 298, 388, 310, 377, 322, 370, 337, 366, 354, 366, 369, 371, 381, 378, 392, 388, 399,
++    398, 403, 405, 406, 415, 407, 436, 406, 437, 406, 441, 403, 443, 4, 711, 154, 713, 153, 715, 147, 719, 141, 13, 741,
++    79, 744, 77, 747, 70, 754, 61, 766, 58, 807, 58, 808, 59, 818, 60, 844, 66, 851, 69, 853, 69, 867, 74, 872,
++    75, 4, 713, 445, 713, 450, 709, 462, 709, 465, 12, 259, 79, 256, 77, 253, 70, 246, 61, 235, 58, 193, 58, 192,
++    59, 182, 60, 154, 66, 143, 70, 133, 74, 128, 75, 20, 261, 77, 261, 55, 260, 54, 259, 40, 258, 33, 252, 20,
++    246, 13, 241, 9, 232, 5, 218, 2, 197, 2, 194, 3, 185, 7, 173, 15, 165, 21, 145, 42, 133, 60, 133, 62,
++    129, 68, 127, 74, 4, 288, 154, 286, 152, 285, 148, 281, 140, 25, 697, 158, 697, 172, 694, 181, 672, 270, 666, 286,
++    660, 296, 649, 306, 640, 312, 624, 318, 609, 319, 608, 319, 392, 319, 392, 319, 381, 319, 380, 318, 373, 317, 357, 310,
++    350, 305, 340, 295, 334, 285, 330, 277, 304, 175, 304, 171, 302, 166, 303, 158, 3, 273, 136, 272, 136, 270, 135, 2,
++    273, 136, 276, 133, 2, 273, 136, 276, 138, 7, 261, 90, 260, 91, 259, 103, 258, 108, 252, 116, 249, 119, 247, 122,
++    9, 249, 33, 249, 42, 246, 48, 233, 47, 232, 46, 196, 47, 165, 53, 152, 57, 145, 61, 2, 740, 80, 739, 89,
++    2, 270, 133, 272, 131, 34, 290, 154, 293, 150, 296, 139, 302, 130, 312, 120, 322, 115, 330, 112, 345, 109, 357, 109,
++    358, 108, 370, 108, 371, 107, 420, 106, 421, 105, 447, 105, 448, 104, 491, 104, 491, 103, 579, 105, 579, 106, 597, 106,
++    598, 106, 643, 108, 643, 109, 655, 109, 655, 109, 664, 110, 678, 115, 691, 122, 699, 130, 702, 135, 706, 142, 708, 152,
++    710, 154, 36, 903, 112, 907, 115, 917, 135, 917, 136, 921, 144, 935, 177, 951, 217, 956, 234, 958, 236, 973, 284, 984,
++    322, 984, 325, 987, 334, 992, 360, 994, 380, 995, 380, 995, 386, 996, 386, 996, 392, 996, 393, 998, 430, 997, 431, 997,
++    445, 996, 446, 995, 465, 989, 491, 983, 507, 975, 523, 966, 538, 955, 551, 944, 562, 928, 574, 915, 580, 902, 583, 888,
++    582, 887, 581, 3, 734, 160, 735, 159, 745, 159, 14, 289, 155, 290, 162, 290, 168, 291, 168, 291, 173, 294, 182, 299,
++    200, 299, 203, 308, 236, 308, 239, 313, 261, 313, 264, 316, 271, 317, 285, 18, 246, 123, 236, 124, 235, 124, 203, 128,
++    202, 129, 175, 131, 174, 132, 166, 132, 165, 133, 156, 133, 155, 133, 124, 133, 124, 133, 120, 133, 113, 127, 110, 118,
++    111, 109, 115, 92, 47, 738, 77, 736, 77, 709, 75, 708, 74, 700, 74, 699, 74, 691, 74, 690, 73, 682, 73, 681,
++    72, 673, 72, 672, 71, 663, 71, 662, 71, 649, 71, 649, 70, 623, 69, 622, 69, 607, 69, 606, 68, 587, 68, 587,
++    67, 561, 67, 560, 66, 442, 66, 441, 67, 414, 67, 413, 68, 397, 68, 396, 69, 380, 69, 380, 69, 338, 71, 337,
++    71, 328, 71, 328, 72, 319, 72, 319, 73, 310, 73, 310, 74, 302, 74, 301, 74, 293, 74, 292, 75, 284, 75, 283,
++    76, 261, 77, 2, 271, 134, 273, 132, 30, 739, 89, 724, 98, 713, 100, 708, 100, 707, 101, 698, 101, 697, 101, 660,
++    101, 659, 101, 620, 99, 619, 98, 602, 98, 602, 98, 555, 97, 554, 96, 515, 96, 515, 95, 417, 97, 416, 98, 366,
++    99, 365, 100, 343, 101, 343, 101, 305, 101, 305, 101, 293, 101, 292, 100, 280, 98, 272, 95, 261, 89, 2, 746, 154,
++    734, 154, 13, 886, 580, 878, 569, 875, 561, 866, 546, 836, 497, 801, 445, 774, 411, 755, 388, 697, 326, 690, 313, 686,
++    302, 684, 290, 683, 287, 2, 739, 77, 740, 79, 16, 396, 471, 392, 475, 387, 482, 382, 487, 374, 493, 365, 497, 357,
++    500, 337, 500, 337, 500, 329, 499, 327, 497, 323, 497, 310, 489, 302, 480, 296, 471, 292, 467, 3, 724, 138, 726, 138,
++    727, 136, 13, 710, 155, 711, 157, 710, 158, 710, 163, 710, 164, 710, 168, 708, 171, 707, 179, 706, 182, 692, 239, 692,
++    242, 684, 270, 683, 286, 13, 855, 61, 848, 57, 833, 52, 822, 51, 815, 48, 805, 48, 804, 47, 768, 46, 767, 47,
++    754, 48, 751, 45, 751, 42, 751, 33, 14, 875, 103, 870, 109, 864, 112, 851, 115, 813, 114, 812, 113, 796, 112, 795,
++    112, 783, 110, 767, 105, 760, 101, 756, 97, 754, 92, 754, 80, 22, 902, 112, 901, 114, 900, 127, 897, 134, 889, 141,
++    880, 144, 856, 144, 856, 144, 844, 144, 843, 143, 827, 142, 827, 141, 815, 141, 814, 140, 810, 140, 783, 135, 778, 135,
++    768, 133, 759, 132, 758, 131, 742, 131, 728, 136, 4, 885, 92, 882, 89, 878, 80, 873, 76, 8, 604, 471, 601, 471,
++    592, 464, 587, 462, 413, 462, 410, 462, 401, 470, 397, 471, 2, 735, 148, 746, 148, 26, 733, 323, 730, 323, 720, 319,
++    711, 310, 707, 299, 707, 289, 708, 286, 708, 284, 713, 275, 719, 269, 727, 264, 737, 261, 746, 261, 755, 264, 761, 267,
++    770, 276, 774, 282, 774, 285, 774, 298, 773, 303, 768, 310, 758, 319, 749, 323, 742, 323, 742, 324, 733, 323, 17, 723,
++    201, 726, 184, 728, 177, 736, 171, 738, 170, 746, 171, 751, 176, 751, 183, 748, 192, 748, 200, 745, 206, 740, 211, 737,
++    213, 729, 213, 724, 209, 723, 206, 723, 201, 20, 268, 284, 267, 274, 264, 269, 259, 264, 254, 263, 228, 264, 220, 266,
++    214, 270, 197, 287, 197, 293, 197, 295, 214, 311, 224, 317, 241, 318, 241, 319, 258, 319, 265, 314, 269, 307, 269, 286,
++    268, 284, 19, 158, 252, 155, 226, 157, 220, 162, 214, 169, 212, 174, 212, 175, 211, 192, 211, 202, 214, 205, 215, 209,
++    220, 211, 224, 211, 255, 206, 264, 190, 280, 182, 280, 179, 278, 162, 261, 158, 252, 24, 924, 278, 920, 271, 915, 266,
++    908, 261, 895, 258, 887, 259, 879, 261, 870, 267, 862, 277, 858, 290, 859, 296, 861, 304, 863, 308, 870, 315, 875, 318,
++    881, 320, 899, 321, 906, 319, 916, 313, 920, 308, 925, 300, 926, 293, 926, 284, 924, 278, 22, 130, 263, 116, 263, 110,
++    265, 105, 271, 103, 276, 103, 297, 106, 308, 107, 311, 112, 316, 117, 319, 134, 319, 135, 318, 146, 318, 153, 316, 162,
++    310, 175, 296, 176, 295, 176, 287, 156, 268, 151, 266, 143, 264, 130, 263, 24, 822, 194, 811, 194, 804, 197, 797, 200,
++    789, 210, 784, 222, 784, 230, 786, 238, 789, 243, 799, 252, 809, 255, 816, 255, 817, 256, 827, 255, 835, 252, 840, 249,
++    846, 243, 848, 240, 852, 231, 852, 217, 846, 206, 838, 199, 830, 195, 822, 194, 23, 791, 376, 785, 369, 782, 358, 782,
++    352, 784, 344, 786, 340, 795, 330, 803, 325, 812, 323, 823, 323, 831, 325, 835, 328, 844, 336, 847, 340, 850, 346, 850,
++    361, 844, 372, 838, 378, 833, 381, 824, 385, 807, 385, 798, 382, 791, 376, 15, 273, 181, 271, 176, 266, 171, 262, 170,
++    254, 171, 250, 174, 249, 178, 251, 194, 254, 206, 260, 211, 263, 213, 271, 213, 276, 208, 276, 198, 273, 181, 25, 160,
++    353, 161, 330, 163, 322, 183, 302, 188, 301, 191, 302, 207, 316, 211, 322, 214, 328, 214, 333, 215, 334, 215, 340, 216,
++    341, 216, 348, 217, 348, 217, 360, 214, 363, 210, 367, 206, 369, 193, 369, 192, 370, 173, 369, 168, 367, 162, 361, 160,
++    353, 0};
++inline constexpr std::int16_t kPs5Icons[] = {
++    0};
+diff --git a/tools/trace_pad_art.py b/tools/trace_pad_art.py
+new file mode 100644
+index 0000000..c0ec822
+--- /dev/null
++++ b/tools/trace_pad_art.py
+@@ -0,0 +1,363 @@
++"""Trace controller line drawings into host/ui/pad_art.inc.
++
++The Gamepad buttons page draws its controllers from this data: the body's
++outline, the drawing's lines, and the shape of each button, so a button can
++light up. The drawings are the Xbox Series and DualSense diagrams of Xelu's
++FREE Controllers & Keyboard PROMPTS by Nicolae (XELU) Berbece, public domain
++under Creative Commons 0 (https://thoseawesomeguys.com/prompts/). The tracing
++leaves out the console makers' logos and the letters on the face buttons; the
++menu draws its own.
++
++    python tools/trace_pad_art.py XBOX_PNG PS5_PNG OUT_INC [CHECK_DIR]
++
++XBOX_PNG and PS5_PNG are the two diagrams (1452x940, white lines on a clear
++background): xboxseries/diagram.png and ps5/diagram.png of the copy of the pack
++in https://github.com/rsubtil/controller_icons (addons/controller_icons/assets),
++SHA-256s in docs/SOURCE_PROVENANCE.md. CHECK_DIR, if given, gets a PNG of each pad drawn back from the
++traced data, to compare with the original. Needs Pillow and NumPy.
++"""
++import sys
++from pathlib import Path
++
++import numpy as np
++from PIL import Image, ImageDraw, ImageFilter
++
++# The areas each pad's buttons fill: a point inside each, in the drawing's
++# pixels (several points: their areas joined). Names match pad_art.inc.
++XBOX = {
++    "lt": [(340, 80)], "rt": [(1110, 80)],
++    "lb": [(300, 150)], "rb": [(1150, 150)],
++    "back": [(612, 398)], "start": [(830, 425)], "misc": [(706, 474)],
++    "ls": [(372, 345), (372, 437)], "rs": [(912, 545), (912, 637)],
++    "up": [(548, 552)], "down": [(548, 680)], "left": [(478, 620)], "right": [(616, 620)],
++    "south": [(1056, 492)], "east": [(1155, 402)], "west": [(963, 408)], "north": [(1062, 318)],
++}
++PS5 = {
++    "lt": [(312, 108)], "rt": [(1134, 108)],
++    "lb": [(300, 182)], "rb": [(1146, 182)],
++    "back": [(407, 312)], "start": [(1044, 312)], "touchpad": [(726, 346)],
++    "ls": [(518, 560), (518, 652)], "rs": [(936, 560), (936, 652)],
++    "up": [(320, 400)], "down": [(325, 525)], "left": [(242, 465)], "right": [(367, 430)],
++    "south": [(1125, 532)], "east": [(1222, 447)], "west": [(1020, 447)], "north": [(1125, 357)],
++}
++# Lines erased before tracing: the logo on an Xbox pad's guide button (a disc
++# inside its ring) and the logo between a DualSense's sticks (a box).
++XBOX_ERASE_DISCS = [(731.0, 279.0, 45.5)]
++PS5_ERASE_BOXES = [(680, 552, 790, 625)]
++# The buttons whose letters, symbols or arrows are erased: everything inside
++# their outlines. The menu draws its own.
++EMPTIED = ("south", "east", "west", "north", "up", "down", "left", "right")
++
++N8 = [(-1, 0), (-1, -1), (0, -1), (1, -1), (1, 0), (1, 1), (0, 1), (-1, 1)]
++
++
++def flood(free, seed):
++    """The 4-connected area of `free` around `seed`."""
++    img = Image.fromarray(np.where(free, 255, 0).astype(np.uint8)).copy()  # writable
++    ImageDraw.floodfill(img, seed, 128)
++    return np.array(img) == 128
++
++
++def fill_holes(mask):
++    padded = np.pad(mask, 1)
++    outside = flood(~padded, (0, 0))
++    return ~outside[1:-1, 1:-1]
++
++
++def outer_contour(mask):
++    """The boundary pixels of `mask` (holes filled), clockwise (Moore tracing)."""
++    h, w = mask.shape
++    ys, xs = np.nonzero(mask)
++    k = int(np.argmin(ys * w + xs))
++    start = (int(xs[k]), int(ys[k]))
++
++    def fg(x, y):
++        return 0 <= x < w and 0 <= y < h and mask[y, x]
++
++    p, back = start, 0
++    out = [p]
++    for _ in range(int(mask.sum()) * 4 + 16):
++        for i in range(1, 9):
++            d = (back + i) % 8
++            nx, ny = p[0] + N8[d][0], p[1] + N8[d][1]
++            if fg(nx, ny):
++                prev = (back + i - 1) % 8
++                bx, by = p[0] + N8[prev][0], p[1] + N8[prev][1]
++                p = (nx, ny)
++                back = N8.index((bx - nx, by - ny))
++                break
++        else:
++            break
++        if p == start:
++            break
++        out.append(p)
++    return out
++
++
++def rdp(points, eps):
++    """Ramer-Douglas-Peucker on an open polyline."""
++    if len(points) < 3:
++        return list(points)
++    pts = np.asarray(points, dtype=float)
++    keep = np.zeros(len(pts), bool)
++    keep[0] = keep[-1] = True
++    stack = [(0, len(pts) - 1)]
++    while stack:
++        a, b = stack.pop()
++        if b <= a + 1:
++            continue
++        seg = pts[b] - pts[a]
++        rel = pts[a + 1:b] - pts[a]
++        length = np.hypot(*seg)
++        if length < 1e-9:
++            dist = np.hypot(rel[:, 0], rel[:, 1])
++        else:
++            dist = np.abs(seg[0] * rel[:, 1] - seg[1] * rel[:, 0]) / length
++        i = int(np.argmax(dist))
++        if dist[i] > eps:
++            m = a + 1 + i
++            keep[m] = True
++            stack += [(a, m), (m, b)]
++    return [tuple(p) for p in pts[keep]]
++
++
++def closed_rdp(points, eps):
++    pts = np.asarray(points, dtype=float)
++    far = int(np.argmax(np.hypot(*(pts - pts[0]).T)))
++    first = rdp(list(map(tuple, pts[: far + 1])), eps)
++    second = rdp(list(map(tuple, np.vstack([pts[far:], pts[:1]]))), eps)
++    return first[:-1] + second[:-1]
++
++
++def thin(mask):
++    """Zhang-Suen thinning."""
++    img = mask.astype(np.uint8)
++    changed = True
++    while changed:
++        changed = False
++        for step in (0, 1):
++            P = np.pad(img, 1)
++            p2, p3, p4 = P[:-2, 1:-1], P[:-2, 2:], P[1:-1, 2:]
++            p5, p6, p7 = P[2:, 2:], P[2:, 1:-1], P[2:, :-2]
++            p8, p9 = P[1:-1, :-2], P[:-2, :-2]
++            ring = [p2, p3, p4, p5, p6, p7, p8, p9, p2]
++            b = sum(ring[:8])
++            a = sum(((ring[i] == 0) & (ring[i + 1] == 1)).astype(np.uint8) for i in range(8))
++            if step == 0:
++                c = (p2 * p4 * p6 == 0) & (p4 * p6 * p8 == 0)
++            else:
++                c = (p2 * p4 * p8 == 0) & (p2 * p6 * p8 == 0)
++            m = (img == 1) & (b >= 2) & (b <= 6) & (a == 1) & c
++            if m.any():
++                img[m] = 0
++                changed = True
++    return img.astype(bool)
++
++
++def drop_corners(skel):
++    """Remove the corner pixels of staircases the thinning leaves, so a line
++    is one pixel per step and only real junctions have three neighbours."""
++    s = np.pad(skel, 1).copy()
++    # (two 4-neighbours that touch each other, the three pixels opposite)
++    rules = [((0, -1), (1, 0), [(0, 1), (-1, 1), (-1, 0)]), ((1, 0), (0, 1), [(-1, 0), (-1, -1), (0, -1)]),
++             ((0, 1), (-1, 0), [(0, -1), (1, -1), (1, 0)]), ((-1, 0), (0, -1), [(1, 0), (1, 1), (0, 1)])]
++    changed = True
++    while changed:
++        changed = False
++        for y, x in zip(*np.nonzero(s)):
++            for (ax, ay), (bx, by), opposite in rules:
++                if s[y + ay, x + ax] and s[y + by, x + bx] and not any(s[y + oy, x + ox] for ox, oy in opposite):
++                    s[y, x] = False
++                    changed = True
++                    break
++    return s[1:-1, 1:-1]
++
++
++def skeleton_paths(skel):
++    """The skeleton as polylines between its ends and junctions."""
++    h, w = skel.shape
++    on = {(int(x), int(y)) for y, x in zip(*np.nonzero(skel))}
++
++    def nbrs(p):
++        return [(p[0] + dx, p[1] + dy) for dx, dy in N8 if (p[0] + dx, p[1] + dy) in on]
++
++    degree = {p: len(nbrs(p)) for p in on}
++    nodes = {p for p, d in degree.items() if d != 2}
++    used = set()
++    paths = []
++
++    def walk(a, b):
++        path = [a, b]
++        used.add(frozenset((a, b)))
++        prev, cur = a, b
++        while cur not in nodes:
++            nxt = [q for q in nbrs(cur) if q != prev and frozenset((cur, q)) not in used]
++            if not nxt:
++                break
++            prev, cur = cur, nxt[0]
++            used.add(frozenset((prev, cur)))
++            path.append(cur)
++        return path
++
++    for n in nodes:
++        for q in nbrs(n):
++            if frozenset((n, q)) not in used:
++                paths.append(walk(n, q))
++    for p in on:  # loops with no junction
++        for q in nbrs(p):
++            if frozenset((p, q)) not in used:
++                nodes.add(p)
++                paths.append(walk(p, q))
++                nodes.discard(p)
++    # Short spurs from a junction to a loose end are thinning noise.
++    out = []
++    for path in paths:
++        ends = (degree[path[0]], degree[path[-1]])
++        if len(path) < 13 and 1 in ends and max(ends) > 2:
++            continue
++        if len(path) < 3:
++            continue
++        out.append(path)
++    return out
++
++
++def trace(png, seeds, erase_discs=(), erase_boxes=()):
++    alpha = np.array(Image.open(png).convert("RGBA"))[:, :, 3]
++    stroke = alpha > 110
++    h, w = stroke.shape
++    yy, xx = np.mgrid[0:h, 0:w]
++    for cx, cy, r in erase_discs:
++        stroke &= (xx - cx) ** 2 + (yy - cy) ** 2 > r * r
++    for x0, y0, x1, y1 in erase_boxes:
++        box = np.zeros_like(stroke)
++        box[y0:y1, x0:x1] = True
++        inside = stroke & box
++        # Only the lines wholly inside the box.
++        img = Image.fromarray(np.where(stroke, 1, 0).astype(np.int32)).copy()
++        label = 2
++        arr = np.array(img)
++        for y, x in zip(*np.nonzero(inside)):
++            if arr[y, x] != 1:
++                continue
++            ImageDraw.floodfill(img, (int(x), int(y)), label)
++            arr = np.array(img)
++            m = arr == label
++            if not (m & ~box).any():
++                stroke &= ~m
++            label += 1
++    for name in EMPTIED:
++        sx, sy = seeds[name][0]
++        area = flood(~stroke, (sx, sy))
++        stroke &= ~(fill_holes(area) & ~area)
++    ys, xs = np.nonzero(stroke)
++    x0, x1, y0, y1 = xs.min(), xs.max(), ys.min(), ys.max()
++    scale = 100.0 / float(x1 - x0)
++
++    def units(p):
++        return ((p[0] - x0) * scale, (p[1] - y0) * scale)
++
++    free = ~stroke
++    outside = flood(np.pad(free, 1, constant_values=True), (0, 0))[1:-1, 1:-1]
++    body = [units(p) for p in closed_rdp(outer_contour(~outside), 1.2)]
++    parts = {}
++    for name, points in seeds.items():
++        area = np.zeros_like(stroke)
++        for p in points:
++            if not free[p[1], p[0]]:
++                raise SystemExit(f"{png}: the point of {name} {p} is on a line")
++            area |= flood(free, p)
++        if len(points) > 1:  # join the areas across the lines between them
++            img = Image.fromarray(np.where(area, 255, 0).astype(np.uint8)).copy()
++            area = np.array(img.filter(ImageFilter.MaxFilter(13)).filter(ImageFilter.MinFilter(13))) > 127
++        if area.sum() > free.sum() * 0.2:
++            raise SystemExit(f"{png}: the point of {name} {points} is not inside a button")
++        parts[name] = [units(p) for p in closed_rdp(outer_contour(fill_holes(area)), 1.0)]
++    skel = drop_corners(thin(stroke))
++    width = float(stroke.sum()) / max(1, int(skel.sum())) * scale
++    lines = [[units(p) for p in rdp(path, 0.8)] for path in skeleton_paths(skel)]
++    # The icons on the small middle buttons (an Xbox pad's View, Menu and
++    # Share): kept apart, for a pad that shares the drawing but not them.
++    boxes = []
++    for name in ("back", "start", "misc"):
++        if name in parts:
++            xs_, ys_ = zip(*parts[name])
++            boxes.append((min(xs_), min(ys_), max(xs_), max(ys_)))
++
++    def on_button(line):
++        return any(all(b[0] <= x <= b[2] and b[1] <= y <= b[3] for x, y in line) for b in boxes)
++
++    icons = [line for line in lines if on_button(line)]
++    lines = [line for line in lines if not on_button(line)]
++    return {"w": 100.0, "h": (y1 - y0) * scale, "width": width, "body": body, "parts": parts, "lines": lines,
++            "icons": icons}
++
++
++def tenths(points):
++    return [int(round(v * 10)) for p in points for v in p]
++
++
++def emit(name, art):
++    out = [f"// {name}: {art['w']:.0f} x {art['h']:.1f} units, lines {art['width']:.2f} wide.",
++           f"inline constexpr float k{name}Height = {art['h']:.2f}f;",
++           f"inline constexpr float k{name}Line = {art['width']:.3f}f;"]
++
++    def array(ident, values):
++        rows = [", ".join(str(v) for v in values[i:i + 24]) for i in range(0, len(values), 24)]
++        out.append(f"inline constexpr std::int16_t {ident}[] = {{\n    " + ",\n    ".join(rows) + "};")
++
++    array(f"k{name}Body", tenths(art["body"]))
++    for part, points in art["parts"].items():
++        array(f"k{name}_{part}", tenths(points))
++    for key, ident in (("lines", "Lines"), ("icons", "Icons")):
++        flat = []
++        for line in art[key]:
++            if len(line) >= 2:
++                flat += [len(line)] + tenths(line)
++        flat.append(0)
++        array(f"k{name}{ident}", flat)
++    return "\n".join(out)
++
++
++def check(art, path):
++    k = 10.0
++    img = Image.new("RGB", (int(art["w"] * k) + 20, int(art["h"] * k) + 20), (28, 28, 32))
++    d = ImageDraw.Draw(img)
++
++    def px(p):
++        return (p[0] * k + 10, p[1] * k + 10)
++
++    d.polygon([px(p) for p in art["body"]], fill=(60, 58, 52))
++    for i, (name, points) in enumerate(art["parts"].items()):
++        d.polygon([px(p) for p in points], fill=(90 + 37 * i % 160, 120 + 53 * i % 120, 80 + 71 * i % 170))
++    width = max(1, int(round(art["width"] * k)))
++    for line in art["lines"] + art["icons"]:
++        d.line([px(p) for p in line], fill=(235, 235, 235), width=width, joint="curve")
++    img.save(path)
++
++
++def main():
++    if len(sys.argv) < 4:
++        raise SystemExit(__doc__)
++    xbox = trace(sys.argv[1], XBOX, erase_discs=XBOX_ERASE_DISCS)
++    ps5 = trace(sys.argv[2], PS5, erase_boxes=PS5_ERASE_BOXES)
++    header = (
++        "// Generated by tools/trace_pad_art.py: do not edit by hand.\n"
++        "// Traced from the Xbox Series and DualSense diagrams of Xelu's FREE\n"
++        "// Controllers & Keyboard PROMPTS, by Nicolae (XELU) Berbece, public domain\n"
++        "// (CC0). Points in tenths of a unit; a pad is 100 units wide. Lines (and\n"
++        "// Icons, the lines on the small middle buttons): each a count of points,\n"
++        "// then the points; a count of 0 ends them.\n"
++    )
++    Path(sys.argv[3]).write_text(header + "\n" + emit("Xbox", xbox) + "\n\n" + emit("Ps5", ps5) + "\n", newline="\n")
++    if len(sys.argv) > 4:
++        check(xbox, Path(sys.argv[4]) / "xbox-traced.png")
++        check(ps5, Path(sys.argv[4]) / "ps5-traced.png")
++    for name, art in (("xbox", xbox), ("ps5", ps5)):
++        points = len(art["body"]) + sum(len(v) for v in art["parts"].values())
++        points += sum(len(v) for v in art["lines"] + art["icons"])
++        print(f"{name}: {art['h']:.1f} high, line {art['width']:.2f}, {len(art['lines'])} lines, "
++              f"{len(art['icons'])} on buttons, {points} points")
++
++
++if __name__ == "__main__":
++    main()
+-- 
+2.53.0.windows.1
+

@@ -638,6 +638,8 @@ repository. Questions and ideas are welcome on the [Discord server](https://disc
 - [FFmpeg](https://ffmpeg.org/) (LGPL), as built by PortableKit, for movie and host audio decoding.
 - [SDL3](https://libsdl.org/) (zlib licence), [glslang](https://github.com/KhronosGroup/glslang) (BSD-style) and
   the [Vulkan headers](https://github.com/KhronosGroup/Vulkan-Headers) (Apache 2.0 or MIT).
+- [Xelu's FREE Controllers & Keyboard PROMPTS](https://thoseawesomeguys.com/prompts/) by Nicolae (Xelu) Berbece
+  (CC0): the Controls page's Xbox and DualSense pictures are traced from its controller drawings, logos left out.
 - PPSSPP was used as a behaviour reference only; none of its code is in this repository.
 
 ## Licence and disclaimer

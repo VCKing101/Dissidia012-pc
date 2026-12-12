@@ -227,7 +227,8 @@ disassembler and the new `tools/port/` scripts cover the analysis.
   R3 and the six two-button moves on any button of the pad, paddles included; Confirm button and Swap shoulders and
   triggers stay as switches over the rows, and the prompts and the port's texts name the button in use (patch 0149).
   The pad's rows and the keyboard's are each a page of their own, opened from a row of the Controls page (patch
-  0150).
+  0150). 13 December: each page shows a picture of the pad in use or of the keyboard and mouse, with each control
+  where it is bound; the Xbox and DualSense shapes are traced from Xelu's CC0 prompts (patch 0151).
 
 ## Sharp text (22 November 2026)
 

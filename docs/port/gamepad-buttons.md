@@ -2,7 +2,8 @@
 
 > 12 December 2026. Built: PortableKit patches 0149 and 0150 (`host/input/pad_bindings.*`, the renderer's pad read, the
 > Controls page, settings) and the port's prompts (`d012_button_prompts.cpp`, `d012_dialogs.cpp` and the texts that
-> name buttons). The plan this follows was approved on 10 December.
+> name buttons). The plan this follows was approved on 10 December. 13 December: a picture of the pad and of the
+> keyboard and mouse on each page (patch 0151, [Pictures](#pictures)).
 
 Players could rebind every key on the keyboard but none of the gamepad's buttons: the gamepad had only Confirm
 button (cross and circle trade places), Swap shoulders and triggers, Trigger point and Right stick, and the port
@@ -117,6 +118,32 @@ import and export). Back while a row waits for a button or key does not leave: t
 `Menu::gamepad_buttons` and `Menu::key_bindings` are the two pages, `pad_page_open_` and `key_page_open_` their
 state; Restore control defaults stays on the Controls page.
 
+## Pictures
+
+> 13 December 2026, PortableKit patch 0151.
+
+Each page shows what it binds as a picture above or beside its rows, so a player can see where a control is without
+reading every row:
+
+- **Gamepad buttons**: the pad in use, its own shape: an Xbox pad, a DualSense, a Nintendo pad (the Xbox shape with
+  −, + and the capture button) or a Steam Deck. Each button is named with the control on it (or a dash), the names
+  above the pad for the middle buttons and beside it for the rest. The focused row's buttons are lit in the menu's
+  accent, a button held on the pad lights too, and while a row waits for a button its buttons blink. Paddles, the
+  touchpad, the share or mic button are drawn on every pad, so a binding to one is always visible.
+- **Keys and mouse buttons**: the keyboard (the main keys, the arrows and the block above them) with each key's
+  control written on it, and a mouse with its five buttons and the wheel. The focused row's keys are lit; the mouse
+  sits beside the keyboard when there is room, under it when not.
+
+Where the side panel is shown the picture is in it, under the row's description; in a narrow window or the classic
+menu it stays above the rows and does not scroll with them. A row of names too wide for the room above or below the
+pad moves outside the pad, a line further out.
+
+The Xbox and DualSense shapes are traced from the line drawings in [Xelu's FREE Controllers & Keyboard
+PROMPTS](https://thoseawesomeguys.com/prompts/) (CC0), with the console makers' logos left out; PortableKit's
+`docs/SOURCE_PROVENANCE.md` credits the pack and says how they were traced (`tools/trace_pad_art.py`, into
+`host/ui/pad_art.inc`). The Steam Deck and the buttons the drawings lack are drawn in code to match. The pictures are
+`host/ui/binding_pictures.*`, game-neutral: they take the bindings, the pad in use and the rows' short names.
+
 ## Player 2
 
 Player 2's pad uses the same rows, as it uses Confirm button and Swap shoulders and triggers. A layout of its own for
@@ -183,9 +210,16 @@ Esc while a row waits for a key cancels and stays; F added to Move forward reads
 then Changed; Default keys puts F back on ○ and the row reads Default; the page ends with the Esc and F3 lines,
 Default keys and Use the classic keyboard layout.
 
+Pictures (patch 0151), each capture looked at, in a 1920 × 1088 window and a 1440 × 816 one and in the classic
+menu: the Xbox pad with × lit on A and L on LB, View SELECT and Menu START above the pad, Share and Touchpad
+below; the PlayStation, Nintendo and Steam Deck pictures through a temporary switch of the pad kind (removed before
+the commit), each with its own names (L1, ZL, L4, Quick access, Mic); the keyboard with W lit for Move forward and
+the mouse beside it; the classic menu's picture fixed above the rows, with Share and Touchpad moved under the pad.
+
 Not checked here: a real pad's paddles, touchpad and share button (the virtual pad has them, a real one is the
 owner's), analog triggers bound to a face control on a real pad, the Nintendo style in the game, the Steam Deck,
-Linux, Android.
+Linux, Android. The pictures with a real PlayStation, Nintendo or Steam Deck pad connected (only the switch above),
+or on a phone's screen.
 
 The Controls page's side panel heading has no △ in its font, so "Dash (R + △)" there reads "R + ?" (the keyboard's
 rows have the same); the row itself shows it.
