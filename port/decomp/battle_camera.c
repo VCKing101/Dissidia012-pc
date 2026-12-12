@@ -32,6 +32,12 @@ void camera_free_update(Guest *g, gaddr mode, gaddr camera, CameraInputHook afte
     g_pop(g, 0x10u);
 }
 
+static float lock_slew_scale = 1.0f;
+
+void camera_lock_slew_scale(float scale) {
+    lock_slew_scale = scale < 1.0f ? 1.0f : scale > 4.0f ? 4.0f : scale;
+}
+
 /* battle 0x08B40014 */
 void camera_lock_update(Guest *g, gaddr mode, gaddr camera, CameraInputHook after_input) {
     g_push(g, 0x20u);
@@ -42,8 +48,23 @@ void camera_lock_update(Guest *g, gaddr mode, gaddr camera, CameraInputHook afte
         g_st32(g, mode + LOCK_STATE, 0);
     }
     g_call2(g, F_LOCK_INPUT, mode, camera);
+    lock_slew_scale = 1.0f;
     if (after_input != 0) after_input(g, mode, camera);
+    /* The port's faster slew for this call of the eye only (camera_lock_slew_scale). */
+    gaddr slew = 0;
+    uint32_t slew_saved = 0;
+    if (after_input != 0 && lock_slew_scale > 1.0f) {
+        int32_t index = g_ld32s(g, camera + CAM_SPEED_INDEX);
+        index = index < 0 ? 0 : index > 2 ? 2 : index;
+        slew = camera_row(g, camera) + ROW_LOCK_YAW_SPEED + 4u * (uint32_t)index;
+        slew_saved = g_ld32(g, slew);
+        float speed;
+        memcpy(&speed, &slew_saved, 4);
+        g_stf(g, slew, speed * lock_slew_scale);
+    }
+    lock_slew_scale = 1.0f;
     g_call2(g, F_LOCK_EYE, mode, camera);
+    if (slew != 0) g_st32(g, slew, slew_saved);
     g_call2(g, F_LOCK_LOOKAT, mode, camera);
     g_call2(g, F_CAMERA_COLLIDE, mode, camera);
     g_call2(g, F_LOCK_HEIGHT, mode, camera);

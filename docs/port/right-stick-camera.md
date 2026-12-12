@@ -145,6 +145,8 @@ Battle section):
   [communication-mode.md](communication-mode.md) describes), and both copies turn that player's camera by it until the
   battle ends; a change mid-battle counts from the next, so the copies never differ. A saved network log lists it.
 - The mouse does not use it (4a).
+- **Camera > Mouse turn limit**, 100% to 400% in steps of 25, 200% by default: locked on, the fastest the mouse turns
+  the camera (4a). Disabled while the menu's Mouse is off.
 
 The mouse is section 4a.
 
@@ -164,15 +166,28 @@ between the flip that brought them and the next.
   degree). The stick's speed (Stick camera speed) does not apply; the menu's Mouse sensitivity does.
   The first stick-only version (below) felt wrong to the owner: a quick flick trailed the hand at the stick's 180
   degrees a second.
-- **Lock-on: a push of player 1's right stick** (`add_mouse`). Lock-on caps its turn at the stock speed and swings
-  back to the target anyway. The degrees become bytes 10 and 11 of the pad, on top of the stick's own push.
+- **Lock-on: direct, up to Controls > Mouse turn limit** (`lock_mouse`, 13 December 2026). Before, the degrees were a
+  push of the right stick, so any movement reached full speed at once and a long swipe was cut off at half a second:
+  a flick and a slow sweep turned alike. Now each update turns the mouse's degrees, at most the limit (100% to 400%,
+  200% by default, settings.ini `game.mouse_turn_limit`) times the game's own lock-on step; the rest is carried, up to
+  30 updates' worth (a second), and dropped after 250 ms without a camera update. The game's eye slews the visible
+  yaw toward its target at most one stock step a frame (`0x08B412B4..0x08B41354`, research doc section 3.2), so
+  `lock_hook` asks `camera_lock_slew_scale` for the update's own ratio, |clamp(stick, ±1) · step + mouse degrees| /
+  step, 1 to 4, and the decompiled lock update multiplies the row's lock-on speed word by it for that one eye call
+  and puts it back. The ratio comes from the update's input alone, so a replay's track and both linked copies give
+  the same. The eye's frustum-edge nudge reads the same word, so it is faster in those frames too. Lock-on still
+  re-centres when the target leaves the frame (V: a 60-degree flick at 100% turned the whole 60 degrees here).
+  V (Training, 13 December): at 400% a 60-degree flick turned 24, 24, 12 and the view followed 24 degrees in one
+  update; at 100% a 3-degree movement turned 3 and the 60-degree flick turned 6 a frame for 10 frames.
+- **Lock-on in a linked battle: a push of the right stick** (`add_mouse`), as before: the degrees become bytes 10 and
+  11 of the pad, on top of the stick's own push.
 - **Online.** In a linked battle the sending copy picks by its camera's latest update (`send_mouse`): while its free
   camera took input within 250 ms, the degrees ride in the pad the link sends, the yaw as an s16 in 1/100 degree in
   the high half of the frame's `extra` word and the vertical as an s8 in 1/4 degree in its spare byte
   (`d012_net.cpp`); the rounding's remainder goes with the next frame. Otherwise they go in as the stick push. Both
   copies apply each player's degrees in that player's camera update (`linked_mouse`), so the camera turns alike; a
   frame that reaches lock-on with degrees adds them to the game's own per-frame turn.
-- **Size of a push.** A full push is the turn the local camera last made for one: the row's stock step at the camera-speed
+- **Size of a push** (lock-on in a linked battle). A full push is the turn the local camera last made for one: the row's stock step at the camera-speed
   option times dt, times the stick camera speed (6 degrees in lock-on and in free mode at the middle speed). A
   frame turns at most that; the rest is carried to the next update, up to 15 full pushes (half a second), so a big
   swipe ends instead of spinning on. Lock-on still caps the visible turn at the D-pad's, as for the stick.

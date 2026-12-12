@@ -172,6 +172,55 @@ std::atomic<float> &stick_speed_setting() {
 // the two copies out of step.
 float stick_speed() { return stick_speed_setting().load(std::memory_order_relaxed); }
 
+// ---- Controls > Mouse turn limit ------------------------------------------------
+
+// settings.ini's game.mouse_turn_limit: locked on, the fastest the mouse
+// turns the camera, as a share of the game's own lock-on speed; 2 by default.
+constexpr const char *kMouseLimitKey = "game.mouse_turn_limit";
+constexpr int kMouseLimitMin = 100, kMouseLimitMax = 400, kMouseLimitStep = 25, kMouseLimitDefault = 200;
+
+float read_percent_setting(const char *key, int low, int high, int fallback) {
+    const float fallback_share = fallback / 100.0f;
+    try {
+        const std::filesystem::path dir = portablekit::install::user_data_directory();
+        if (!std::filesystem::exists(dir / portablekit::install::kSettingsFile)) return fallback_share;
+        const portablekit::install::SettingsEntries entries = portablekit::install::read_settings_file(dir);
+        if (const auto found = entries.find(key); found != entries.end()) {
+            char *end = nullptr;
+            const float parsed = std::strtof(found->second.c_str(), &end);
+            if (end != found->second.c_str() && std::isfinite(parsed)) return std::clamp(parsed, low / 100.0f, high / 100.0f);
+        }
+    } catch (const std::exception &e) {
+        std::cerr << "[camera] settings.ini not read for " << key << ": " << e.what() << "\n";
+    }
+    return fallback_share;
+}
+
+void write_percent_setting(const char *key, int percent) {
+    try {
+        const std::filesystem::path dir = portablekit::install::user_data_directory();
+        portablekit::install::SettingsEntries entries = portablekit::install::read_settings_file(dir);
+        entries[key] = std::to_string(percent / 100) + "." + (percent % 100 < 10 ? "0" : "") +
+                       std::to_string(percent % 100);
+        portablekit::install::write_settings_file(dir, entries);
+    } catch (const std::exception &e) {
+        std::cerr << "[camera] settings.ini not written for " << key << ": " << e.what() << "\n";
+    }
+}
+
+std::atomic<float> &mouse_limit_setting() {
+    static std::atomic<float> value{read_percent_setting(kMouseLimitKey, kMouseLimitMin, kMouseLimitMax,
+                                                         kMouseLimitDefault)};
+    return value;
+}
+
+float mouse_turn_limit() { return mouse_limit_setting().load(std::memory_order_relaxed); }
+
+// Locked on, the mouse's degrees turn the camera directly, up to the limit
+// each update; what is over waits for the next updates, up to a second of
+// them, so a long sweep turns further than a short one.
+constexpr float kMouseCarryUpdates = 30.0f;
+
 #if defined(PORTABLEKIT_HAS_RENDERER)
 void controls_rows() {
     namespace ui = portablekit::ui;
@@ -189,17 +238,26 @@ void controls_rows() {
         row.note = "Right stick is not the camera";
     }
     int percent = static_cast<int>(std::lround(stick_speed() * 100.0f));
-    if (!ui::slider_row("Stick camera speed", percent, kStickSpeedMin, kStickSpeedMax, kStickSpeedStep, "%d%%", row))
-        return;
-    stick_speed_setting().store(static_cast<float>(percent) / 100.0f);
-    try {
-        const std::filesystem::path dir = portablekit::install::user_data_directory();
-        portablekit::install::SettingsEntries entries = portablekit::install::read_settings_file(dir);
-        entries[kStickSpeedKey] = std::to_string(percent / 100) + "." + (percent % 100 < 10 ? "0" : "") +
-                                  std::to_string(percent % 100);
-        portablekit::install::write_settings_file(dir, entries);
-    } catch (const std::exception &e) {
-        std::cerr << "[camera] settings.ini not written for " << kStickSpeedKey << ": " << e.what() << "\n";
+    if (ui::slider_row("Stick camera speed", percent, kStickSpeedMin, kStickSpeedMax, kStickSpeedStep, "%d%%", row)) {
+        stick_speed_setting().store(static_cast<float>(percent) / 100.0f);
+        write_percent_setting(kStickSpeedKey, percent);
+    }
+
+    ui::RowOptions mouse_row;
+    mouse_row.description = "Locked on, the fastest the mouse turns the camera. A small movement turns it a little "
+                            "and a quick flick turns it fast, up to this. 100% is the game's own speed.";
+    if (!options().mouse) {
+        mouse_row.disabled = true;
+        mouse_row.note = "Set by D012_NO_MOUSE_CAMERA";
+    } else if (!s.mouse) {
+        mouse_row.disabled = true;
+        mouse_row.note = "Mouse is off";
+    }
+    int limit = static_cast<int>(std::lround(mouse_turn_limit() * 100.0f));
+    if (ui::slider_row("Mouse turn limit", limit, kMouseLimitMin, kMouseLimitMax, kMouseLimitStep, "%d%%",
+                       mouse_row)) {
+        mouse_limit_setting().store(static_cast<float>(limit) / 100.0f);
+        write_percent_setting(kMouseLimitKey, limit);
     }
 }
 #endif
@@ -285,6 +343,30 @@ Turn take_mouse() {
 Mouse &mouse() {
     static Mouse m;
     return m;
+}
+
+// Locked on (not linked): the mouse's degrees for this update, at most the
+// Mouse turn limit's share of `full`, the degrees the game's own lock-on turn
+// makes in it; the rest carried (Controls > Mouse turn limit). lock_hook lets
+// the eye slew as fast as the turn asks.
+Turn lock_mouse(float full) {
+    Mouse &m = mouse();
+    const auto now = std::chrono::steady_clock::now();
+    if (now - m.last > std::chrono::milliseconds(250)) m.yaw = m.pitch = 0.0f;
+    m.last = now;
+    const Turn taken = take_mouse();
+    const float most = std::max(full, 0.0f) * mouse_turn_limit();
+    const float keep = most * kMouseCarryUpdates;
+    m.yaw = std::clamp(m.yaw + taken.yaw, -keep, keep);
+    m.pitch = std::clamp(m.pitch + taken.pitch, -keep, keep);
+    Turn out{std::clamp(m.yaw, -most, most), std::clamp(m.pitch, -most, most)};
+    m.yaw -= out.yaw;
+    m.pitch -= out.pitch;
+    if (options().trace && (taken.yaw != 0.0f || taken.pitch != 0.0f || out.yaw != 0.0f))
+        std::printf("[camera] read %u mouse lock-on %+.2f %+.2f degrees, turns %+.2f %+.2f, carried %+.2f %+.2f "
+                    "(limit %.2f)\n",
+                    pad().reads, taken.yaw, taken.pitch, out.yaw, out.pitch, m.yaw, m.pitch, most);
+    return out;
 }
 
 struct CameraSaved {
@@ -451,7 +533,9 @@ bool camera_stick_input(Guest *g, gaddr camera, float full, bool free, float &tu
             look.yaw = taken.yaw;
             look.closer = -taken.pitch;  // as add_mouse adds it to the stick's Y
         } else {
-            add_mouse(x, y);
+            const Turn taken = lock_mouse(full);
+            look.yaw = taken.yaw;
+            look.closer = -taken.pitch;
         }
     }
     turn = stick_axis(x, options().dead_zone);
@@ -578,20 +662,33 @@ void lock_hook(Guest *g, gaddr mode, gaddr camera) {
     const float step = time_step(g, camera);
     const float speed = ldf(g, row + ROW_LOCK_YAW_SPEED + 4u * speed_index(g, camera));
     float turn = 0.0f, closer = 0.0f;
-    // The mouse pushes the stick here; direct degrees reach lock-on only in a
-    // linked battle, sent while this camera was still free.
+    // The mouse's degrees, direct (lock_mouse; in a linked battle, those sent
+    // while this camera was still free, and otherwise a push of the stick).
     Look look;
     if (!camera_stick(g, camera, speed * step, false, turn, closer, look)) return;
     const float distance_speed = ldf(g, row + ROW_LOCK_DISTANCE_SPEED);
     const float per_degree = speed > 0.0f ? distance_speed / speed : 0.0f;
     const float delta = ldf(g, mode + LOCK_YAW_DELTA) + turn * kDegrees * speed * step + look.yaw * kDegrees;
     g_stf(g, mode + LOCK_YAW_DELTA, delta);
+    // The eye turns the view toward the new target at most the game's step a
+    // frame: as fast as the mouse's turn asks, up to 4 times. From this
+    // update's input alone (the stick counted at most a full push, as the
+    // game's cap had it), so a replay's track and both linked copies give the
+    // same.
+    const float full = speed * step;
+    if (full > 0.0f && look.yaw != 0.0f) {
+        const float asked = std::fabs(std::clamp(turn, -1.0f, 1.0f) * full + look.yaw) / full;
+        if (asked > 1.0f) camera_lock_slew_scale(asked);
+    }
     const float distance = std::clamp(ldf(g, mode + LOCK_DISTANCE) - closer * distance_speed * step - look.closer * per_degree,
                                       ldf(g, row + ROW_LOCK_MIN), ldf(g, row + ROW_LOCK_MAX));
     g_stf(g, mode + LOCK_DISTANCE, distance);
     announce("lock-on");
     trace("lock-on", turn, closer, delta, distance);
     trace_look("lock-on", look);
+    if (options().trace)
+        std::printf("[camera] read %u lock-on view yaw %+.2f degrees before this update's eye\n", pad().reads,
+                    ldf(g, mode + 0x0Cu) / kDegrees);
 }
 
 namespace decomp = d012::decomp;

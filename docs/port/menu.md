@@ -44,6 +44,7 @@ what it does, and for some settings a preview of what it does:
 | Right stick D-pad point | The line on each axis past which the stick presses that direction | the pad, live |
 | Analog movement in battle | No preview: on by default; your fighter walks where the left stick points. A change counts from the next battle. Online, each player's own choice moves their own fighter ([analog-movement.md](analog-movement.md) 8.10) | the setting |
 | Stick camera speed | No preview: 100% by default; how fast a full push of the right stick turns the camera, as a share of the game's own camera speed option. Online, each player's own setting turns their own camera, from the next battle ([right-stick-camera.md](right-stick-camera.md) 4) | the setting |
+| Mouse turn limit | No preview: 200% by default; locked on, the fastest the mouse turns the camera, as a share of the game's own speed; smaller movements turn it less ([right-stick-camera.md](right-stick-camera.md) 4a) | the setting |
 | Mouse sensitivity | How far 100 counts of mouse motion turn the camera, and the counts for a full turn | the setting |
 | Resolution | Close-ups of one place on the screen at ×1, ×2, the step below the paused one, and as paused (see below) | the paused frame |
 | Scaling filter | Close-ups of the screen with Sharp and with Smooth, at the size the game is drawn and shown now; when the two are the same (Auto draws at about the screen's size), also at Resolution ×2 | the paused frame |
