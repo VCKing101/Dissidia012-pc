@@ -11,8 +11,9 @@ The gamepad's buttons, the six moves included, are rebound in the same way since
 
 ## One key for a two-button move
 
-The Controls page's **Keyboard and mouse** section lists six more rows after the PSP's controls. Each key presses
-both of the move's buttons at once:
+The Controls page's **Keyboard and mouse** section opens **Keys and mouse buttons**, a page of its own since
+12 December ([Gamepad buttons](gamepad-buttons.md#pages-of-their-own)), which lists six more rows after the PSP's
+controls. Each key presses both of the move's buttons at once:
 
 | Row | Buttons | Key |
 | --- | --- | --- |

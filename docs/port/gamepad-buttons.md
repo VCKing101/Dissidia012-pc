@@ -1,13 +1,15 @@
 # Gamepad buttons
 
-> 12 December 2026. Built: PortableKit patch 0149 (`host/input/pad_bindings.*`, the renderer's pad read, the
+> 12 December 2026. Built: PortableKit patches 0149 and 0150 (`host/input/pad_bindings.*`, the renderer's pad read, the
 > Controls page, settings) and the port's prompts (`d012_button_prompts.cpp`, `d012_dialogs.cpp` and the texts that
 > name buttons). The plan this follows was approved on 10 December.
 
 Players could rebind every key on the keyboard but none of the gamepad's buttons: the gamepad had only Confirm
 button (cross and circle trade places), Swap shoulders and triggers, Trigger point and Right stick, and the port
-fixed LT/RT to the BGM selector and R3 to the camera's recentre. The Controls page now has a **Gamepad buttons**
-section, after Gamepad, where each of the PSP's controls can be put on any button of the pad.
+fixed LT/RT to the BGM selector and R3 to the camera's recentre. The Controls page's Gamepad section now ends with
+a **Gamepad buttons** row (Default or Changed) that opens a page of its own, where each of the PSP's controls can be
+put on any button of the pad. Back returns to the row. The keyboard's rows moved to a page of their own the same
+way, **Keys and mouse buttons** in the Keyboard and mouse section (see the end).
 
 ## What can be moved
 
@@ -55,7 +57,7 @@ chose the button never reaches the menu: the menu ignores the pad until every bu
 The rows name the buttons as the pad in use prints them (A, ×, B on a Nintendo pad's bottom button; LB, L1 or L;
 LT, L2 or ZL; P1 to P4 on an Xbox Elite, R4, L4, R5, L5 on a Steam Deck), and by the Xbox names with no pad
 connected. **Restore control defaults** puts them back, and so does a
-**Default buttons** row at the end of the section, which also puts Confirm button and Swap shoulders and triggers
+**Default buttons** row at the end of the page, which also puts Confirm button and Swap shoulders and triggers
 back.
 
 L3 and R3 together still open this menu whatever they are bound to, so the menu can always be reached from the pad.
@@ -96,6 +98,25 @@ paddle and R2 on RB, "P3/RB BGM"), the message, save and keyboard screens' OK an
 input display, the Jecht timing lines and the skill pages' L2/R2. A face button another control now holds is drawn
 by position in the PlayStation style, so Training never shows two controls with one shape.
 
+## Pages of their own
+
+> 12 December 2026, PortableKit patch 0150.
+
+Together the pad's and the keyboard's rows made the Controls page about fifty rows long, so each is a page of its
+own, opened from a row as the Cheats page's PPSSPP cheat file is:
+
+- **Gamepad buttons**, the last row of the Gamepad section, says Default or Changed and opens the pad's rows and
+  Default buttons.
+- **Keys and mouse buttons**, after the mouse rows of the Keyboard and mouse section, says Default or Changed and
+  opens the keyboard's rows, the Esc and F3 lines, a new **Default keys** row (every key and mouse button back, the
+  rest of the page as it was) and **Use the classic keyboard layout**, which was at the foot of the Controls page.
+
+On either page Back (B, ○ or Esc) returns to the row that opened it, and the footer says Back rather than Pause
+menu; the same now goes for the other pages opened from a row (the font list, texture packs, the cheat file, save
+import and export). Back while a row waits for a button or key does not leave: the press goes to the row.
+`Menu::gamepad_buttons` and `Menu::key_bindings` are the two pages, `pad_page_open_` and `key_page_open_` their
+state; Restore control defaults stays on the Controls page.
+
 ## Player 2
 
 Player 2's pad uses the same rows, as it uses Confirm button and Swap shoulders and triggers. A layout of its own for
@@ -121,7 +142,7 @@ PortableKit, nothing of the game's in `host/`:
 - Settings `input.pad.*`, written only when they differ from the defaults. `<prefix>_TRACE_PAD` logs the rows as the
   game gets them at load (`[pad] gamepad: cross=South* ...`, `*` for a default). `<prefix>_NO_PAD_BUTTONS=1` plays
   with the usual layout whatever the file says, leaves the file's rows as they are and greys out the section.
-- The Controls page section (`Menu::gamepad_buttons`) and the capture of a pad button or trigger in `ui/layer.cpp`
+- The Controls page's Gamepad buttons page (`Menu::gamepad_buttons`) and the capture of a pad button or trigger in `ui/layer.cpp`
   (`begin_pad_capture`, `take_captured_pad`).
 - `ButtonPrompts::pad` (the pad button on each of the PSP's eight buttons) and `ButtonPrompts::extras` (L2, R2, L3,
   R3), and `pad_button_name(kind, button)`; the fields the port read before (`cross`, `circle`, `l_r_on_triggers` ...)
@@ -153,6 +174,14 @@ The port: `extra_labels` in `d012_profile.cpp`, the prompt drawing for any butto
     it!" in battle, Training's pause tabs as the □ shape (L, on the left button) and R1.
   - `D012_NO_PAD_BUTTONS=1` with that saved layout: the trace shows every default, the section is greyed out ("Set
     by D012_NO_PAD_BUTTONS") and does nothing when chosen, and the file's rows are kept.
+
+Pages of their own (patch 0150), on a saved layout, each capture looked at: the Controls page's Gamepad buttons row
+reads Changed and opens the page at the top with × focused and "B Back" in the footer; Esc while Dash waits for a
+button leaves Dash as it was and stays on the page; B returns to the row, the footer then "Pause menu". Keys and
+mouse buttons, opened from the scrolled foot of the Controls page, opens at its heading with Move forward focused;
+Esc while a row waits for a key cancels and stays; F added to Move forward reads "W / F" and Esc returns to the row,
+then Changed; Default keys puts F back on ○ and the row reads Default; the page ends with the Esc and F3 lines,
+Default keys and Use the classic keyboard layout.
 
 Not checked here: a real pad's paddles, touchpad and share button (the virtual pad has them, a real one is the
 owner's), analog triggers bound to a face control on a real pad, the Nintendo style in the game, the Steam Deck,

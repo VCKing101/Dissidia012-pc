@@ -1,0 +1,339 @@
+From bd90466620f4b1053f3617b9f9cc4a743d9d91cc Mon Sep 17 00:00:00 2001
+From: VCKing101 <59761021+VCKing101@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 11:05:01 +1030
+Subject: [PATCH] Controls: Gamepad buttons and Keys and mouse buttons on pages
+ of their own
+
+The pad's rows and the keyboard's made the Controls page about fifty rows
+long. Each is now a page of its own, opened from a row as the Cheats
+page's cheat file is: Gamepad buttons ends the Gamepad section, Keys and
+mouse buttons follows the mouse rows of Keyboard and mouse, and each row
+says Default or Changed.
+
+The keys page holds the key rows, the Esc and F3 lines, a new Default
+keys row (every key and mouse button back) and Use the classic keyboard
+layout, moved from the foot of the Controls page. Back returns to the
+row that opened the page, unless a row is waiting for a press; the
+footer says Back on any page opened from a row. A page opens at its top
+with its first row focused, the scroll reset at the press so the focus
+does not scroll the heading away.
+
+Tested on Windows with Dissidia 012 and the input script's virtual pad.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ docs/PROFILE_GUIDE.md |   4 +-
+ host/ui/menu.cpp      | 204 ++++++++++++++++++++++++++++--------------
+ 2 files changed, 141 insertions(+), 67 deletions(-)
+
+diff --git a/docs/PROFILE_GUIDE.md b/docs/PROFILE_GUIDE.md
+index f6d0e4c..7e85d43 100644
+--- a/docs/PROFILE_GUIDE.md
++++ b/docs/PROFILE_GUIDE.md
+@@ -67,9 +67,9 @@ Two more are for a port that goes further than the PSP did, and both are null un
+ 
+ `trigger_profiles` are for how a game is played rather than how it is run: what the triggers may press instead of L and R, each with the key settings.ini keeps and the label the menu shows. Yakumo offers Bows (R on L2 to hold the aim, △ on R2 to shoot) and Bowguns (R and ○). Without any, the triggers press L and R and the menu has no row for them.
+ 
+-`extra_buttons` names the buttons a modern pad has and a PSP lacks (`input::kExtraL2`, `kExtraR2`, `kExtraL3`, `kExtraR3`) that the port itself gives a meaning, reading them with `hle_extension::extra_buttons()`; the game never sees them. With L2 or R2 named, the triggers press those instead of copies of L and R (a trigger profile the player picks still wins), and Keyboard and mouse lists bindings for the buttons named (`input.bind.l2` and so on; 1 and 3 are L2 and R2 by default). Gamepad buttons lists a row for each too (`input.pad.l2` and so on; LT, RT, the stick clicks by default), named by `extra_labels` when the profile gives one ("L2 (BGM menu or battle)"), else L2, R2, L3, R3. `<prefix>_NO_EXTRA_BUTTONS=1` treats it as empty. Without it the triggers press L and R and the menu lists none of them.
++`extra_buttons` names the buttons a modern pad has and a PSP lacks (`input::kExtraL2`, `kExtraR2`, `kExtraL3`, `kExtraR3`) that the port itself gives a meaning, reading them with `hle_extension::extra_buttons()`; the game never sees them. With L2 or R2 named, the triggers press those instead of copies of L and R (a trigger profile the player picks still wins), and Keys and mouse buttons (a page opened from the Controls page's Keyboard and mouse section) lists bindings for the buttons named (`input.bind.l2` and so on; 1 and 3 are L2 and R2 by default). Gamepad buttons (a page opened from its Gamepad section) lists a row for each too (`input.pad.l2` and so on; LT, RT, the stick clicks by default), named by `extra_labels` when the profile gives one ("L2 (BGM menu or battle)"), else L2, R2, L3, R3. `<prefix>_NO_EXTRA_BUTTONS=1` treats it as empty. Without it the triggers press L and R and the menu lists none of them.
+ 
+-`combos` are moves the game makes from two of the PSP's buttons together, each a `ComboControl`: the key settings.ini keeps it under (`input.bind.<key>`), the label the menu shows, the SceCtrlButtons it presses, and the key or mouse button bound to it until the player says otherwise. Keyboard and mouse lists one row each after the PSP's own controls, and so does Gamepad buttons (`input.pad.<key>`, no button by default); the key or pad button presses all of its buttons in the same read, which a game that tests "R held and × pressed" takes as the move. At most `input::kCombos`. Dissidia 012 lists its dodge (R + ×), dash, EX Mode, summon and two assists.
++`combos` are moves the game makes from two of the PSP's buttons together, each a `ComboControl`: the key settings.ini keeps it under (`input.bind.<key>`), the label the menu shows, the SceCtrlButtons it presses, and the key or mouse button bound to it until the player says otherwise. Keys and mouse buttons lists one row each after the PSP's own controls, and so does Gamepad buttons (`input.pad.<key>`, no button by default); the key or pad button presses all of its buttons in the same read, which a game that tests "R held and × pressed" takes as the move. At most `input::kCombos`. Dissidia 012 lists its dodge (R + ×), dash, EX Mode, summon and two assists.
+ 
+ `keyboard_defaults` changes the framework's keyboard and mouse for a game played otherwise. Only bindings settings.ini does not hold are taken from it, with one exception: the mouse wheel. Wheel Up and Wheel Down are bindings like a key (each notch presses its control for two of the game's pad reads and lets go for two, `<prefix>_WHEEL_HOLD` and `<prefix>_WHEEL_GAP` change that), and a settings.ini from before they existed held every binding; so a file without `input.bindings_version=2` gets the defaults' wheel bindings added where their control has room and the wheel is bound nowhere else, once. Binding the wheel to D-pad up and down there makes it move through the game's lists. With Num Lock off, the keypad's number keys are keys of their own, named after the keys printed under the numbers (Keypad Up for 8, Keypad Clear for 5, Keypad Home for 7 and so on), so one keypad key can press one control with Num Lock on and another with it off; a keypad key bound only one way presses it whatever Num Lock says (`input::key_held`). `<prefix>_NO_NUM_LOCK_KEYS=1` reads the numbers whatever Num Lock says.
+ 
+diff --git a/host/ui/menu.cpp b/host/ui/menu.cpp
+index d9bddc8..82be58f 100644
+--- a/host/ui/menu.cpp
++++ b/host/ui/menu.cpp
+@@ -244,7 +244,9 @@ private:
+     void frame_rate_row();
+     void audio();
+     void controls();
+-    void gamepad_buttons();
++    // Controls' two pages of their own, false while closed.
++    bool gamepad_buttons();
++    bool key_bindings();
+     void tilt_controls();
+     void network();
+     void network_status();
+@@ -301,12 +303,19 @@ private:
+     PadRefusal pad_refusal_;
+     bool cheat_file_open_{};       // the Cheats page shows the cheat file's cheats
+     bool focus_cheat_file_row_{};  // back from them: the row that opened them
++    bool pad_page_open_{};         // the Controls page shows Gamepad buttons
++    bool focus_pad_row_{};         // back from it: the row that opened it
++    bool key_page_open_{};         // the Controls page shows Keys and mouse buttons
++    bool focus_key_row_{};         // back from it: the row that opened it
++    bool page_opened_{};           // one of them opened: its first row focused at its first frame
+ };
+ 
+ bool Menu::sub_screen_open() const {
+-    // Back closes the font list, the texture packs, the cheat file or the
+-    // save import and export before it leaves the page.
+-    return (tab_ == 0 && (font_list_open() || texture_pack_screen_open())) || (tab_ == 4 && cheat_file_open_) ||
++    // Back closes the font list, the texture packs, the gamepad's buttons,
++    // the keys, the cheat file or the save import and export before it
++    // leaves the page.
++    return (tab_ == 0 && (font_list_open() || texture_pack_screen_open())) ||
++           (tab_ == 2 && (pad_page_open_ || key_page_open_)) || (tab_ == 4 && cheat_file_open_) ||
+            (tab_ == system_tab() && save_screen_open());
+ }
+ 
+@@ -843,13 +852,26 @@ bool pad_row_listed(input::Action action) {
+ 
+ } // namespace
+ 
+-// Controls > Gamepad buttons: each control on any button of the pad. The
+-// rows show the buttons with Confirm button and Swap shoulders and triggers
+-// over them, which is what the game gets; settings.ini keeps them before.
+-void Menu::gamepad_buttons() {
++// Controls > Gamepad buttons, a page of its own: each control on any button
++// of the pad. The rows show the buttons with Confirm button and Swap
++// shoulders and triggers over them, which is what the game gets;
++// settings.ini keeps them before.
++bool Menu::gamepad_buttons() {
++    if (!pad_page_open_) return false;
++    Layer &layer = Layer::get();
++    if (back_ && !pad_binding_ && !layer.capturing_pad()) {
++        pad_page_open_ = false;
++        focus_pad_row_ = true;
++        return true;
++    }
+     settings::Settings &s = settings::current();
++    // Not at the press: the rows after the one that opened it would take
++    // it. The press scrolled to the top, so the focus scrolls nothing.
++    if (page_opened_) {
++        page_opened_ = false;
++        focus_next_row();
++    }
+     section("Gamepad buttons");
+-    Layer &layer = Layer::get();
+     const bool cross_confirms = portablekit::game().confirm_button == 1u;
+     const std::uint32_t extras = portablekit::active_extra_buttons();
+     const bool off = portablekit::env_set("NO_PAD_BUTTONS");
+@@ -928,6 +950,83 @@ void Menu::gamepad_buttons() {
+         settings::save();
+     }
+     ImGui::PopID();
++    return true;
++}
++
++// Controls > Keys and mouse buttons, a page of its own: one row per
++// control; choose it, then press a key or a mouse button.
++bool Menu::key_bindings() {
++    if (!key_page_open_) return false;
++    Layer &layer = Layer::get();
++    if (back_ && !binding_ && !layer.capturing_binding()) {
++        key_page_open_ = false;
++        focus_key_row_ = true;
++        return true;
++    }
++    settings::Settings &s = settings::current();
++    if (page_opened_) {
++        page_opened_ = false;
++        focus_next_row();
++    }
++    section("Keys and mouse buttons");
++    if (binding_) {
++        if (const auto pressed = layer.take_captured_binding()) {
++            if (*pressed != input::kNone) {
++                input::assign(s.bindings, *binding_, *pressed);
++                settings::save();
++            }
++            binding_.reset();
++        } else if (!layer.capturing_binding()) {
++            binding_.reset();
++        }
++    }
++    for (std::size_t i = 0; i < input::kActions; ++i) {
++        const auto action = static_cast<input::Action>(i);
++        if (action == input::Action::Jump && portablekit::game().tilt == nullptr) continue;
++        // The extra buttons only for a port that reads them.
++        if (const std::uint32_t extra = input::extra_bit(action);
++            extra != 0u && (portablekit::active_extra_buttons() & extra) == 0u)
++            continue;
++        // The combos the game names, under their own names.
++        const ComboControl *combo = portablekit::combo_control(action);
++        if (input::combo_index(action) >= 0 && combo == nullptr) continue;
++        std::string value = input::format(s.bindings[i]);
++        if (binding_ == action) value = "Press a key or a mouse button";
++        else if (value.empty()) value = "None";
++        const RowOptions o{false, {},
++                           "Press a key or a mouse button, or turn the mouse wheel, to add it, or one it has "
++                           "already to remove it; Esc cancels. A key taken from another control leaves that one. "
++                           "A notch of the wheel is a short press."};
++        const std::string label = control_label(action);
++        if (value_row(label.c_str(), value, o) && !binding_) {
++            binding_ = action;
++            layer.begin_binding_capture();
++        }
++    }
++    info_row("Esc", "This menu");
++    info_row("F3", "Performance overlay");
++
++    ImGui::Dummy({0.0f, font_gap()});
++    if (button_row("Default keys", {false, {}, "Every control back on its usual key and mouse button."})) {
++        s.bindings = settings::defaults().bindings;
++        settings::save();
++    }
++    if (button_row("Use the classic keyboard layout",
++                   {false, {}, "The keys of earlier versions, for play without a mouse: I J K L move, Z X A S are "
++                               "the face buttons, Q and W are L and R."})) {
++        // The game's combos keep their keys, but for those the layout uses.
++        input::Bindings classic = input::classic_bindings();
++        std::array<bool, input::kActions> kept{};
++        for (std::size_t i = 0; i < input::kActions; ++i) {
++            const bool combo = input::combo_index(static_cast<input::Action>(i)) >= 0;
++            kept[i] = !combo;
++            if (combo) classic[i] = s.bindings[i];
++        }
++        input::keep_saved(classic, kept);
++        s.bindings = classic;
++        settings::save();
++    }
++    return true;
+ }
+ 
+ // Only for a game that tilts (GameProfile::tilt).
+@@ -1049,6 +1148,7 @@ void Menu::tilt_controls() {
+ }
+ 
+ void Menu::controls() {
++    if (gamepad_buttons() || key_bindings()) return;
+     settings::Settings &s = settings::current();
+     section("Gamepad");
+     {
+@@ -1244,7 +1344,22 @@ void Menu::controls() {
+         }
+     }
+ 
+-    gamepad_buttons();
++    {
++        // Gamepad buttons, a page of its own.
++        const bool off = portablekit::env_set("NO_PAD_BUTTONS");
++        const bool usual = off || (s.pad_buttons == settings::defaults().pad_buttons);
++        if (focus_pad_row_) {
++            focus_next_row();
++            focus_pad_row_ = false;
++        }
++        if (value_row("Gamepad buttons", usual ? "Default" : "Changed",
++                      {false, off ? "Set by " + portablekit::env_name("NO_PAD_BUTTONS") : std::string(),
++                       "Put each control on any button of the gamepad, the back paddles too."})) {
++            pad_page_open_ = true;
++            page_opened_ = true;
++            ImGui::SetScrollY(0.0f);
++        }
++    }
+ 
+     tilt_controls();
+ 
+@@ -1310,44 +1425,16 @@ void Menu::controls() {
+             settings::save();
+         }
+     }
+-    // One row per control: activate it, then press a key or a mouse button.
+-    Layer &layer = Layer::get();
+-    if (binding_) {
+-        if (const auto pressed = layer.take_captured_binding()) {
+-            if (*pressed != input::kNone) {
+-                input::assign(s.bindings, *binding_, *pressed);
+-                settings::save();
+-            }
+-            binding_.reset();
+-        } else if (!layer.capturing_binding()) {
+-            binding_.reset();
+-        }
++    if (focus_key_row_) {
++        focus_next_row();
++        focus_key_row_ = false;
+     }
+-    for (std::size_t i = 0; i < input::kActions; ++i) {
+-        const auto action = static_cast<input::Action>(i);
+-        if (action == input::Action::Jump && portablekit::game().tilt == nullptr) continue;
+-        // The extra buttons only for a port that reads them.
+-        if (const std::uint32_t extra = input::extra_bit(action);
+-            extra != 0u && (portablekit::active_extra_buttons() & extra) == 0u)
+-            continue;
+-        // The combos the game names, under their own names.
+-        const ComboControl *combo = portablekit::combo_control(action);
+-        if (input::combo_index(action) >= 0 && combo == nullptr) continue;
+-        std::string value = input::format(s.bindings[i]);
+-        if (binding_ == action) value = "Press a key or a mouse button";
+-        else if (value.empty()) value = "None";
+-        const RowOptions o{false, {},
+-                           "Press a key or a mouse button, or turn the mouse wheel, to add it, or one it has "
+-                           "already to remove it; Esc cancels. A key taken from another control leaves that one. "
+-                           "A notch of the wheel is a short press."};
+-        const std::string label = control_label(action);
+-        if (value_row(label.c_str(), value, o) && !binding_) {
+-            binding_ = action;
+-            layer.begin_binding_capture();
+-        }
++    if (value_row("Keys and mouse buttons", s.bindings == settings::defaults().bindings ? "Default" : "Changed",
++                  {false, {}, "Put each control on any key or mouse button."})) {
++        key_page_open_ = true;
++        page_opened_ = true;
++        ImGui::SetScrollY(0.0f);
+     }
+-    info_row("Esc", "This menu");
+-    info_row("F3", "Performance overlay");
+ 
+     ImGui::Dummy({0.0f, font_gap()});
+     if (button_row("Restore control defaults",
+@@ -1442,21 +1529,6 @@ void Menu::controls() {
+             settings::save();
+         }
+     }
+-    if (button_row("Use the classic keyboard layout",
+-                   {false, {}, "The keys of earlier versions, for play without a mouse: I J K L move, Z X A S are "
+-                               "the face buttons, Q and W are L and R."})) {
+-        // The game's combos keep their keys, but for those the layout uses.
+-        input::Bindings classic = input::classic_bindings();
+-        std::array<bool, input::kActions> kept{};
+-        for (std::size_t i = 0; i < input::kActions; ++i) {
+-            const bool combo = input::combo_index(static_cast<input::Action>(i)) >= 0;
+-            kept[i] = !combo;
+-            if (combo) classic[i] = s.bindings[i];
+-        }
+-        input::keep_saved(classic, kept);
+-        s.bindings = classic;
+-        settings::save();
+-    }
+ }
+ 
+ std::string format_duration(std::uint64_t ms) {
+@@ -2674,24 +2746,26 @@ void Menu::settings_screen() {
+     // The buttons, at the bottom right.
+     look::hairline(draw, {margin, footer_top}, width - margin * 2.0f);
+     const bool change = page_has_changes(tab_);
++    // Back leaves a page opened from a row for that row, else the settings.
++    const char *const back = sub_screen_open() ? "Back" : "Pause menu";
+     const float hint_width = change ? hints_width({{Control::Confirm, "Select"},
+                                                    {Control::Change, "Change"},
+-                                                   {Control::Back, "Pause menu"},
++                                                   {Control::Back, back},
+                                                    {Control::Tabs, "Section"},
+                                                    {Control::Menu, "Resume"}})
+                                     : hints_width({{Control::Confirm, "Select"},
+-                                                   {Control::Back, "Pause menu"},
++                                                   {Control::Back, back},
+                                                    {Control::Tabs, "Section"},
+                                                    {Control::Menu, "Resume"}});
+     ImGui::SetCursorScreenPos({std::max(margin, width - margin - hint_width), footer_top + std::round(font * 1.0f)});
+     if (change)
+         hints({{Control::Confirm, "Select"},
+                {Control::Change, "Change"},
+-               {Control::Back, "Pause menu"},
++               {Control::Back, back},
+                {Control::Tabs, "Section"},
+                {Control::Menu, "Resume"}});
+     else
+-        hints({{Control::Confirm, "Select"}, {Control::Back, "Pause menu"}, {Control::Tabs, "Section"},
++        hints({{Control::Confirm, "Select"}, {Control::Back, back}, {Control::Tabs, "Section"},
+                {Control::Menu, "Resume"}});
+     ImGui::End();
+ }
+-- 
+2.53.0.windows.1
+

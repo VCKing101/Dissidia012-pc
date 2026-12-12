@@ -226,6 +226,8 @@ disassembler and the new `tools/port/` scripts cover the analysis.
 - [Gamepad buttons](gamepad-buttons.md) (12 December): each of the PSP's controls, the BGM selector's L2 and R2,
   R3 and the six two-button moves on any button of the pad, paddles included; Confirm button and Swap shoulders and
   triggers stay as switches over the rows, and the prompts and the port's texts name the button in use (patch 0149).
+  The pad's rows and the keyboard's are each a page of their own, opened from a row of the Controls page (patch
+  0150).
 
 ## Sharp text (22 November 2026)
 
