@@ -118,10 +118,12 @@ Limits, all from the stock game:
 | --- | --- |
 | `D012_NO_MOUSE_CAMERA=1` | The mouse turns nothing (as before 4 November 2026); the stick is unchanged |
 | `D012_NO_RIGHT_STICK_CAMERA=1` | The game's own camera: no stick hook, no pad wrapper, and R3 does nothing. The free update stays in, without the hook, while the world map's camera-follow dead zone is on ([analog-movement.md](analog-movement.md) section 7) |
-| `D012_CAMERA_SENSITIVITY=<f>` | Full deflection as a share of the stock D-pad step; default 1.0, from 0.05 to 4. Lock-on still caps at 1 |
+| `D012_CAMERA_SENSITIVITY=<f>` | Full deflection as a share of the stock D-pad step, from 0.05 to 4, in place of Controls > Stick camera speed (whose row then shows it, disabled). Lock-on still caps at 1 |
 | `D012_CAMERA_DEAD_ZONE=<f>` | The per-axis dead zone; default 0.18 (the plugin's), from 0 to 0.9 |
 | `D012_CAMERA_INVERT_X=1`, `D012_CAMERA_INVERT_Y=1` | Turn the other way / move the other way vertically; added to the menu's inversion and the game's options |
 | `D012_TRACE_STICK_CAMERA=1` | Logs each frame the stick moves a camera: mode, turn, closer, the new yaw (or lock-on turn) and the distance |
+| `D012_MOUSE_CAMERA_SPRING=1` | The mouse's turns are eased in by the game's camera spring, as before 13 December 2026 (4a) |
+| `D012_TRACE_CAMERA_SPRING=1` | Logs each update of the local camera: the drawn view's yaw, the yaw the mode wants, the lag and the spring's coefficients |
 | `D012_CAMERA_VERIFY_HOOK=1` | With `D012_DECOMP_VERIFY=1`, the differential test checks the hooked updates themselves, not the plain decompiled ones |
 
 PortableKit's controls page already has the entries that apply:
@@ -132,7 +134,23 @@ PortableKit's controls page already has the entries that apply:
 
 The "Analog camera" and "Camera speed" rows appear only for a profile with a `CameraDriver`. This port does not
 register one: those rows would turn the camera in degrees a second in place of the game's speed option, and they say
-"quest camera". So sensitivity is the variable above. The mouse is section 4a.
+"quest camera". The port adds its own row instead (`ui::add_controls_rows`, from `camera::install`, so after the
+Battle section):
+
+- **Camera > Stick camera speed**, 25% to 400% in steps of 5, 100% by default: a full push as a share of the stock
+  D-pad step, so the game's camera-speed option still applies under it. Lock-on still caps the visible turn at 100%.
+  It is kept in settings.ini as `game.stick_camera_speed` (1.00 is 100%), which PortableKit's own settings leave
+  alone; `D012_CAMERA_SENSITIVITY` overrides it. Disabled while Right stick is not Camera (except on Android, as
+  PortableKit's invert rows are).
+- **Offline** a change counts at once, for player 2's stick in local versus too.
+- **Online** each copy sends its player's value as a battle links (`net::battle::set_stick_speed`, in the camera block
+  [communication-mode.md](communication-mode.md) describes), and both copies turn that player's camera by it until the
+  battle ends; a change mid-battle counts from the next, so the copies never differ. A saved network log lists it.
+- The mouse does not use it (4a).
+- **Camera > Mouse turn limit**, 100% to 400% in steps of 25, 200% by default: locked on, the fastest the mouse turns
+  the camera (4a). Disabled while the menu's Mouse is off.
+
+The mouse is section 4a.
 
 ## 4a. The mouse
 
@@ -147,19 +165,45 @@ between the flip that brought them and the next.
 - **Free camera and world map: direct.** The degrees go straight onto the yaw, on top of the stick's step, with no
   speed cap and nothing carried, so a flick turns as far and as fast as the hand. Vertical degrees move the distance
   by what the stick's full push moves it while turning that many degrees (`row[0x08] / row[0x14 + 4·speed]` a
-  degree). The stick's sensitivity (`D012_CAMERA_SENSITIVITY`) does not apply; the menu's Mouse sensitivity does.
+  degree). The stick's speed (Stick camera speed) does not apply; the menu's Mouse sensitivity does.
   The first stick-only version (below) felt wrong to the owner: a quick flick trailed the hand at the stick's 180
   degrees a second.
-- **Lock-on: a push of player 1's right stick** (`add_mouse`). Lock-on caps its turn at the stock speed and swings
-  back to the target anyway. The degrees become bytes 10 and 11 of the pad, on top of the stick's own push.
+- **Lock-on: direct, up to Controls > Mouse turn limit** (`lock_mouse`, 13 December 2026). Before, the degrees were a
+  push of the right stick, so any movement reached full speed at once and a long swipe was cut off at half a second:
+  a flick and a slow sweep turned alike. Now each update turns the mouse's degrees, at most the limit (100% to 400%,
+  200% by default, settings.ini `game.mouse_turn_limit`) times the game's own lock-on step; the rest is carried, up to
+  30 updates' worth (a second), and dropped after 250 ms without a camera update. The game's eye slews the visible
+  yaw toward its target at most one stock step a frame (`0x08B412B4..0x08B41354`, research doc section 3.2), so
+  `lock_hook` asks `camera_lock_slew_scale` for the update's own ratio, |clamp(stick, ±1) · step + mouse degrees| /
+  step, 1 to 4, and the decompiled lock update multiplies the row's lock-on speed word by it for that one eye call
+  and puts it back. The ratio comes from the update's input alone, so a replay's track and both linked copies give
+  the same. The eye's frustum-edge nudge reads the same word, so it is faster in those frames too. Lock-on still
+  re-centres when the target leaves the frame (V: a 60-degree flick at 100% turned the whole 60 degrees here).
+  V (Training, 13 December): at 400% a 60-degree flick turned 24, 24, 12 and the view followed 24 degrees in one
+  update; at 100% a 3-degree movement turned 3 and the 60-degree flick turned 6 a frame for 10 frames.
+- **No easing for the mouse** (13 December 2026). After each mode update the game springs the drawn eye
+  (camera `+0x00`, previous `+0x10`, velocity `+0x30`) toward the one the mode wants (`+0x20`), in mode vtable
+  `+0x7C` (`0x08B3D72C`), with coefficients 0.2 and 0.89 a frame. V (`D012_TRACE_CAMERA_SPRING=1`, Training):
+  a 60-degree locked-on flick moved the view 1.1 degrees of the 5.6 asked in its first update, trailed by up to 15
+  degrees, and settled over about 15 updates (half a second) after the mouse stopped: the delay and the floaty
+  feel the owner reported. Now an update with mouse degrees turns the drawn eye about the owner by the same yaw
+  (`camera_turn_drawn`): in free mode by the mouse's degrees, in lock-on by what the eye turned the view's yaw
+  (`mode+0x0C`) in that update (`camera_lock_turn_drawn`). The spring then has no gap from the turn and still eases
+  everything else. V: lag 0.00 in every update of a locked-on flick, the view still the update after the last;
+  a free-mode 60-degree flick turned the view 60 degrees in one update. Like the slew, it comes from the update's
+  own input. `D012_MOUSE_CAMERA_SPRING=1` keeps the game's easing for the mouse. Locked on, the drawn view turns
+  about half the eye's orbit angle (the camera looks at the target, not along the orbit), so a 60-degree flick
+  turns the picture about 28 degrees; Mouse sensitivity sets it.
+- **Lock-on in a linked battle: a push of the right stick** (`add_mouse`), as before: the degrees become bytes 10 and
+  11 of the pad, on top of the stick's own push.
 - **Online.** In a linked battle the sending copy picks by its camera's latest update (`send_mouse`): while its free
   camera took input within 250 ms, the degrees ride in the pad the link sends, the yaw as an s16 in 1/100 degree in
   the high half of the frame's `extra` word and the vertical as an s8 in 1/4 degree in its spare byte
   (`d012_net.cpp`); the rounding's remainder goes with the next frame. Otherwise they go in as the stick push. Both
   copies apply each player's degrees in that player's camera update (`linked_mouse`), so the camera turns alike; a
   frame that reaches lock-on with degrees adds them to the game's own per-frame turn.
-- **Size of a push.** A full push is the turn the local camera last made for one: the row's stock step at the camera-speed
-  option times dt, times `D012_CAMERA_SENSITIVITY` (6 degrees in lock-on and in free mode at the middle speed). A
+- **Size of a push** (lock-on in a linked battle). A full push is the turn the local camera last made for one: the row's stock step at the camera-speed
+  option times dt, times the stick camera speed (6 degrees in lock-on and in free mode at the middle speed). A
   frame turns at most that; the rest is carried to the next update, up to 15 full pushes (half a second), so a big
   swipe ends instead of spinning on. Lock-on still caps the visible turn at the D-pad's, as for the stick.
 - **Vertical** is the stick's vertical: the distance (which sets the height). With the game's default options, mouse

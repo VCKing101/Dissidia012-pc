@@ -32,6 +32,48 @@ void camera_free_update(Guest *g, gaddr mode, gaddr camera, CameraInputHook afte
     g_pop(g, 0x10u);
 }
 
+static float lock_slew_scale = 1.0f;
+static int lock_turn_drawn = 0;
+
+void camera_lock_slew_scale(float scale) {
+    lock_slew_scale = scale < 1.0f ? 1.0f : scale > 4.0f ? 4.0f : scale;
+}
+
+void camera_lock_turn_drawn(int on) { lock_turn_drawn = on; }
+
+void camera_turn_drawn(Guest *g, gaddr camera, float radians) {
+    if (radians == 0.0f) return;
+    const gaddr owner = g_ld32(g, camera + CAM_OWNER);
+    if (owner == 0) return;
+    float ox, oz;
+    {
+        const uint32_t wx = g_ld32(g, owner + 0x30u), wz = g_ld32(g, owner + 0x38u);
+        memcpy(&ox, &wx, 4);
+        memcpy(&oz, &wz, 4);
+    }
+    const float c = cosf(radians), s = sinf(radians);
+    /* Points about the owner; the velocity about the origin. */
+    const gaddr points[2] = {camera + 0x00u, camera + 0x10u};
+    for (int i = 0; i < 2; ++i) {
+        float x, z;
+        const uint32_t wx = g_ld32(g, points[i]), wz = g_ld32(g, points[i] + 8u);
+        memcpy(&x, &wx, 4);
+        memcpy(&z, &wz, 4);
+        x -= ox;
+        z -= oz;
+        g_stf(g, points[i], ox + x * c + z * s);
+        g_stf(g, points[i] + 8u, oz - x * s + z * c);
+    }
+    float vx, vz;
+    {
+        const uint32_t wx = g_ld32(g, camera + 0x30u), wz = g_ld32(g, camera + 0x38u);
+        memcpy(&vx, &wx, 4);
+        memcpy(&vz, &wz, 4);
+    }
+    g_stf(g, camera + 0x30u, vx * c + vz * s);
+    g_stf(g, camera + 0x38u, -vx * s + vz * c);
+}
+
 /* battle 0x08B40014 */
 void camera_lock_update(Guest *g, gaddr mode, gaddr camera, CameraInputHook after_input) {
     g_push(g, 0x20u);
@@ -42,8 +84,41 @@ void camera_lock_update(Guest *g, gaddr mode, gaddr camera, CameraInputHook afte
         g_st32(g, mode + LOCK_STATE, 0);
     }
     g_call2(g, F_LOCK_INPUT, mode, camera);
+    lock_slew_scale = 1.0f;
+    lock_turn_drawn = 0;
     if (after_input != 0) after_input(g, mode, camera);
+    const int turn_drawn = after_input != 0 && lock_turn_drawn;
+    lock_turn_drawn = 0;
+    float yaw_before;
+    {
+        const uint32_t w = g_ld32(g, mode + 0x0Cu); /* the view's yaw, which the eye slews */
+        memcpy(&yaw_before, &w, 4);
+    }
+    /* The port's faster slew for this call of the eye only (camera_lock_slew_scale). */
+    gaddr slew = 0;
+    uint32_t slew_saved = 0;
+    if (after_input != 0 && lock_slew_scale > 1.0f) {
+        int32_t index = g_ld32s(g, camera + CAM_SPEED_INDEX);
+        index = index < 0 ? 0 : index > 2 ? 2 : index;
+        slew = camera_row(g, camera) + ROW_LOCK_YAW_SPEED + 4u * (uint32_t)index;
+        slew_saved = g_ld32(g, slew);
+        float speed;
+        memcpy(&speed, &slew_saved, 4);
+        g_stf(g, slew, speed * lock_slew_scale);
+    }
+    lock_slew_scale = 1.0f;
     g_call2(g, F_LOCK_EYE, mode, camera);
+    if (slew != 0) g_st32(g, slew, slew_saved);
+    if (turn_drawn) {
+        float yaw_after;
+        const uint32_t w = g_ld32(g, mode + 0x0Cu);
+        memcpy(&yaw_after, &w, 4);
+        const float pi = 3.14159265f;
+        float turned = yaw_after - yaw_before;
+        while (turned > pi) turned -= 2.0f * pi;
+        while (turned < -pi) turned += 2.0f * pi;
+        camera_turn_drawn(g, camera, turned);
+    }
     g_call2(g, F_LOCK_LOOKAT, mode, camera);
     g_call2(g, F_CAMERA_COLLIDE, mode, camera);
     g_call2(g, F_LOCK_HEIGHT, mode, camera);

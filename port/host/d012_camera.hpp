@@ -24,6 +24,11 @@ namespace d012::camera {
 // the rules a replay's track records (d012_replay.cpp).
 [[nodiscard]] bool mouse_enabled();
 [[nodiscard]] float follow_degrees();
+// The local right stick's full push as a share of the game's own step
+// (Controls > Stick camera speed, or D012_CAMERA_SENSITIVITY): an online
+// battle sends it as it links, and both copies turn this player's camera by
+// it until the battle ends.
+[[nodiscard]] float link_stick_speed();
 // Adds the mouse's motion since the last call to player 1's right stick,
 // given as a pad sample's bytes 10 and 11: the push a camera update gets
 // from it, sized by the local camera (d012_camera.cpp, "The mouse"). Once

@@ -170,8 +170,8 @@ After 30 seconds the game gives up by itself.
 
 ![The waiting band: Waiting for the other player... 4 s, with Hold to leave and the bar partly filled](../images/online-waiting.png)
 
-**Each player keeps their own camera settings.** The right-stick camera's dead zone, sensitivity and inverted axes
-are sent across, so the other game turns your camera the way you set it.
+**Each player keeps their own camera settings.** Stick camera speed, the right-stick camera's dead zone and inverted
+axes are sent across, so the other game turns your camera the way you set it. A change counts from the next battle.
 
 ## Group Battle
 

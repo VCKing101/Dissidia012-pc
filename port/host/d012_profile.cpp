@@ -520,11 +520,10 @@ const GameProfile &game() {
         .theme = &menu_themes().front(),
         .themes = menu_theme_choices(),
         .right_stick_camera = "the stick turns the camera in battle and on the world map, and up or down moves it "
-                              "closer or further. A full push turns it as fast as the game's own camera speed "
-                              "option; R3 recentres it in battle.",
+                              "closer or further. Stick camera speed sets how fast; R3 recentres it in battle.",
         .mouse_camera = "The free camera in battle and the world map turn by these degrees, and moving the mouse up "
-                        "or down moves the camera closer or further. Locked on, the mouse turns the camera as the "
-                        "right stick does.",
+                        "or down moves the camera closer or further. Locked on, Mouse turn limit sets how fast it "
+                        "can turn.",
         .extra_triggers = "In this game L2 and R2 switch the loading screen's D-pad between the menu music and the "
                           "battle music.",
         .font_preview_text = "Quick Battle  Cloud Strife  9,999 Gil  装備 アイテム",

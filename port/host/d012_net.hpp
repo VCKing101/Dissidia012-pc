@@ -120,6 +120,8 @@ struct Camera {
 void set_camera(const Camera &mine);
 // This copy's analog walk in battle, sent from the next link on.
 void set_analog_walk(bool mine);
+// This copy's stick camera speed (Controls > Stick camera speed), the same.
+void set_stick_speed(float mine);
 // The game's player 0 or 1's, while a battle is linked or watched.
 [[nodiscard]] Camera camera(int player);
 

@@ -2142,6 +2142,10 @@ void set_camera(const Camera &mine) {
 
 void set_analog_walk(bool mine) { my_camera().analog_walk = mine; }
 
+void set_stick_speed(float mine) {
+    my_camera().sensitivity = std::isfinite(mine) ? std::clamp(mine, 0.05f, 4.0f) : 1.0f;
+}
+
 Camera camera(int player) {
     if (watch_state().active) return watch_state().cameras[player == 0 ? 0 : 1];
     return player == local_player ? my_camera() : battle_link().their_camera;

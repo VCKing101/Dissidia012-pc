@@ -133,6 +133,21 @@ void camera_free_input(Guest *g, gaddr mode, gaddr camera, const CameraFollowZon
 void camera_free_update(Guest *g, gaddr mode, gaddr camera, CameraInputHook after_input);
 /* battle 0x08B40014: lock-on camera, one frame. */
 void camera_lock_update(Guest *g, gaddr mode, gaddr camera, CameraInputHook after_input);
+/* For the next camera_lock_update with a hook only, set from that hook: the
+ * lock-on eye (F_LOCK_EYE; the slew at 0x08B412B4..0x08B41354) slews the visible yaw toward its target
+ * at most row[0x6C + 4*speed] a dt unit; that row word is multiplied by
+ * `scale` (1 to 4) for the eye's call and put back after it, so the mouse
+ * can turn faster than the stock speed. Back to 1 after each update. */
+void camera_lock_slew_scale(float scale);
+/* For the next camera_lock_update with a hook only, set from that hook: after
+ * the eye, the drawn eye (current, previous and its velocity) is turned about
+ * the owner by as much as the eye turned the view's yaw, so the spring
+ * (mode vtable +0x7C, 0x08B3D72C) has no gap from that turn to ease out. */
+void camera_lock_turn_drawn(int on);
+/* Turns the camera's drawn eye (current +0x00, previous +0x10, velocity
+ * +0x30) about its owner's position by `radians` of yaw, the way the modes'
+ * yaw turns the eye they want. */
+void camera_turn_drawn(Guest *g, gaddr camera, float radians);
 
 #ifdef __cplusplus
 }
