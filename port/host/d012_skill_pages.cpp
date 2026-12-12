@@ -851,13 +851,7 @@ void run_shop_discard_window(Guest *g, const decomp::CallState &in, GuestRegs &o
 std::string page_keys() {
     namespace pki = portablekit::input;
     const pki::ButtonPrompts prompts = current_button_prompts();
-    const bool shoulders = portablekit::settings::current().swap_triggers;
     switch (prompts.style) {
-    case pki::PromptStyle::Xbox:
-        if (prompts.numbered_shoulders) return shoulders ? "L1/R1" : "L2/R2";
-        return shoulders ? "LB/RB" : "LT/RT";
-    case pki::PromptStyle::Nintendo:
-        return shoulders ? "L/R" : "ZL/ZR";
     case pki::PromptStyle::Keyboard: {
         const auto &bindings = portablekit::settings::current().bindings;
         const pki::Binding left = bindings[static_cast<std::size_t>(pki::Action::L2)][0];
@@ -866,7 +860,10 @@ std::string page_keys() {
         return "[" + pki::name(left) + "]/[" + pki::name(right) + "]";
     }
     default:
-        return shoulders ? "L1/R1" : "L2/R2";
+        // Wherever Swap shoulders and triggers and the Gamepad buttons rows
+        // put them.
+        return prompt_button_name(prompts, prompts.extras[static_cast<std::size_t>(pki::PromptExtra::L2)]) + "/" +
+               prompt_button_name(prompts, prompts.extras[static_cast<std::size_t>(pki::PromptExtra::R2)]);
     }
 }
 

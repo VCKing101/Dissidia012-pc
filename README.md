@@ -64,6 +64,9 @@ Get **one file** from the [latest release](https://github.com/VCKing101/Dissidia
   them even where a texture pack has its own.
 - **L and R on the triggers**: the PSP's L and R on LT/RT (L2/R2) instead of LB/RB (L1/R1), and the prompts to
   match (menu's Controls page, **Swap shoulders and triggers**).
+- **Put any control on any gamepad button**: each PSP button, the BGM switch, the camera's recentre and one-button
+  dodge, dash, EX Mode, summon and assists, back paddles included; the prompts show your buttons (menu's Controls
+  page, **Gamepad buttons**).
 - **Choose each player's controller**: player 1 and player 2 each on a controller of your choice or on the keyboard
   and mouse (menu's Controls page, **Player 1** and **Player 2**).
 - **More for keyboard players**: one key each for dodge, dash, EX Mode, summon and both assists; the mouse wheel moves

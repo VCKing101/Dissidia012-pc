@@ -1,0 +1,162 @@
+# Gamepad buttons
+
+> 12 December 2026. Built: PortableKit patch 0149 (`host/input/pad_bindings.*`, the renderer's pad read, the
+> Controls page, settings) and the port's prompts (`d012_button_prompts.cpp`, `d012_dialogs.cpp` and the texts that
+> name buttons). The plan this follows was approved on 10 December.
+
+Players could rebind every key on the keyboard but none of the gamepad's buttons: the gamepad had only Confirm
+button (cross and circle trade places), Swap shoulders and triggers, Trigger point and Right stick, and the port
+fixed LT/RT to the BGM selector and R3 to the camera's recentre. The Controls page now has a **Gamepad buttons**
+section, after Gamepad, where each of the PSP's controls can be put on any button of the pad.
+
+## What can be moved
+
+One row per control, in this order:
+
+| Row | Default | `settings.ini` |
+| --- | --- | --- |
+| × (confirm), ○ (back), □, △ | A, B, X, Y (bottom, right, left, top) | `input.pad.cross` and so on |
+| L, R | LB, RB | `input.pad.l`, `input.pad.r` |
+| START, SELECT | Menu, View | `input.pad.start`, `input.pad.select` |
+| D-pad up, down, left, right | The D-pad | `input.pad.dpad_up` and so on |
+| L2, R2 (BGM menu or battle) | LT, RT | `input.pad.l2`, `input.pad.r2` |
+| R3 (recentre camera) | Right stick click | `input.pad.r3` |
+| Dodge, Dash, EX Mode, Summon, Brave assist, HP assist | None | `input.pad.dodge` and so on |
+
+The extra buttons are listed only when the game reads them (`GameProfile::extra_buttons`; Dissidia 012 reads L2, R2
+and R3, so L3 has no row), with the profile's labels (`GameProfile::extra_labels`, new). The six moves are the
+keyboard's six move rows (`GameProfile::combos`): a pad button bound to one presses its two buttons together, as the
+key does. Once the direct-moves branch (`claude/keyboard-bindings-refactor-d820f9`, patch 0148) is merged they make
+the move directly, on the pad as on the keyboard: the pad's read asks `portablekit::combo_buttons()` as the keyboard's
+does.
+
+Any button the pad reports can be used: the four face buttons, LB, RB, LT, RT (past Trigger point), both stick
+clicks, the D-pad, Menu and View, and where the pad has them its share or mic button, a PlayStation touchpad's click
+and the back paddles (Xbox Elite, DualSense Edge, the Steam Deck's L4, L5, R4, R5 when the game sees the Deck
+itself rather than Steam's virtual pad). Not the Guide or PS button, which the system takes. The sticks stay the
+sticks.
+
+## Changing a row
+
+Choose a row ("Press a button on the gamepad"), then press the pad button for it:
+
+- A button no control has is **added** to the row. A row holds two buttons; a third replaces the second. This is how
+  a back paddle becomes a second × or a dodge. A button only an extra the game does not read had counts as free.
+- A button another control has **swaps** with the row's first button: put × on B and ○ goes to A, in one step. So
+  every PSP control always has a button, and the game can always be confirmed and paused.
+- A row with no button (one of the six moves) cannot take a PSP control's only button: the row says "The only
+  button of SELECT" for three seconds. It can take an extra button or a move's, which is then left with none.
+- The row's own button: removed if the row has two, otherwise nothing changes. Esc on the keyboard or a mouse click
+  also leaves the row as it was.
+
+A trigger counts once it passes Trigger point, unless it was already held when the row was chosen. The press that
+chose the button never reaches the menu: the menu ignores the pad until every button is let go.
+
+The rows name the buttons as the pad in use prints them (A, ×, B on a Nintendo pad's bottom button; LB, L1 or L;
+LT, L2 or ZL; P1 to P4 on an Xbox Elite, R4, L4, R5, L5 on a Steam Deck), and by the Xbox names with no pad
+connected. **Restore control defaults** puts them back, and so does a
+**Default buttons** row at the end of the section, which also puts Confirm button and Swap shoulders and triggers
+back.
+
+L3 and R3 together still open this menu whatever they are bound to, so the menu can always be reached from the pad.
+The menu's own buttons do not move with the rows: only what the game sees does.
+
+## Confirm button and Swap shoulders and triggers
+
+Both stay, as quick switches over the rows: Confirm button trades what the bottom and right buttons do, and Swap
+shoulders and triggers what LB and LT, RB and RT do, whatever is on them. The rows show where each control is with
+both applied, so they always show what the game gets. Swapping × and ○ on the rows while they are on the bottom and
+right buttons is the same as changing Confirm button, and is saved as that, so the menu confirms with the same
+button as the game; L and R put on the triggers is saved as Swap shoulders and triggers. Neither switch is changed
+when the environment sets it (`<prefix>_PAD_FACE`, `<prefix>_SWAP_TRIGGERS`).
+
+`settings.ini` keeps the rows as they are before the two switches, and only once one differs from the default
+(then all of them): a file without them plays as before. Button names are positions, so a layout works on any pad:
+`South`, `East`, `West`, `North`, `Left Shoulder`, `Right Shoulder`, `Left Trigger`, `Right Trigger`, `Left Stick`,
+`Right Stick`, `D-pad Up` (and the others), `Start`, `Back`, `Misc`, `Touchpad`, `Right Paddle 1`, `Left Paddle 1`,
+`Right Paddle 2`, `Left Paddle 2`, `none`. Two buttons are written as the keyboard's are:
+`input.pad.cross=South / Right Paddle 1`. A file that gives one button to two rows keeps it on the first in the
+order above; a row the file does not hold keeps its default unless a saved row took that button.
+
+## Prompts
+
+The game's symbols follow the rows: each PSP button is drawn as the pad button now on it (the first, if two).
+
+- A face button as before, in the pad's style.
+- A shoulder, trigger, stick click or paddle as the game's silver key with its name (RB, L1, ZR, RS, P1, R4).
+- Menu and View (Options, Share, + and −) in the START and SELECT pills as before.
+- A D-pad direction as an arrow on the silver key.
+- In a place of another shape (△ on RB in a round button's place, START on a paddle in the MANUAL badge), the way the
+  keyboard style already fits a key into a round button's place.
+
+The game's own D-pad symbol stays a D-pad. The PSP style still draws the PSP's symbols, and the keyboard style is
+not changed. The port's own texts that name buttons follow the rows too, through PortableKit's
+`input::pad_button_name(kind, button)` and the port's `prompt_button_name`: the BGM selector's hints (with L2 on a
+paddle and R2 on RB, "P3/RB BGM"), the message, save and keyboard screens' OK and Back, Training's labels, tabs and
+input display, the Jecht timing lines and the skill pages' L2/R2. A face button another control now holds is drawn
+by position in the PlayStation style, so Training never shows two controls with one shape.
+
+## Player 2
+
+Player 2's pad uses the same rows, as it uses Confirm button and Swap shoulders and triggers. A layout of its own for
+player 2 can come later if players ask for it; it would be a second set of `input.pad2.*` rows on the same page.
+
+## Not in this
+
+The sticks (a stick as the D-pad is already Right stick > D-pad), turbo or hold-to-repeat, a layout per mode, the
+menu's own buttons, the Guide button, and analog triggers as anything but a press.
+
+## How it is built
+
+PortableKit, nothing of the game's in `host/`:
+
+- `host/input/pad_bindings.*` (no SDL): `PadButton`, the pad's buttons by position; their settings names
+  (`pad_button_key`, `format_pad`, `parse_pad`); the default rows from the profile's extra buttons
+  (`default_pad_bindings`); the rules above (`assign_pad`, returning a `PadBindResult`); the two switches as
+  involutions over the rows (`with_switches`, `switched_set`); `face_traded` and `triggers_traded`, which the menu
+  turns into the switches; and `read_pad`, which turns the held pad buttons into the game's buttons, extra buttons
+  and combos. `host/input/pad_sdl.hpp` maps `PadButton` to and from SDL's gamepad buttons.
+- The renderer's `read_gamepad` reads every button (and both triggers past Trigger point), applies the switches and
+  a trigger profile as before, then asks the rows. A tilting game's Jump button keeps working as before.
+- Settings `input.pad.*`, written only when they differ from the defaults. `<prefix>_TRACE_PAD` logs the rows as the
+  game gets them at load (`[pad] gamepad: cross=South* ...`, `*` for a default). `<prefix>_NO_PAD_BUTTONS=1` plays
+  with the usual layout whatever the file says, leaves the file's rows as they are and greys out the section.
+- The Controls page section (`Menu::gamepad_buttons`) and the capture of a pad button or trigger in `ui/layer.cpp`
+  (`begin_pad_capture`, `take_captured_pad`).
+- `ButtonPrompts::pad` (the pad button on each of the PSP's eight buttons) and `ButtonPrompts::extras` (L2, R2, L3,
+  R3), and `pad_button_name(kind, button)`; the fields the port read before (`cross`, `circle`, `l_r_on_triggers` ...)
+  stay, worked out from the rows. `menu_look.cpp`'s preview draws a moved face control as a key with its name.
+- Tests in `tests/input_tests.cpp` (defaults, the read, names, a saved file, every rule of `assign_pad`, the prompts)
+  and `tests/settings_defaults_tests.cpp`.
+
+The port: `extra_labels` in `d012_profile.cpp`, the prompt drawing for any button in any place
+(`d012_button_prompts.cpp`: `pad_cap`, the face, plain, shoulder and letters slots), `symbol_at` in
+`d012_dialogs.cpp`, and the texts listed above.
+
+## Checked
+
+- PortableKit's tests (`tools\port\pk_ctest.cmd`) and the port's `d012_tests`.
+- In the game, on test data (`build/port/data-padbind-*`, copies of `data-training-pristine`), with the script's
+  virtual pad (`D012_INPUT_LIVE`) and `D012_TRACE_PAD`, each capture looked at:
+  - Default layout: B on × trades × and ○ in one step and turns Confirm button to Right; the file then holds only
+    `input.confirm=east`; the press does not reach the menu.
+  - A saved layout (△ on RB, R on Y, START on Right Paddle 1, L2 on Left Paddle 1, Dodge on Left Paddle 2): the
+    trace shows it; Player Select draws Customization as an RB key; Left Paddle 2 sends R + × (0x4200), Y sends R,
+    RB sends △, Left Paddle 1 sends L2; the paddle opens Training's pause; the MANUAL badge reads P1.
+  - In the menu: × put on RB (△ took A), saved as `cross=Right Shoulder`, `triangle=South`; the RB press did not
+    switch the menu's tabs; Training's pause then reads "RB Choose / B Close"; a fight entered with RB.
+  - A refused button ("The only button of SELECT" on Dash), Esc leaving a row as it was without closing the menu.
+  - Swap shoulders and triggers over the layout: the rows read × RT, L LT, R Y, R2 RB; the BGM selector's hint reads
+    "P3/RB BGM"; Opponent Info's page arrows LT and Y, NEXT on RT.
+  - Default buttons: every row back, `input.pad.*` gone from the file, Confirm button bottom, Swap off.
+  - PlayStation style with L on □'s button and □ on L1: Player Select's Look drawn as an L1 key, "A L1 attack can win
+    it!" in battle, Training's pause tabs as the □ shape (L, on the left button) and R1.
+  - `D012_NO_PAD_BUTTONS=1` with that saved layout: the trace shows every default, the section is greyed out ("Set
+    by D012_NO_PAD_BUTTONS") and does nothing when chosen, and the file's rows are kept.
+
+Not checked here: a real pad's paddles, touchpad and share button (the virtual pad has them, a real one is the
+owner's), analog triggers bound to a face control on a real pad, the Nintendo style in the game, the Steam Deck,
+Linux, Android.
+
+The Controls page's side panel heading has no △ in its font, so "Dash (R + △)" there reads "R + ?" (the keyboard's
+rows have the same); the row itself shows it.

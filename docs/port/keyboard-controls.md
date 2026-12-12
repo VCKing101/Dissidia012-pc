@@ -6,6 +6,8 @@
 
 Players on the keyboard asked on Discord for one key per battle move that takes two buttons, the mouse wheel in the
 menus, and prompts that show their keys. All three are in; clicking the game's menu items is not (see the end).
+The gamepad's buttons, the six moves included, are rebound in the same way since 12 December:
+[Gamepad buttons](gamepad-buttons.md).
 
 ## One key for a two-button move
 

@@ -223,6 +223,9 @@ disassembler and the new `tools/port/` scripts cover the analysis.
   prompts that show the bound keys; why clicking the game's menu items was not built (patch 0103). 18 November: the
   keypad's keys with Num Lock off bind apart from the numbers, so 8 4 5 6 can move with Num Lock on and turn the
   camera with it off (patch 0112).
+- [Gamepad buttons](gamepad-buttons.md) (12 December): each of the PSP's controls, the BGM selector's L2 and R2,
+  R3 and the six two-button moves on any button of the pad, paddles included; Confirm button and Swap shoulders and
+  triggers stay as switches over the rows, and the prompts and the port's texts name the button in use (patch 0149).
 
 ## Sharp text (22 November 2026)
 

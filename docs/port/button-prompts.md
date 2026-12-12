@@ -97,6 +97,16 @@ badge:
 Not tested: a real texture pack (an HD pack, D012FFRT's controller sets), the other eight sheets on screen, Linux,
 Android, the Steam Deck, the European disc.
 
+## Gamepad buttons
+
+> 12 December 2026, PortableKit patch 0149.
+
+The Controls page's **Gamepad buttons** puts each of the PSP's controls on any button of the pad, and the prompts
+follow it: a control on a face button is drawn as that face button, one on a shoulder, trigger, stick click or
+paddle as the silver key with the button's name (RB, L1, ZR, RS, P1, R4), one on the D-pad as an arrow. The port's
+own texts (the BGM selector's hints, Training's labels, the Jecht timing lines, the skill pages) name the button
+the control is on. See [Gamepad buttons](gamepad-buttons.md).
+
 ## Where the symbols are
 
 The game draws its prompts from textures in its menu and battle files, not from its font: a Quick Battle route
@@ -150,6 +160,7 @@ Nothing of the game's is in the port but where its symbols sit.
 - `D012_PROMPTS_OVER_PACK=0`: Prompts over texture pack off for this run, so a pack's image of the sheets is drawn
   (`input.prompts_over_pack` in `settings.ini`, on by default); `=1` on.
 - `D012_NO_TEXTURE_EDITS=1`: the game's own symbols whatever the setting.
+- `D012_NO_PAD_BUTTONS=1`: the pad's usual layout whatever Gamepad buttons says ([Gamepad buttons](gamepad-buttons.md)).
 - Each change of style is logged: `[render] button prompts: xbox` (`xbox, L and R on the triggers` with the swap).
 - So is each change of Prompts over texture pack: `[render] button prompts over the texture pack: on`.
 

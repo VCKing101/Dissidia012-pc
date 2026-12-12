@@ -3539,23 +3539,28 @@ Face face_of(std::uint32_t button) {
         const pki::Binding b = p.keys[static_cast<std::size_t>(k)];
         return b == pki::kNone ? std::string("?") : pki::name(b);
     };
+    const pki::PromptKey prompt = button == kL          ? pki::PromptKey::L
+                                  : button == kR        ? pki::PromptKey::R
+                                  : button == kTriangle ? pki::PromptKey::Triangle
+                                  : button == kCircle   ? pki::PromptKey::Circle
+                                  : button == kCross    ? pki::PromptKey::Cross
+                                                        : pki::PromptKey::Square;
+    const pki::PadButton on = p.pad[static_cast<std::size_t>(prompt)];
+    pki::FaceButton where{};
+    const bool face = pki::face_of(on, where);
+    const bool pad_style = p.style != pki::PromptStyle::Psp && p.style != pki::PromptStyle::Keyboard;
     if (button == kL || button == kR) {
-        const bool left = button == kL;
-        switch (p.style) {
-        case pki::PromptStyle::Keyboard: return {key(left ? pki::PromptKey::L : pki::PromptKey::R)};
-        case pki::PromptStyle::Xbox:
-            if (p.l_r_on_triggers) return {left ? "LT" : "RT"};
-            if (p.numbered_shoulders) return {left ? "L1" : "R1"};
-            return {left ? "LB" : "RB"};
-        case pki::PromptStyle::PlayStation: return {p.l_r_on_triggers ? (left ? "L2" : "R2") : (left ? "L1" : "R1")};
-        case pki::PromptStyle::Nintendo: return {p.l_r_on_triggers ? (left ? "ZL" : "ZR") : (left ? "L" : "R")};
-        default: return {left ? "L" : "R"};
-        }
+        if (p.style == pki::PromptStyle::Keyboard) return {key(prompt)};
+        if (!pad_style) return {button == kL ? "L" : "R"};
+        if (!face) return {prompt_button_name(p, on)};
+    } else if (pad_style && !face) {
+        // Moved off the face buttons (Controls > Gamepad buttons): its name.
+        return {prompt_button_name(p, on)};
     }
-    const pki::FaceButton where = button == kTriangle ? p.triangle
-                                  : button == kCircle ? p.circle
-                                  : button == kCross  ? p.cross
-                                                      : p.square;
+    if (!face) where = button == kTriangle ? p.triangle
+                       : button == kCircle ? p.circle
+                       : button == kCross  ? p.cross
+                                           : p.square;
     const auto letter = [&](const char *south, const char *east, const char *west, const char *north) {
         switch (where) {
         case pki::FaceButton::South: return std::string(south);
@@ -3568,11 +3573,13 @@ Face face_of(std::uint32_t button) {
     switch (p.style) {
     case pki::PromptStyle::Xbox: return {letter("A", "B", "X", "Y")};
     case pki::PromptStyle::Nintendo: return {letter("B", "A", "Y", "X")};
-    case pki::PromptStyle::Keyboard:
-        return {key(button == kTriangle ? pki::PromptKey::Triangle
-                    : button == kCircle ? pki::PromptKey::Circle
-                    : button == kCross  ? pki::PromptKey::Cross
-                                        : pki::PromptKey::Square)};
+    case pki::PromptStyle::Keyboard: return {key(prompt)};
+    case pki::PromptStyle::PlayStation:
+        // The shape of the button it is on.
+        return {"", where == pki::FaceButton::South  ? Shape::Cross
+                    : where == pki::FaceButton::East ? Shape::Circle
+                    : where == pki::FaceButton::West ? Shape::Square
+                                                     : Shape::Triangle};
     default:
         return {"", button == kTriangle ? Shape::Triangle
                     : button == kCircle ? Shape::Circle
