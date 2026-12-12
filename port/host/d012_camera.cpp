@@ -602,6 +602,15 @@ std::uint32_t speed_index(Guest *g, gaddr camera) {
 constexpr float kPi = 3.14159265f;
 constexpr float kDegrees = kPi / 180.0f;
 
+// The game eases every camera move in with a soft spring (coefficients 0.2
+// and 0.89 a frame: a flick's view trailed by up to 15 degrees and settled
+// over half a second). The mouse's turns skip it: the drawn eye turns by them
+// in the same update. D012_MOUSE_CAMERA_SPRING=1 keeps the game's easing.
+bool mouse_turns_drawn() {
+    static const bool on = !flag("D012_MOUSE_CAMERA_SPRING");
+    return on;
+}
+
 void trace(const char *mode, float turn, float closer, float yaw, float distance) {
     static std::uint32_t lines = 0;
     if (!options().trace || lines >= 4000u) return;
@@ -646,6 +655,8 @@ void free_hook(Guest *g, gaddr mode, gaddr camera) {
     while (yaw > kPi) yaw -= 2.0f * kPi;
     while (yaw < -kPi) yaw += 2.0f * kPi;
     g_stf(g, mode + FREE_YAW, yaw);
+    // The drawn view turns with the mouse at once, not eased in by the spring.
+    if (look.yaw != 0.0f && mouse_turns_drawn()) camera_turn_drawn(g, camera, look.yaw * kDegrees);
     const float distance = std::clamp(ldf(g, mode + FREE_DISTANCE) - closer * distance_speed * step - look.closer * per_degree,
                                       ldf(g, row + ROW_FREE_MIN), ldf(g, row + ROW_FREE_MAX));
     g_stf(g, mode + FREE_DISTANCE, distance);
@@ -680,6 +691,8 @@ void lock_hook(Guest *g, gaddr mode, gaddr camera) {
         const float asked = std::fabs(std::clamp(turn, -1.0f, 1.0f) * full + look.yaw) / full;
         if (asked > 1.0f) camera_lock_slew_scale(asked);
     }
+    // The drawn view turns with the mouse at once, not eased in by the spring.
+    if (look.yaw != 0.0f && mouse_turns_drawn()) camera_lock_turn_drawn(1);
     const float distance = std::clamp(ldf(g, mode + LOCK_DISTANCE) - closer * distance_speed * step - look.closer * per_degree,
                                       ldf(g, row + ROW_LOCK_MIN), ldf(g, row + ROW_LOCK_MAX));
     g_stf(g, mode + LOCK_DISTANCE, distance);
@@ -769,13 +782,34 @@ void check_free_input(Guest *g, const decomp::CallState &in, GuestRegs &) {
     camera_free_input(g, in.gpr[4], in.gpr[5], nullptr, nullptr);
 }
 
+void trace_spring(Guest *g, gaddr camera);
+
 void run_free(Guest *g, const decomp::CallState &in, GuestRegs &) {
+    trace_spring(g, in.gpr[5]);
     camera_free_update(g, in.gpr[4], in.gpr[5], &free_hook);
 }
 void check_free(Guest *g, const decomp::CallState &in, GuestRegs &) {
     camera_free_update(g, in.gpr[4], in.gpr[5], nullptr);
 }
+// D012_TRACE_CAMERA_SPRING=1: each lock-on update of the local camera, the
+// view's yaw (eye around the look-at) as drawn and as the eye wants it, and
+// the spring's coefficients.
+void trace_spring(Guest *g, gaddr camera) {
+    static const bool on = flag("D012_TRACE_CAMERA_SPRING");
+    if (!on || local_camera(g, camera) != 0) return;
+    const auto yaw_of = [&](gaddr eye, gaddr at) {
+        return std::atan2(ldf(g, camera + eye) - ldf(g, camera + at), ldf(g, camera + eye + 8u) - ldf(g, camera + at + 8u)) /
+               kDegrees;
+    };
+    std::printf("[spring] read %u view %+8.2f wants %+8.2f lag %+7.2f coeff %.3f %.3f %.3f %.3f %.3f %.3f\n",
+                pad().reads, yaw_of(0x00u, 0x40u), yaw_of(0x20u, 0x60u),
+                std::remainder(yaw_of(0x20u, 0x60u) - yaw_of(0x00u, 0x40u), 360.0f), ldf(g, camera + 0xD8u),
+                ldf(g, camera + 0xDCu), ldf(g, camera + 0xE0u), ldf(g, camera + 0xE4u), ldf(g, camera + 0xE8u),
+                ldf(g, camera + 0xECu));
+}
+
 void run_lock(Guest *g, const decomp::CallState &in, GuestRegs &) {
+    trace_spring(g, in.gpr[5]);
     camera_lock_update(g, in.gpr[4], in.gpr[5], &lock_hook);
 }
 void check_lock(Guest *g, const decomp::CallState &in, GuestRegs &) {

@@ -122,6 +122,8 @@ Limits, all from the stock game:
 | `D012_CAMERA_DEAD_ZONE=<f>` | The per-axis dead zone; default 0.18 (the plugin's), from 0 to 0.9 |
 | `D012_CAMERA_INVERT_X=1`, `D012_CAMERA_INVERT_Y=1` | Turn the other way / move the other way vertically; added to the menu's inversion and the game's options |
 | `D012_TRACE_STICK_CAMERA=1` | Logs each frame the stick moves a camera: mode, turn, closer, the new yaw (or lock-on turn) and the distance |
+| `D012_MOUSE_CAMERA_SPRING=1` | The mouse's turns are eased in by the game's camera spring, as before 13 December 2026 (4a) |
+| `D012_TRACE_CAMERA_SPRING=1` | Logs each update of the local camera: the drawn view's yaw, the yaw the mode wants, the lag and the spring's coefficients |
 | `D012_CAMERA_VERIFY_HOOK=1` | With `D012_DECOMP_VERIFY=1`, the differential test checks the hooked updates themselves, not the plain decompiled ones |
 
 PortableKit's controls page already has the entries that apply:
@@ -179,6 +181,19 @@ between the flip that brought them and the next.
   re-centres when the target leaves the frame (V: a 60-degree flick at 100% turned the whole 60 degrees here).
   V (Training, 13 December): at 400% a 60-degree flick turned 24, 24, 12 and the view followed 24 degrees in one
   update; at 100% a 3-degree movement turned 3 and the 60-degree flick turned 6 a frame for 10 frames.
+- **No easing for the mouse** (13 December 2026). After each mode update the game springs the drawn eye
+  (camera `+0x00`, previous `+0x10`, velocity `+0x30`) toward the one the mode wants (`+0x20`), in mode vtable
+  `+0x7C` (`0x08B3D72C`), with coefficients 0.2 and 0.89 a frame. V (`D012_TRACE_CAMERA_SPRING=1`, Training):
+  a 60-degree locked-on flick moved the view 1.1 degrees of the 5.6 asked in its first update, trailed by up to 15
+  degrees, and settled over about 15 updates (half a second) after the mouse stopped: the delay and the floaty
+  feel the owner reported. Now an update with mouse degrees turns the drawn eye about the owner by the same yaw
+  (`camera_turn_drawn`): in free mode by the mouse's degrees, in lock-on by what the eye turned the view's yaw
+  (`mode+0x0C`) in that update (`camera_lock_turn_drawn`). The spring then has no gap from the turn and still eases
+  everything else. V: lag 0.00 in every update of a locked-on flick, the view still the update after the last;
+  a free-mode 60-degree flick turned the view 60 degrees in one update. Like the slew, it comes from the update's
+  own input. `D012_MOUSE_CAMERA_SPRING=1` keeps the game's easing for the mouse. Locked on, the drawn view turns
+  about half the eye's orbit angle (the camera looks at the target, not along the orbit), so a 60-degree flick
+  turns the picture about 28 degrees; Mouse sensitivity sets it.
 - **Lock-on in a linked battle: a push of the right stick** (`add_mouse`), as before: the degrees become bytes 10 and
   11 of the pad, on top of the stick's own push.
 - **Online.** In a linked battle the sending copy picks by its camera's latest update (`send_mouse`): while its free
