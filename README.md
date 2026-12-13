@@ -4,6 +4,11 @@ A native PC port of *Dissidia 012 Duodecim Final Fantasy* (PSP, USA release ULUS
 v1.00), built by static recompilation on [PortableKit](https://github.com/TeamGDB/PortableKit), together with a
 matching decompilation of the game's executable and overlays.
 
+> [!TIP]
+> **New to this? Start with the [Beginner's guide](docs/port/beginners-guide.md).** It takes you from the download
+> to playing on Windows, one step at a time, with a picture of each screen. It also shows the port's menu, how to
+> bring in your saves and DLC, and how to add your own battle music.
+
 <a href="https://recomplauncher.com/game/dissidia012-pc"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
 
 - **The port** (`port/`) recompiles the game's MIPS code to C++ and runs it on PortableKit's re-implemented PSP
@@ -22,12 +27,13 @@ online and test sessions. Bugs and crashes go in [GitHub issues](https://github.
 
 Get **one file** from the [latest release](https://github.com/VCKing101/Dissidia012-pc/releases/latest), under
 **Assets**, and have your own `.iso` of the game ready (a disc image: the whole game disc in one file). Step-by-step
-instructions: [Installing](#installing).
+instructions: [Installing](#installing). First time? The [Beginner's guide](docs/port/beginners-guide.md) shows
+each step on Windows with pictures.
 
 | On | Download | Then follow |
 | --- | --- | --- |
 | Windows, installed | `Dissidia012-PC-<version>-Windows-x64-Setup.exe` | [Quick start (Windows)](#quick-start-windows) |
-| Windows, portable (nothing installed) | `Dissidia012-PC-<version>-Windows-x64-Portable.zip` | [Portable version (Windows)](#portable-version-windows) |
+| Windows, portable (nothing installed) | `Dissidia012-PC-<version>-Windows-x64-Portable.zip` | [Beginner's guide](docs/port/beginners-guide.md), with pictures, or [Portable version (Windows)](#portable-version-windows) |
 | Linux and Steam Deck | `Dissidia012-Setup-<version>-x86_64.AppImage` | [Quick start (Linux and Steam Deck)](#quick-start-linux-and-steam-deck) |
 | Android | `Dissidia012-<version>-Android-arm64.apk` | [Quick start (Android)](#quick-start-android) |
 
@@ -322,7 +328,8 @@ Vulkan support) and about 2.5 GB of free disk space.
 
 ## Portable version (Windows)
 
-The whole game in one folder that you can keep anywhere. Nothing is installed.
+The whole game in one folder that you can keep anywhere. Nothing is installed. The
+[Beginner's guide](docs/port/beginners-guide.md) has these steps with a picture of each screen.
 
 **1. Download** `Dissidia012-PC-<version>-Windows-x64-Portable.zip` from the
 [latest release](https://github.com/VCKing101/Dissidia012-pc/releases).

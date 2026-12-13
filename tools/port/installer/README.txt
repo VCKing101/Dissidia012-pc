@@ -16,6 +16,8 @@ The portable zip
   Nothing is installed: unzip it into a folder of its own (not inside Program Files) and start D012Native.exe
   there. The first start asks for your .iso, then compiles the game's code as Setup does. Your saves, settings and
   mods stay in the folder's data folder. Setup also makes Start menu shortcuts and an uninstaller.
+  A beginner's guide with a picture of each step:
+  https://github.com/VCKing101/Dissidia012-pc/blob/main/docs/port/beginners-guide.md
 
 Playing
   Start "Dissidia 012 (PC port)" from the Start menu or the desktop, or D012Native.exe in the portable folder.
