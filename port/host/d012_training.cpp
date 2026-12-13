@@ -44,6 +44,7 @@
 
 #include "d012_combo_moves.hpp"
 #include "d012_decomp_harness.hpp"
+#include "d012_discord_rules.hpp"
 #include "d012_training_rules.hpp"
 #include "d012_input.hpp"
 #include "d012_manikin_rules.hpp"
@@ -136,7 +137,10 @@ std::uint32_t as_bits(float f) {
     return bits;
 }
 
-enum class Leave { None, Exit, Change };
+// The ways out of a fight: Exit Training, Change fighters, and Battle
+// Setup's Apply and Reload (steps 17 and 18: the battle started again from
+// the start, with the fighters, assists, stage, rules and Judgment chosen).
+enum class Leave { None, Exit, Change, Reload };
 
 // The battle music's player, as the snapshot's load sees it (see keep_music).
 struct Music {
@@ -146,10 +150,10 @@ struct Music {
     std::uint32_t file = 0;    // the stream's open file
     bool reading = false;      // a read of the stream is on
 };
-// The pause's pages: its tabs (L and R), and the attack picker the Moves tab
-// opens.
-enum class Page { Pause, Opponent, Gauges, Display, Moves, Picker };
-constexpr int kTabCount = 5;
+// The pause's pages: its tabs (L and R), the attack picker the Moves tab
+// opens, and the assist and fighter pages the Battle Setup tab opens.
+enum class Page { Pause, Setup, Opponent, Gauges, Display, Moves, Picker, Assists, Fighters };
+constexpr int kTabCount = 6;
 
 using Units = std::vector<std::uint16_t>;
 
@@ -160,6 +164,7 @@ struct Run {
     float size = 1.0f;
     bool dim = false;
     bool accent = false;  // an attack's effect, in the colour the game shows it in
+    bool yellow = false;  // a Battle Setup choice not yet applied
 };
 using Runs = std::vector<Run>;
 // An attack's description as the Customize screen's Abilities page shows it
@@ -195,6 +200,40 @@ struct Attacks {
     bool changed = false;  // Training's differ from the build
 };
 
+// Apply and Reload: the assist chosen for a side (none: side -1), as its
+// set-up is to have it (write_assist).
+struct AssistWant {
+    int side = -1;
+    std::uint8_t character = 0xFFu, look = 0xFFu;
+    std::uint16_t object = 0xFFFFu;
+};
+
+// Battle Setup (step 18): a battle's choices, as the fight has them or as the
+// tab has them chosen. Stage: a stage table index (0 Random); Judgment: 0 to
+// 3, 4 Random; rules: a rules list entry (0 None), -1 the fight's own rules
+// when they are none of the list's.
+struct Setup {
+    std::uint8_t fighter[2] = {0u, 0u}, look[2] = {1u, 1u};
+    std::uint8_t assist[2] = {0xFFu, 0xFFu}, assist_look[2] = {1u, 1u};
+    int stage = 0, judgment = 0, rules = 0;
+    std::string own_rules;  // the fight's rules' name, when they are none of the list's
+};
+
+// The battle set-up screen's lists (note_setup): its stage, Judgment and
+// rules entries, and the rules records (for entries 1 and up).
+struct SetupLists {
+    bool known = false;
+    std::vector<std::uint8_t> stages, judgments, rules;
+    std::vector<std::array<std::uint8_t, d012::training_setup::kRulesRecord>> records;
+};
+
+// A fighter the fighter page offers: the save's unlocked ones (main
+// 0x088D5AC8), with the looks it has (bit n: look n).
+struct FighterChoice {
+    std::uint8_t character = 0u;
+    std::uint16_t looks = 2u;
+};
+
 struct State {
     bool chosen = false;
     // The Training menu and the way out of a fight.
@@ -211,7 +250,7 @@ struct State {
     // The row each tab was left on (-1: its first), the box's column on
     // Gauges (0 you, 1 the opponent) and Moves (0 Bravery, 1 HP), and whose
     // attacks Moves shows (0 yours, 1 the opponent's).
-    std::int32_t tab_row[kTabCount] = {-1, -1, -1, -1, -1};
+    std::int32_t tab_row[kTabCount] = {-1, -1, -1, -1, -1, -1};
     int column = 0;
     int move_side = 0;
     // The picker: the slot it fills (0 to 11; for a branch, its Bravery
@@ -267,6 +306,10 @@ struct State {
     // time) and the reads since they began.
     bool flying = false;
     std::uint32_t recover_wait = 0, recover_reads = 0;
+    // Chase (step 19): a chase on at the last read, and both fighters'
+    // motions then (for the log).
+    bool chase = false;
+    std::int32_t chase_you = -1, chase_dummy = -1;
     // Each fighter's attacks (0 you, 1 the opponent).
     Attacks attacks[2];
     // The CPU's type the game picked for this fight (-1 until it starts).
@@ -312,6 +355,28 @@ struct State {
     unsigned state_waits = 0;
     std::string notice;
     unsigned notice_reads = 0;
+    // Battle Setup (steps 17 and 18): the choices as this fight has them and
+    // as the tab has them (known: read since the fight began); the set-up
+    // screen's lists. The assist and fighter pages: whose they change (0
+    // yours, 1 the opponent's), each row's look, and the tab's row they go
+    // back to; the assist page leaves that side's fighter off its list.
+    Setup fight, draft;
+    bool draft_known = false;
+    SetupLists lists;
+    int setup_side = 0;
+    int assist_fighter = -1;
+    std::array<std::uint8_t, d012::training_assists::kRows> assist_costumes{};
+    std::array<std::uint16_t, d012::training_assists::kRows> assist_looks{};  // each row's looks, a mask
+    std::int32_t setup_back = 0;
+    std::vector<FighterChoice> fighters;
+    std::vector<std::uint8_t> fighter_looks;
+    // Apply and Reload: reads since the old battle ended (0: not yet), the
+    // attacks changed on Moves kept through the new start, each side's assist
+    // to write until the new fight, and the opponent's look for its build.
+    unsigned next_reads = 0;
+    bool keep_attacks = false;
+    AssistWant want[2];
+    int want_look = -1;
     // The reset test.
     std::shared_ptr<const portablekit::snapshot::State> saved;
     bool want_save = false;
@@ -588,6 +653,7 @@ enum class Control { Dummy, Cpu, Controller2 };
 enum class Stance { Stand, Jump };
 enum class Defence { None, Block, Dodge, BlockAfterHit, DodgeAfterHit, Random };
 enum class Recovery { Off, RightAway, Random };
+enum class Chase { NoDodge, Dodge, Random };
 enum class Strength { Minimal, VeryLow, Low, Average, High, VeryHigh, Maximum };
 enum class CpuType { Random, Tactician, Valiant, Survivor, Cautious, Calm, Extreme, Conservative, Vicious };
 // The gauges, for each fighter (3.4).
@@ -616,6 +682,7 @@ struct Settings {
     Stance stance = Stance::Stand;
     Defence defence = Defence::None;
     Recovery recovery = Recovery::Off;
+    Chase chase = Chase::NoDodge;
     Strength strength = Strength::Average;
     CpuType type = CpuType::Random;
     Gauges gauges[2];  // yours, the opponent's
@@ -645,6 +712,10 @@ constexpr const char *kRecoveryKeys[] = {"off", "right_away", "random"};
 constexpr const char *kRecoveryHelps[] = {"The dummy does not recover when knocked away.",
                                           "The dummy recovers in the air as soon as it can.",
                                           "The dummy recovers at a random time, or not at all."};
+constexpr const char *kChaseNames[] = {"No dodge", "Dodge", "Random"};
+constexpr const char *kChaseKeys[] = {"no_dodge", "dodge", "random"};
+constexpr const char *kChaseHelps[] = {"In a chase, the dummy never dodges.", "In a chase, the dummy dodges each attack.",
+                                       "In a chase, the dummy dodges some attacks."};
 constexpr const char *kStrengthNames[] = {"Minimal", "Very Low", "Low", "Average", "High", "Very High", "Maximum"};
 constexpr const char *kStrengthKeys[] = {"minimal", "very_low", "low", "average", "high", "very_high", "maximum"};
 constexpr const char *kStrengthHelps[] = {"The CPU plays at its weakest.", "The CPU plays very weakly.",
@@ -743,6 +814,7 @@ constexpr std::int32_t kRowChange = 0x80, kRowExit = 0x81;
 constexpr std::int32_t kRowSaveState = 0x8A, kRowLoadState = 0x8B, kHelpNoState = 0xAC;
 constexpr std::int32_t kRowControl = 0x83, kRowStance = 0x84, kRowDefence = 0x85, kRowStrength = 0x86, kRowType = 0x87;
 constexpr std::int32_t kRowDefaults = 0x88, kRowRecovery = 0x89;
+constexpr std::int32_t kRowChase = 0x94;  // step 19
 constexpr std::int32_t kRowHp = 0x8D, kRowMaxHp = 0x8E, kRowBravery = 0x8F, kRowEx = 0x90, kRowAssist = 0x91;
 constexpr std::int32_t kRowRefill = 0x92, kRowStart = 0x93;
 constexpr std::int32_t kRowInputs = 0x96, kRowDamage = 0x97, kRowPauseSize = 0x98;
@@ -764,6 +836,15 @@ constexpr std::int32_t kRowForm = 0x99, kFirstFormHelp = 0x168;
 constexpr std::int32_t kFirstBranch = 0x110, kLastBranch = 0x115, kFirstBranchHelp = 0x548;
 constexpr std::int32_t kHelpRetry = 0x9F;
 constexpr std::int32_t kHelpOf = 0x20;  // a row's own help is its id + 0x20
+// Battle Setup (steps 17 and 18): the tab's rows; the help all its rows and
+// its pages' rows share (in yellow), and the one when this battle cannot be
+// set up again; the assist page's rows (None, then each assist) and the
+// fighter page's (by character).
+constexpr std::int32_t kRowSetupFighter = 0x700, kRowSetupAssist = 0x701, kRowSetupOpponent = 0x702;
+constexpr std::int32_t kRowSetupTheirAssist = 0x703, kRowSetupStage = 0x704, kRowSetupRules = 0x705;
+constexpr std::int32_t kRowSetupJudgment = 0x706, kRowApply = 0x707, kRowSetupReset = 0x708;
+constexpr std::int32_t kHelpSetup = 0x710, kHelpSetupFixed = 0x711;
+constexpr std::int32_t kFirstAssist = 0x600, kFirstFighter = 0x720, kLastFighter = 0x742;
 
 // A setting's row. Its help has an id for each value (from `help`, all past
 // the rows' own), as the help line asks again only when the id changes. A
@@ -792,6 +873,8 @@ constexpr Option kOptions[] = {
     D012_OPTION(kRowDefence, "Defence", "training.defence", Defence, 0xC5, false),
     // Its helps 0x164 to 0x166, after Pause size's (step 15).
     D012_OPTION(kRowRecovery, "Aerial recovery", "training.recovery", Recovery, 0x164, false),
+    // Its helps 0x170 to 0x172, after the forms' (step 19).
+    D012_OPTION(kRowChase, "Chase", "training.chase", Chase, 0x170, false),
     D012_OPTION(kRowStrength, "CPU strength", "training.cpu_strength", Strength, 0xCB, false),
     D012_OPTION(kRowType, "CPU type", "training.cpu_type", Type, 0xD2, false),
     D012_OPTION(kRowHp, "HP", "hp", Hp, 0xDB, true),
@@ -830,6 +913,7 @@ int value_of(const Settings &s, std::int32_t row, int side) {
     case kRowStance: return static_cast<int>(s.stance);
     case kRowDefence: return static_cast<int>(s.defence);
     case kRowRecovery: return static_cast<int>(s.recovery);
+    case kRowChase: return static_cast<int>(s.chase);
     case kRowStrength: return static_cast<int>(s.strength);
     case kRowType: return static_cast<int>(s.type);
     case kRowHp: return static_cast<int>(g.hp);
@@ -853,6 +937,7 @@ void set_value(Settings &s, std::int32_t row, int side, int v) {
     case kRowStance: s.stance = static_cast<Stance>(v); break;
     case kRowDefence: s.defence = static_cast<Defence>(v); break;
     case kRowRecovery: s.recovery = static_cast<Recovery>(v); break;
+    case kRowChase: s.chase = static_cast<Chase>(v); break;
     case kRowStrength: s.strength = static_cast<Strength>(v); break;
     case kRowType: s.type = static_cast<CpuType>(v); break;
     case kRowHp: g.hp = static_cast<Hp>(v); break;
@@ -909,16 +994,24 @@ void save_settings() {
 // The tabs' rows. Those that do not fit the pause's places scroll (step 12).
 // Pause's go after the game's Return to Game and Retry.
 constexpr std::int32_t kPauseRows[] = {kRowSaveState, kRowLoadState, kRowChange, kRowExit};
-constexpr std::int32_t kOpponentRows[] = {kRowControl, kRowStance, kRowDefence, kRowRecovery,
-                                          kRowStrength, kRowType,  kRowStart,   kRowDefaults};
+constexpr std::int32_t kOpponentRows[] = {kRowControl, kRowStance, kRowDefence, kRowRecovery, kRowChase,
+                                          kRowStrength, kRowType, kRowStart, kRowDefaults};
 constexpr std::int32_t kGaugesRows[] = {kRowHp, kRowMaxHp, kRowBravery, kRowEx, kRowAssist, kRowRefill};
 constexpr std::int32_t kDisplayRows[] = {kRowInputs, kRowDamage, kRowPauseSize, kRowDefaults};
 constexpr std::int32_t kMovesRows[] = {kFirstMove,     kFirstMove + 1, kFirstMove + 2,
                                        kFirstMove + 3, kFirstMove + 4, kLastMove};
-constexpr const char *kTabNames[kTabCount] = {"Pause", "Opponent", "Gauges", "Display", "Moves"};
+constexpr std::int32_t kSetupRows[] = {kRowSetupFighter, kRowSetupAssist, kRowSetupOpponent, kRowSetupTheirAssist,
+                                       kRowSetupStage,   kRowSetupRules,  kRowSetupJudgment, kRowApply,
+                                       kRowSetupReset};
+constexpr const char *kTabNames[kTabCount] = {"Pause", "Battle Setup", "Opponent", "Gauges", "Display", "Moves"};
 
-// The tab a page is on (the picker is Moves').
-int tab_of(Page page) { return page == Page::Picker ? static_cast<int>(Page::Moves) : static_cast<int>(page); }
+// The tab a page is on (the picker is Moves', the assist and fighter pages
+// Battle Setup's).
+int tab_of(Page page) {
+    if (page == Page::Picker) return static_cast<int>(Page::Moves);
+    if (page == Page::Assists || page == Page::Fighters) return static_cast<int>(Page::Setup);
+    return static_cast<int>(page);
+}
 
 // The rows of a tab of settings or attacks (the Pause tab's and the picker's
 // are made in fill_page).
@@ -953,6 +1046,16 @@ std::optional<std::string> pause_text(std::int32_t id) {
     case kHelpRetry: return "Start the fight again. Select does the same.";
     case kRowChange + kHelpOf: return "Leave this fight for the character select.";
     case kRowExit + kHelpOf: return "Leave Training for the Battle Mode menu.";
+    case kRowSetupFighter: return "Your fighter";
+    case kRowSetupAssist: return "Your assist";
+    case kRowSetupOpponent: return "Opponent";
+    case kRowSetupTheirAssist: return "Opponent's assist";
+    case kRowSetupStage: return "Stage";
+    case kRowSetupRules: return "Rules";
+    case kRowSetupJudgment: return "Judgment";
+    case kRowApply: return "Apply and Reload";
+    case kRowSetupReset: return "Reset to Current";
+    case kHelpSetupFixed: return "This battle cannot be set up again.";
     case kRowDefaults + kHelpOf: return "Set this tab back as it first was.";
     default: break;
     }
@@ -980,6 +1083,9 @@ std::int32_t help_of(std::int32_t row, Page page) {
     if (row == kRowForm) return form_help(t);
     if (row >= kFirstBranch && row <= kLastBranch) return branch_help(t, t.column & 1, row - kFirstBranch);
     if (row >= kFirstPick && row <= kLastPick) return kFirstPickHelp + (row - kFirstPick);
+    if ((row >= kFirstAssist && row < kFirstAssist + d012::training_assists::kRows) ||
+        (row >= kFirstFighter && row <= kLastFighter) || (row >= kRowSetupFighter && row <= kRowSetupReset))
+        return kHelpSetup;
     if (const Option *o = option_of_row(row)) return o->help + value_of(settings(), row, value_side(page));
     return row + kHelpOf;
 }
@@ -1444,6 +1550,475 @@ void write_chosen(psprecomp::GuestMemory &m, const State &t, std::uint32_t one, 
     }
 }
 
+// Change assist: the attacks Training had set before the battle started again
+// written over the new fight's (the same build, the request's), and kept for
+// its Retry.
+void keep_attacks(psprecomp::GuestMemory &m, State &t, const Attacks (&before)[2], std::uint32_t one,
+                  std::uint32_t two) {
+    t.keep_attacks = false;
+    for (int side = 0; side < 2; ++side) {
+        Attacks &a = t.attacks[side];
+        const Attacks &was = before[side];
+        if (!a.known || !was.known || !was.changed || a.build != was.build) continue;
+        a.chosen = was.chosen;
+        a.changed = true;
+        const std::uint32_t set = set_of(m, side == 0 ? one : two);
+        for (std::size_t i = 0; set != 0u && i < kFormRows; ++i)
+            m.store8(set + static_cast<std::uint32_t>(i), a.chosen[i]);
+        std::printf("[training] attacks: side %d's kept through Change assist\n", side);
+    }
+}
+
+// ---- Battle Setup (7.3 steps 17 and 18) -------------------------------------------
+//
+// A fight's fighters and assists come from the battle request the character
+// room made (*0x089D8508: for each side 0xEA8 bytes, entries of 0x2E8, the
+// one in use at +0x2A05 + side * 0xD, main 0x0891D064 and 0x0891D5E8; an
+// entry's +0x68 its source, +0x78 its arguments). Run ac2: the opponent's
+// assist written into the entry side 0's byte names did not take. Quick
+// Battle's player is source 4 and its CPU source 5, both with the arguments
+// character, look, assist and the assist's look (0xFF: none), which main
+// 0x088FAA4C and 0x088FA2AC (from main 0x0891CFC4) make the side's set-up
+// with (0x09AFB8A0 + side * 0x1060: +0xF3E the assist's object, +0x1058 to
+// +0x105B the fighter, its look, the assist and its look) as the battle
+// starts from the menu. The set-up screen adds the rest (runs bs2 to bs4, 13
+// December; written at Enter Battle only): the stage at +0x1D98 (u16, a
+// stage table id; Random is chosen then), the Judgment at +0x1D9A (u16, 0
+// None to 3 Double Judgment; Random chosen then), the rules record at +0x1DAC
+// (0x154 bytes, a copy of the screen's) and each side's summary at +0x27E4 +
+// side * 0x68 (+4 the character, +5 its level, +7 its look). The game's own
+// Retry (main 0x0888A434) keeps the fighters and assists it has loaded (FIELD
+// +0x68; main 0x0888C4C8 skips the objects at 0x0888C760), and a set-up
+// written in the fight is made again from the request. Main 0x0888A578
+// starts the battle again from the start (FIELD +0x48 = 7, exit slot 2 main
+// 0x0888A544: main 0x0888B8FC with no retry): the request is read again,
+// everything is loaded again, and the VS screen and Opponent Info come first,
+// each waiting for Next (the player presses it). Run as1 (11 December):
+// Jecht's entry given Cloud's assist so, the VS screen showed it, FIELD
+// +0x7F0 held 995 (P_SEV100_1P_A) and L + Circle called it in. The Battle
+// Setup tab's Apply and Reload writes the choices into the request and leaves
+// the fight that way (the leave event, then main 0x0888A578 for main
+// 0x0888A688: run_end_battle), and the new fight's start keeps the attacks
+// changed on Moves of a fighter that stays (after_dispatch). The save is not
+// written: the character room makes a new request.
+constexpr std::uint32_t kBattleRequest = 0x089D8508u;
+constexpr std::uint32_t kRequestSide = 0xEA8u, kRequestEntry = 0x2E8u, kRequestEntries = 5u;
+constexpr std::uint32_t kRequestInUse = 0x2A05u, kRequestInUseSide = 0xDu;
+constexpr std::uint32_t kEntrySource = 0x68u, kEntryArgs = 0x78u;
+constexpr std::uint32_t kArgCharacter = 0u, kArgLook = 1u, kArgAssist = 2u, kArgAssistLook = 3u;
+constexpr std::uint32_t kRequestStage = 0x1D98u, kRequestJudgment = 0x1D9Au, kRequestRules = 0x1DACu;
+constexpr std::uint32_t kRequestSummary = 0x27E4u, kSummarySize = 0x68u;
+constexpr std::uint32_t kSummaryCharacter = 4u, kSummaryLevel = 5u, kSummaryLook = 7u;
+constexpr std::uint8_t kSourceCharacter = 4u, kSourceCpu = 5u;
+constexpr std::uint32_t kSideSetups = 0x09AFB8A0u, kSideSetupSize = 0x1060u;
+constexpr std::uint32_t kSetupCharacter = 0x1058u, kSetupLook = 0x1059u, kSetupAssist = 0x105Au, kSetupAssistLook = 0x105Bu;
+constexpr std::uint32_t kSetupObject = 0xF3Au, kSetupAssistObject = 0xF3Eu;
+constexpr std::uint32_t kRecordAssist = 0xB8u;    // in the set-up's set (record)
+constexpr std::uint32_t kObjectOf = 0x088FB934u;  // (character, look, assist) -> object id
+// An object's objentry row (main 0x088470B8, a binary search; 0 none): +6 its
+// character, +7 its costume. The look a fighter or assist has on screen is
+// its object's costume: the set-ups' look bytes keep the one asked for (run
+// bs6: the CPU's Lightning had look 4, which this disc has not, and object
+// P_GST130_2P, the other colour the game gives a mirror match's second
+// fighter; its Vaan assist likewise P_GST120_2P_A with look 1).
+constexpr std::uint32_t kObjectRow = 0x088470B8u, kRowCharacter = 6u, kRowCostume = 7u;
+constexpr std::uint32_t kCostumeRow = 0x088470DCu;  // (character, look, assist flag) -> its row, 0 none
+constexpr std::uint32_t kModelThere = 0x08844BC4u;  // (object id) -> whether its model file is there
+constexpr std::uint32_t kFullRestart = 0x0888A578u;
+// The stage table (main 0x089D6F54, 12-byte records {id, index, unlock
+// flag}, by stage entry), and the save's character records and their level
+// (main 0x088CB164 (records, character) -> record, 0x088CBAD0 (record) ->
+// level), as d012_versus_menu.cpp reads them.
+constexpr std::uint32_t kStageTable = 0x089D6F54u, kStageRecord = 12u;
+constexpr std::uint32_t kSaveData = 0x089D712Cu, kSaveRecords = 0xF58u;
+constexpr std::uint32_t kRecordOf = 0x088CB164u, kLevelOf = 0x088CBAD0u;
+// The save's unlocked fighters (main 0x088D5AC8 (entries, most, with Chaos,
+// with Aerith) -> count of {s32 character, u16 new, u16 looks}).
+constexpr std::uint32_t kUnlocked = 0x088D5AC8u, kUnlockedEntry = 8u, kUnlockedLooks = 6u, kMostFighters = 35u;
+
+namespace tas = d012::training_assists;
+namespace tsu = d012::training_setup;
+
+std::uint32_t next_random(State &t);
+int page_places(Page page);
+
+std::uint16_t ld16(Guest *g, gaddr a) { return static_cast<std::uint16_t>(g_ld16s(g, a)); }
+
+// The arguments of `side`'s entry in the battle request when it can be set
+// up again (source 4 or 5, for the character fighting), else 0.
+gaddr side_args(Guest *g, int side) {
+    const gaddr request = g_ld32(g, kBattleRequest);
+    if (!ram(request)) return 0u;
+    const std::uint32_t s = static_cast<std::uint32_t>(side & 1);
+    const std::uint8_t character = g_ld8(g, kSideSetups + s * kSideSetupSize + kSetupCharacter);
+    const std::uint32_t in_use = g_ld8(g, request + kRequestInUse + s * kRequestInUseSide);
+    for (const std::uint32_t index : {in_use, 0u}) {
+        if (index >= kRequestEntries) continue;
+        const gaddr entry = request + s * kRequestSide + index * kRequestEntry;
+        const std::uint8_t source = g_ld8(g, entry + kEntrySource);
+        if ((source == kSourceCharacter || source == kSourceCpu) && g_ld8(g, entry + kEntryArgs + kArgCharacter) == character)
+            return entry + kEntryArgs;
+    }
+    return 0u;
+}
+
+// Whether this battle can be set up again: both sides' entries there.
+bool can_set_up(Guest *g) { return side_args(g, 0) != 0u && side_args(g, 1) != 0u; }
+
+struct AssistNow {
+    std::uint8_t character = tas::kNone;
+    int look = 1;
+};
+
+// The costume of object `object` when it is one of `character`'s, else -1.
+int object_look(Guest *g, std::uint16_t object, int character) {
+    if (object == 0xFFFFu) return -1;
+    const gaddr row = g_call1(g, kObjectRow, object);
+    if (!ram(row) || g_ld8(g, row + kRowCharacter) != character) return -1;
+    return g_ld8(g, row + kRowCostume);
+}
+
+// `side`'s assist in this fight: the character its set-up has, in its
+// object's look.
+AssistNow assist_now(Guest *g, int side) {
+    const gaddr setup = kSideSetups + static_cast<std::uint32_t>(side & 1) * kSideSetupSize;
+    AssistNow a;
+    const std::int32_t character = g_ld8s(g, setup + kSetupAssist);
+    if (tas::row_of(character) > 0) {
+        a.character = static_cast<std::uint8_t>(character);
+        const int look = object_look(g, ld16(g, setup + kSetupAssistObject), character);
+        a.look = tas::costume_of(look >= 0 ? look : g_ld8s(g, setup + kSetupAssistLook));
+    }
+    return a;
+}
+
+// `side`'s fighter, and its look (its object's).
+int side_fighter(Guest *g, int side) {
+    return g_ld8(g, kSideSetups + static_cast<std::uint32_t>(side & 1) * kSideSetupSize + kSetupCharacter);
+}
+
+int side_look(Guest *g, int side) {
+    const gaddr setup = kSideSetups + static_cast<std::uint32_t>(side & 1) * kSideSetupSize;
+    const int look = object_look(g, ld16(g, setup + kSetupObject), side_fighter(g, side));
+    return look >= 0 ? look : g_ld8(g, setup + kSetupLook);
+}
+
+// The assist row (its place in tas::kCharacters, 0 for None) of the chosen
+// row of the page, -1 when it is not one. The side's own fighter is left off
+// the list, so the place on the page is not the assist row.
+int assist_row_at(const State &t) {
+    if (t.cursor < 0 || t.cursor >= static_cast<int>(t.rows.size())) return -1;
+    const std::int32_t id = t.rows[static_cast<std::size_t>(t.cursor)].id;
+    return id >= kFirstAssist && id < kFirstAssist + tas::kRows ? id - kFirstAssist : -1;
+}
+
+std::string assist_name(std::uint8_t character) {
+    const char *name = character == tas::kNone ? nullptr : d012::discord_rules::character_name(character);
+    return name != nullptr ? name : "None";
+}
+
+std::string fighter_name(int character) {
+    const char *name = d012::discord_rules::character_name(character);
+    return name != nullptr ? name : "Fighter " + std::to_string(character);
+}
+
+// The assist chosen written into its side's set-up, as the builders write it
+// (main 0x088FA410 to 0x088FA440): the set's +0xB8/+0xB9, the assist's object
+// (main 0x088FB934 with the assist flag; 0xFFFF none) and +0x105A/+0x105B.
+// Player 1's set-up is made again from the request as the battle starts
+// again; the CPU's is made without its assist (runs ac4 to ac6: the request's
+// entry had the new one, the set-up none four reads after the teardown), and
+// 0xFF in player 1's entry is its set's own assist, so this is written at
+// each read until the new fight. True when it changed something.
+bool write_assist(psprecomp::GuestMemory &m, const AssistWant &w) {
+    if (w.side < 0) return false;
+    const std::uint32_t setup = kSideSetups + static_cast<std::uint32_t>(w.side) * kSideSetupSize;
+    bool changed = false;
+    const auto put8 = [&](std::uint32_t at, std::uint8_t v) {
+        if (m.load8(at) != v) {
+            m.store8(at, v);
+            changed = true;
+        }
+    };
+    const std::int32_t index = static_cast<std::int8_t>(m.load8(setup + kSetupSetIndex));
+    if (index >= 0 && index < kMostSets) {
+        const std::uint32_t set = setup + kSetupSets + static_cast<std::uint32_t>(index) * kSetSize;
+        put8(set + kRecordAssist, w.character);
+        put8(set + kRecordAssist + 1u, w.look);
+    }
+    if (m.load16(setup + kSetupAssistObject) != w.object) {
+        m.store16(setup + kSetupAssistObject, w.object);
+        changed = true;
+    }
+    put8(setup + kSetupAssist, w.character);
+    put8(setup + kSetupAssistLook, w.look);
+    return changed;
+}
+
+// An assist and its look, for the tab's value and the log.
+std::string assist_label(std::uint8_t character, int look) {
+    return assist_name(character) + (character != tas::kNone && look != 1 ? " (" + tsu::look_name(tas::costume_of(look)) + ")" : "");
+}
+
+std::string assist_label(const AssistNow &a) { return assist_label(a.character, a.look); }
+
+// A fighter and its look, likewise.
+std::string fighter_label(int character, int look) {
+    return fighter_name(character) + (look != 1 ? " (" + tsu::look_name(look) + ")" : "");
+}
+
+// The look the assist page shows on its row `row`.
+int row_look(const State &t, int row) {
+    return tas::character_of(row) == tas::kNone ? 1 : tas::costume_of(t.assist_costumes[static_cast<std::size_t>(row)]);
+}
+
+// The stage table's id of stage entry `index`, and the entry of stage `id`
+// (0, Random, when none has it).
+std::uint32_t stage_id(Guest *g, int index) { return g_ld32(g, kStageTable + static_cast<std::uint32_t>(index) * kStageRecord); }
+
+int stage_index(Guest *g, std::uint32_t id) {
+    for (int i = 1; i < tsu::kStages; ++i)
+        if (stage_id(g, i) == id) return i;
+    return tsu::kRandomStage;
+}
+
+// The rules record of rules entry `entry` (0 None), or none.
+std::optional<std::array<std::uint8_t, tsu::kRulesRecord>> rules_record(const State &t, int entry) {
+    if (entry == 0) return tsu::none_record();
+    if (entry > 0 && static_cast<std::size_t>(entry) <= t.lists.records.size())
+        return t.lists.records[static_cast<std::size_t>(entry - 1)];
+    return std::nullopt;
+}
+
+// Rules entry `entry`'s name (-1: the fight's own, none of the list's).
+std::string rules_label(const State &t, int entry) {
+    if (entry < 0) return t.fight.own_rules.empty() ? "This battle's" : t.fight.own_rules;
+    if (entry == 0) return "None";
+    const auto record = rules_record(t, entry);
+    const std::string name = record ? tsu::rules_name(*record) : "";
+    return name.empty() ? "No Name" : name;
+}
+
+// The fight's choices: its fighters and assists from their set-ups, the rest
+// from the battle request.
+Setup read_fight(Guest *g, const State &t) {
+    Setup s;
+    for (int side = 0; side < 2; ++side) {
+        s.fighter[side] = static_cast<std::uint8_t>(side_fighter(g, side));
+        s.look[side] = static_cast<std::uint8_t>(side_look(g, side));
+        const AssistNow a = assist_now(g, side);
+        s.assist[side] = a.character;
+        s.assist_look[side] = static_cast<std::uint8_t>(a.look);
+    }
+    const gaddr request = g_ld32(g, kBattleRequest);
+    if (!ram(request)) return s;
+    s.stage = stage_index(g, ld16(g, request + kRequestStage));
+    s.judgment = std::min<int>(ld16(g, request + kRequestJudgment), 3);
+    std::array<std::uint8_t, tsu::kRulesRecord> record{};
+    for (std::size_t i = 0; i < record.size(); ++i) record[i] = g_ld8(g, request + kRequestRules + static_cast<std::uint32_t>(i));
+    s.rules = -1;
+    if (tsu::same_rules(record, tsu::none_record())) s.rules = 0;
+    for (const std::uint8_t entry : t.lists.rules)
+        if (const auto r = rules_record(t, entry); entry > 0 && r && tsu::same_rules(record, *r)) s.rules = entry;
+    if (s.rules < 0) s.own_rules = tsu::rules_name(record);
+    return s;
+}
+
+// The tab's choices as the fight has them (at its first showing in a fight,
+// and Reset to Current).
+void load_draft(Guest *g, State &t) {
+    t.fight = read_fight(g, t);
+    t.draft = t.fight;
+    t.draft_known = true;
+    std::printf("[training] Battle Setup: %s and %s, %s and %s; %s, %s, %s\n", fighter_label(t.fight.fighter[0], t.fight.look[0]).c_str(),
+                assist_label(t.fight.assist[0], t.fight.assist_look[0]).c_str(),
+                fighter_label(t.fight.fighter[1], t.fight.look[1]).c_str(),
+                assist_label(t.fight.assist[1], t.fight.assist_look[1]).c_str(), tsu::stage_name(t.fight.stage).c_str(),
+                rules_label(t, t.fight.rules).c_str(), tsu::judgment_name(t.fight.judgment).c_str());
+}
+
+// The save's unlocked fighters, each with its looks, for the fighter page;
+// a fight's own fighters too, should the list not have them.
+void read_fighters(Guest *g, State &t) {
+    t.fighters.clear();
+    const std::uint32_t count = std::min(g_call4(g, kUnlocked, kTextString, kMostFighters, 0u, 0u), kMostFighters);
+    for (std::uint32_t i = 0; i < count; ++i) {
+        const gaddr entry = kTextString + i * kUnlockedEntry;
+        const std::int32_t character = g_ld32s(g, entry);
+        if (character <= 0 || character > 34 || character == 23 || character == 33) continue;
+        FighterChoice c;
+        c.character = static_cast<std::uint8_t>(character);
+        c.looks = ld16(g, entry + kUnlockedLooks);
+        if (c.looks == 0u) c.looks = 2u;
+        t.fighters.push_back(c);
+    }
+    for (int side = 0; side < 2; ++side) {
+        const std::uint8_t own = t.fight.fighter[side];
+        if (own == 0u || std::any_of(t.fighters.begin(), t.fighters.end(), [&](const FighterChoice &c) { return c.character == own; }))
+            continue;
+        FighterChoice c;
+        c.character = own;
+        c.looks = static_cast<std::uint16_t>(2u | 1u << (t.fight.look[side] & 15u));
+        t.fighters.push_back(c);
+    }
+    std::sort(t.fighters.begin(), t.fighters.end(),
+              [](const FighterChoice &a, const FighterChoice &b) { return a.character < b.character; });
+    if (tracing()) {
+        std::string line;
+        for (const FighterChoice &c : t.fighters) line += " " + std::to_string(c.character) + ":" + std::to_string(c.looks);
+        std::printf("[training] Battle Setup: fighters and looks%s\n", line.c_str());
+    }
+}
+
+// The fighter page for `side` (0 yours, 1 the opponent), on the tab's
+// fighter, back to row `back`.
+void open_fighters(Guest *g, State &t, int side, std::int32_t back) {
+    read_fighters(g, t);
+    t.setup_side = side & 1;
+    t.setup_back = back;
+    t.fighter_looks.assign(t.fighters.size(), 1u);
+    int place = 0;
+    for (std::size_t i = 0; i < t.fighters.size(); ++i) {
+        const FighterChoice &c = t.fighters[i];
+        std::uint8_t look = (c.looks & 2u) != 0u ? 1u : static_cast<std::uint8_t>(tsu::step_look(1, c.looks, 1));
+        if (c.character == t.draft.fighter[t.setup_side]) {
+            look = t.draft.look[t.setup_side];
+            place = static_cast<int>(i);
+        }
+        t.fighter_looks[i] = look;
+    }
+    t.page = Page::Fighters;
+    t.cursor = place;
+    t.first = d012::training_panel::view_first(place, std::max(0, place - 3), static_cast<int>(t.fighters.size()),
+                                               page_places(Page::Fighters));
+    std::printf("[training] Battle Setup: fighter page for side %d, %zu fighters\n", t.setup_side, t.fighters.size());
+}
+
+// The fighter page's row `i` chosen: that fighter in the look shown, and no
+// assist for it should its assist be the same character.
+void choose_fighter(State &t, std::size_t i) {
+    if (i >= t.fighters.size()) return;
+    const int side = t.setup_side & 1;
+    t.draft.fighter[side] = t.fighters[i].character;
+    t.draft.look[side] = t.fighter_looks[i];
+    if (t.draft.assist[side] == t.draft.fighter[side]) {
+        t.draft.assist[side] = tas::kNone;
+        t.draft.assist_look[side] = 1u;
+    }
+    std::printf("[training] Battle Setup: side %d's fighter %s\n", side,
+                fighter_label(t.draft.fighter[side], t.draft.look[side]).c_str());
+}
+
+// The looks assist `character` has: the disc's three, and each downloaded
+// one with an assist row and its model there, as the character select checks
+// a fighter's (main 0x088470DC, a row of the object table with that
+// character, look and the assist flag; 0x08844BC4, its model file there).
+std::uint16_t assist_looks(Guest *g, std::uint8_t character) {
+    std::uint16_t mask = tas::kDiscLooks;
+    for (int look = tas::kCostumes + 1; look <= tas::kMostCostume; ++look) {
+        const gaddr row = g_call3(g, kCostumeRow, character, static_cast<std::uint32_t>(look), 1u);
+        if (ram(row) && g_call1(g, kModelThere, ld16(g, row)) != 0u) mask = static_cast<std::uint16_t>(mask | 1u << look);
+    }
+    return mask;
+}
+
+// The assist page for `side` (0 yours, 1 the opponent's), on the tab's
+// assist, back to row `back`. The side's fighter chosen is not on it.
+void open_assists(Guest *g, State &t, int side, std::int32_t back) {
+    t.setup_side = side & 1;
+    t.setup_back = back;
+    t.assist_fighter = t.draft.fighter[t.setup_side];
+    t.assist_costumes.fill(1u);
+    t.assist_looks.fill(static_cast<std::uint16_t>(tas::kDiscLooks));
+    for (int i = 1; i < tas::kRows; ++i) t.assist_looks[static_cast<std::size_t>(i)] = assist_looks(g, tas::character_of(i));
+    int row = tas::row_of(t.draft.assist[t.setup_side]);
+    if (!tas::listed(row, t.assist_fighter)) row = 0;
+    if (row > 0) t.assist_costumes[static_cast<std::size_t>(row)] = static_cast<std::uint8_t>(tas::costume_of(t.draft.assist_look[t.setup_side]));
+    // Its place on the page: one up when the fighter's row, left off, is above it.
+    const int own = tas::row_of(t.assist_fighter);
+    const int place = row - (own > 0 && own < row ? 1 : 0);
+    t.page = Page::Assists;
+    t.cursor = place;
+    t.first = d012::training_panel::view_first(place, std::max(0, place - 3), tas::listed_rows(t.assist_fighter),
+                                               page_places(Page::Assists));
+    std::printf("[training] Battle Setup: assist page for side %d\n", t.setup_side);
+}
+
+// Row `row` of the assist page chosen.
+void choose_assist(State &t, int row) {
+    const int side = t.setup_side & 1;
+    t.draft.assist[side] = tas::character_of(row);
+    t.draft.assist_look[side] = static_cast<std::uint8_t>(row_look(t, row));
+    std::printf("[training] Battle Setup: side %d's assist %s\n", side,
+                assist_label(t.draft.assist[side], t.draft.assist_look[side]).c_str());
+}
+
+// Stage, Rules or Judgment `by` on through the set-up screen's list.
+bool step_setup(State &t, std::int32_t id, int by) {
+    const auto step = [&](const std::vector<std::uint8_t> &list, int &value) {
+        if (list.size() < 2u) return false;
+        value = tsu::step_entry(list, value, by);
+        return true;
+    };
+    switch (id) {
+    case kRowSetupStage: return step(t.lists.stages, t.draft.stage);
+    case kRowSetupRules: return step(t.lists.rules, t.draft.rules);
+    case kRowSetupJudgment: return step(t.lists.judgments, t.draft.judgment);
+    default: return false;
+    }
+}
+
+// The tab's choices written into the battle request for the battle's new
+// start (Apply and Reload); false when they cannot be. Random (stage,
+// Judgment) is chosen here, as Enter Battle chooses it.
+bool apply_setup(Guest *g, State &t) {
+    const gaddr request = g_ld32(g, kBattleRequest);
+    const gaddr args[2] = {side_args(g, 0), side_args(g, 1)};
+    if (!ram(request) || args[0] == 0u || args[1] == 0u) return false;
+    const Setup &d = t.draft;
+    const gaddr save = g_ld32(g, kSaveData);
+    for (int side = 0; side < 2; ++side) {
+        const gaddr a = args[side];
+        g_st8(g, a + kArgCharacter, d.fighter[side]);
+        g_st8(g, a + kArgLook, d.look[side]);
+        g_st8(g, a + kArgAssist, d.assist[side]);
+        if (d.assist[side] != tas::kNone) g_st8(g, a + kArgAssistLook, d.assist_look[side]);
+        const gaddr summary = request + kRequestSummary + static_cast<std::uint32_t>(side) * kSummarySize;
+        g_st8(g, summary + kSummaryCharacter, d.fighter[side]);
+        g_st8(g, summary + kSummaryLook, d.look[side]);
+        if (ram(save)) {
+            const gaddr record = g_call2(g, kRecordOf, save + kSaveRecords, d.fighter[side]);
+            const std::uint32_t level = ram(record) ? g_call1(g, kLevelOf, record) : 0u;
+            if (level >= 1u && level <= 100u) g_st8(g, summary + kSummaryLevel, static_cast<std::uint8_t>(level));
+        }
+        AssistWant &w = t.want[side];
+        w.side = side;
+        w.character = d.assist[side];
+        w.look = d.assist[side] == tas::kNone ? 0xFFu : d.assist_look[side];
+        w.object = d.assist[side] == tas::kNone ? 0xFFFFu
+                                                : static_cast<std::uint16_t>(g_call3(g, kObjectOf, d.assist[side], d.assist_look[side], 1u));
+    }
+    t.want_look = d.look[1];
+    int stage = d.stage;
+    if (stage == tsu::kRandomStage) {
+        std::vector<std::uint8_t> stages;
+        for (const std::uint8_t s : t.lists.stages)
+            if (s != tsu::kRandomStage) stages.push_back(s);
+        stage = stages.empty() ? t.fight.stage : stages[next_random(t) % stages.size()];
+    }
+    if (stage != tsu::kRandomStage) g_st16(g, request + kRequestStage, static_cast<std::uint16_t>(stage_id(g, stage)));
+    const int judgment = d.judgment == tsu::kRandomJudgment ? 1 + static_cast<int>(next_random(t) % 3u) : d.judgment;
+    g_st16(g, request + kRequestJudgment, static_cast<std::uint16_t>(judgment));
+    if (const auto record = rules_record(t, d.rules))
+        for (std::size_t i = 0; i < record->size(); ++i)
+            g_st8(g, request + kRequestRules + static_cast<std::uint32_t>(i), (*record)[i]);
+    std::printf("[training] Apply and Reload: %s and %s, %s and %s; %s, %s, %s\n", fighter_label(d.fighter[0], d.look[0]).c_str(),
+                assist_label(d.assist[0], d.assist_look[0]).c_str(), fighter_label(d.fighter[1], d.look[1]).c_str(),
+                assist_label(d.assist[1], d.assist_look[1]).c_str(), tsu::stage_name(stage).c_str(),
+                rules_label(t, d.rules).c_str(), tsu::judgment_name(judgment).c_str());
+    return true;
+}
+
 // ---- The pause's rows as the port draws them (step 12) ----------------------------
 //
 // The game's codes in a message's text (UTF-16): 0x10 a colour (two
@@ -1742,6 +2317,84 @@ std::shared_ptr<const Info> attack_info(Guest *g, State &t, std::uint32_t charac
     return info;
 }
 
+// ---- An assist's attacks (the box under the assist page) ---------------------------
+//
+// An assist fights with one of the game's own builds (main 0x08888424 to
+// 0x08888448): its assist.bin record's u16 at +4 names a record of the builds
+// table (*0x089D73B0's +4: a count at +4, records of 0x5E bytes from +8, the
+// u16 id at +0; main 0x088BC798 finds one), which main 0x088BC17C copies into
+// the assist's set. A build has the character at +2 and three form rows of
+// 0x1E bytes from +4: the six Bravery attacks 4 bytes each (the key, then its
+// branch), then the six HP attacks a byte each. An assist has the neutral
+// ones: Bravery and HP, on the ground and in the air. Cecil's, Gabranth's and
+// Lightning's are in a later form's row (run ac7: all 31 builds read, and
+// Squall's set as the assist's fighter had it).
+constexpr std::uint32_t kAssistBin = 0x089D72FCu, kAssistBinTable = 0x18u, kAssistBinSize = 0x68u;
+constexpr std::uint32_t kAssistBinBuild = 0x04u;
+constexpr std::uint32_t kBuilds = 0x089D73B0u, kBuildsTable = 0x04u, kBuildSize = 0x5Eu, kBuildRows = 0x04u;
+
+struct AssistAttack {
+    std::uint8_t key = ta::kEmpty, then = ta::kEmpty;  // the attack and its branch
+};
+
+// The assist's attacks: Bravery on the ground and in the air, then HP.
+std::array<AssistAttack, 4> assist_attacks(Guest *g, std::uint8_t character) {
+    std::array<AssistAttack, 4> out{};
+    const gaddr bin = g_ld32(g, kAssistBin);
+    const gaddr table = ram(bin) ? g_ld32(g, bin + kAssistBinTable) : 0u;
+    if (!ram(table)) return out;
+    std::int32_t id = -1;
+    const std::uint32_t assists = std::min(g_ld32(g, table + 4u), 64u);
+    for (std::uint32_t i = 0; i < assists && id < 0; ++i) {
+        const gaddr record = table + 8u + i * kAssistBinSize;
+        if (g_ld32(g, record) == character)
+            id = static_cast<std::uint16_t>(g_ld16s(g, record + kAssistBinBuild));
+    }
+    const gaddr header = g_ld32(g, kBuilds);
+    const gaddr builds = ram(header) ? g_ld32(g, header + kBuildsTable) : 0u;
+    if (id < 0 || !ram(builds)) return out;
+    gaddr build = 0u;
+    const std::uint32_t count = std::min(g_ld32(g, builds + 4u), 4096u);
+    for (std::uint32_t i = 0; i < count && build == 0u; ++i) {
+        const gaddr record = builds + 8u + i * kBuildSize;
+        if (static_cast<std::uint16_t>(g_ld16s(g, record)) == static_cast<std::uint32_t>(id)) build = record;
+    }
+    if (build == 0u || g_ld8(g, build + 2u) != character) return out;
+    static constexpr std::uint32_t kAt[4] = {0x00u, 0x0Cu, 0x18u, 0x1Bu};  // in a form row
+    for (std::size_t k = 0; k < out.size(); ++k) {
+        for (std::uint32_t form = 0; form < 3u && out[k].key == ta::kEmpty; ++form) {
+            const gaddr at = build + kBuildRows + form * kFormRowSize + kAt[k];
+            out[k].key = g_ld8(g, at);
+            if (out[k].key != ta::kEmpty && k < 2u) out[k].then = g_ld8(g, at + 1u);
+        }
+    }
+    return out;
+}
+
+// The box's lines for an assist: each attack by where it is used.
+std::shared_ptr<const Info> assist_info(Guest *g, State &t, std::uint8_t character) {
+    if (character == tas::kNone) return nullptr;
+    const std::uint32_t id = 0x01000000u | character;  // apart from the attacks' (character << 8 | key)
+    if (const auto found = t.infos.find(id); found != t.infos.end()) return found->second;
+    static constexpr const char *kWhere[4] = {"Bravery on the ground: ", "Bravery in the air: ", "HP on the ground: ",
+                                              "HP in the air: "};
+    auto info = std::make_shared<Info>();
+    const std::array<AssistAttack, 4> attacks = assist_attacks(g, character);
+    for (std::size_t k = 0; k < attacks.size(); ++k) {
+        if (attacks[k].key == ta::kEmpty) continue;
+        // The names as the game draws them: its "(ground)" smaller.
+        Runs line{Run{kWhere[k], 1.0f, true}};
+        for (const Run &r : text_runs(attack_name(g, character, attacks[k].key))) line.push_back(r);
+        if (attacks[k].then != ta::kEmpty) {
+            line.push_back(Run{", then "});
+            for (const Run &r : text_runs(attack_name(g, character, attacks[k].then))) line.push_back(r);
+        }
+        info->lines.push_back(line);
+    }
+    t.infos.emplace(id, info);
+    return info;
+}
+
 // A gauge's name and values in the Gauges tab's narrow columns.
 const char *gauge_label(const Option &o) {
     switch (o.row) {
@@ -1768,6 +2421,14 @@ void set_text(State &t, std::int32_t id, Units text) { t.texts.emplace_back(id, 
 
 void set_text(State &t, std::int32_t id, std::string_view text) { set_text(t, id, units_of(text)); }
 
+// The help of Battle Setup and its pages, in yellow: the game's colour code,
+// its argument's bytes red, green and blue (and one it does not read).
+Units setup_notice() {
+    Units text = {kCodeColour, 0xE6FFu, 0x0032u};
+    add_ascii(text, "Changes are not applied until you choose Apply and Reload.");
+    return text;
+}
+
 // The page's rows and its texts (the helps, and the label the game's list's
 // one row needs, never shown).
 void fill_page(Guest *g, State &t) {
@@ -1790,13 +2451,48 @@ void fill_page(Guest *g, State &t) {
         set_text(t, kHelpRetry, *pause_text(kHelpRetry));
         for (const std::int32_t id : kPauseRows) {
             // Load state dim, without Cross, while nothing is saved.
-            const bool none = id == kRowLoadState && !t.state_shot;
-            const std::int32_t help = none ? kHelpNoState : id + kHelpOf;
-            PanelRow &r = row(id, help, plain(*pause_text(id), none));
-            r.closed[0] = none;
+            const bool nothing_saved = id == kRowLoadState && !t.state_shot;
+            const std::int32_t help = nothing_saved ? kHelpNoState : id + kHelpOf;
+            PanelRow &r = row(id, help, plain(*pause_text(id), nothing_saved));
+            r.closed[0] = nothing_saved;
             set_text(t, help, *pause_text(help));
         }
         break;
+    case Page::Setup: {
+        // Each choice's name and its value (yellow while it is not the
+        // fight's), then Apply and Reload and Reset to Current; all dim when
+        // this battle cannot be set up again. Stage, Rules and Judgment go
+        // through the set-up screen's lists (dim with fewer than two).
+        if (!t.draft_known) load_draft(g, t);
+        const bool fixed = !can_set_up(g);
+        const std::int32_t help = fixed ? kHelpSetupFixed : kHelpSetup;
+        set_text(t, kHelpSetup, setup_notice());
+        set_text(t, kHelpSetupFixed, *pause_text(kHelpSetupFixed));
+        const Setup &d = t.draft, &f = t.fight;
+        const auto value_row = [&](std::int32_t id, const std::string &value, bool changed, bool closed) {
+            PanelRow &r = row(id, help, plain(*pause_text(id), fixed));
+            r.values[0] = plain(value, fixed || closed);
+            r.values[0].front().yellow = changed && !fixed;
+            r.value_count = 1;
+            r.closed[0] = fixed || closed;
+        };
+        for (int side = 0; side < 2; ++side) {
+            value_row(side == 0 ? kRowSetupFighter : kRowSetupOpponent, fighter_label(d.fighter[side], d.look[side]),
+                      d.fighter[side] != f.fighter[side] || d.look[side] != f.look[side], false);
+            value_row(side == 0 ? kRowSetupAssist : kRowSetupTheirAssist, assist_label(d.assist[side], d.assist_look[side]),
+                      d.assist[side] != f.assist[side] ||
+                          (d.assist[side] != tas::kNone && d.assist_look[side] != f.assist_look[side]),
+                      false);
+        }
+        value_row(kRowSetupStage, tsu::stage_name(d.stage), d.stage != f.stage, t.lists.stages.size() < 2u);
+        value_row(kRowSetupRules, rules_label(t, d.rules), d.rules != f.rules, t.lists.rules.size() < 2u);
+        value_row(kRowSetupJudgment, tsu::judgment_name(d.judgment), d.judgment != f.judgment, t.lists.judgments.size() < 2u);
+        for (const std::int32_t id : {kRowApply, kRowSetupReset}) {
+            PanelRow &r = row(id, help, plain(*pause_text(id), fixed));
+            r.closed[0] = fixed;
+        }
+        break;
+    }
     case Page::Opponent:
     case Page::Display:
         // Each row a setting's name at the left and its value at the right.
@@ -1923,6 +2619,39 @@ void fill_page(Guest *g, State &t) {
             }
             if (t.picks[i] == now) add_ascii(help, " Equipped now.");
             set_text(t, kFirstPickHelp + at, std::move(help));
+        }
+        break;
+    }
+    case Page::Assists: {
+        // None, then each assist with the look it would have, but the side's
+        // fighter chosen (the game's Customize menu does not offer it); the
+        // fight's assist marked.
+        set_text(t, kHelpSetup, setup_notice());
+        const AssistNow now = assist_now(g, t.setup_side);
+        for (int i = 0; i < tas::kRows; ++i) {
+            if (!tas::listed(i, t.assist_fighter)) continue;
+            const std::uint8_t character = tas::character_of(i);
+            PanelRow &r = row(kFirstAssist + i, kHelpSetup, plain(assist_name(character)));
+            if (character != tas::kNone) {
+                r.values[0] = plain(tsu::look_name(row_look(t, i)));
+                r.value_count = 1;
+            }
+            r.now = character == now.character;
+            r.info[0] = assist_info(g, t, character);
+        }
+        break;
+    }
+    case Page::Fighters: {
+        // The save's unlocked fighters, each with the look it would have; the
+        // fight's fighter marked.
+        set_text(t, kHelpSetup, setup_notice());
+        const int side = t.setup_side & 1;
+        for (std::size_t i = 0; i < t.fighters.size(); ++i) {
+            const FighterChoice &c = t.fighters[i];
+            PanelRow &r = row(kFirstFighter + c.character, kHelpSetup, plain(fighter_name(c.character)));
+            r.values[0] = plain(tsu::look_name(t.fighter_looks[i]));
+            r.value_count = 1;
+            r.now = c.character == t.fight.fighter[side];
         }
         break;
     }
@@ -2148,8 +2877,8 @@ PanelLayout panel_layout(float s, bool titles, bool head = false, bool info = fa
     return l;
 }
 
-// Whether a page shows an attack's description, and has the form's row.
-bool described(Page page) { return page == Page::Moves || page == Page::Picker; }
+// Whether a page shows a description under its rows (an attack's, an assist's attacks).
+bool described(Page page) { return page == Page::Moves || page == Page::Picker || page == Page::Assists; }
 
 bool headed(const State &t, Page page) {
     return page == Page::Moves && !t.rows.empty() && t.rows.front().id == kRowForm;
@@ -2191,7 +2920,7 @@ void panel_input(Guest *g, gaddr list, State &t) {
     if (t.rows.empty() || (pressed == 0u && steps == 0)) return;
     Settings &s = settings();
     const std::int32_t id = t.rows[static_cast<std::size_t>(t.cursor)].id;
-    const bool picker = t.page == Page::Picker;
+    const bool picker = t.page == Page::Picker || t.page == Page::Assists || t.page == Page::Fighters;
     const bool grid = t.page == Page::Gauges || t.page == Page::Moves;
     const bool settings_tab = t.page == Page::Opponent || t.page == Page::Display;
     const int side = (pressed & kDpadLeft) != 0u ? -1 : (pressed & kDpadRight) != 0u ? 1 : 0;
@@ -2230,6 +2959,24 @@ void panel_input(Guest *g, gaddr list, State &t) {
         sound = 0;
     } else if (side != 0 && settings_tab && option_of_row(id) != nullptr) {
         step_value(*option_of_row(id), 0, side);
+        sound = 0;
+    } else if (side != 0 && t.page == Page::Setup && can_set_up(g) && step_setup(t, id, side)) {
+        // Battle Setup: left and right, the stage, rules or Judgment.
+        refill = true;
+        sound = 0;
+    } else if (side != 0 && t.page == Page::Fighters && t.cursor < static_cast<int>(t.fighters.size())) {
+        // The fighter page: left and right, the row's look.
+        const std::size_t i = static_cast<std::size_t>(t.cursor);
+        const std::uint8_t look = static_cast<std::uint8_t>(tsu::step_look(t.fighter_looks[i], t.fighters[i].looks, side));
+        refill = look != t.fighter_looks[i];
+        t.fighter_looks[i] = look;
+        sound = refill ? 0 : -1;
+    } else if (side != 0 && t.page == Page::Assists && tas::character_of(assist_row_at(t)) != tas::kNone) {
+        // The assist page: left and right, the row's look.
+        const std::size_t r = static_cast<std::size_t>(assist_row_at(t));
+        std::uint8_t &look = t.assist_costumes[r];
+        look = static_cast<std::uint8_t>(tsu::step_look(look, t.assist_looks[r], side));
+        refill = true;
         sound = 0;
     } else if (side != 0 && t.page == Page::Moves && id == kRowForm) {
         step_form(g, t, side);
@@ -2294,6 +3041,13 @@ void run_status(Guest *g, const decomp::CallState &in, GuestRegs &out) {
         return;
     }
     if (status == 2) {
+        if (t.page == Page::Assists || t.page == Page::Fighters) {
+            t.page = Page::Setup;
+            t.want_row = t.setup_back;
+            g_call1(g, kMenuSound, 2u);
+            if (rebuild(g, list, t.setup_back)) out.v0 = 0u;
+            return;
+        }
         if (t.page != Page::Picker) return;  // the pause closes
         t.page = Page::Moves;
         t.want_row = t.pick_back;
@@ -2332,6 +3086,31 @@ void run_status(Guest *g, const decomp::CallState &in, GuestRegs &out) {
     } else if (id == kRowLoadState && !t.state_shot) {
         if (rebuild(g, list, id)) out.v0 = 0u;  // nothing saved: Cross does nothing
         return;
+    } else if (id >= kRowSetupFighter && id <= kRowSetupReset && (id == kRowApply || !can_set_up(g))) {
+        if (id == kRowApply && can_set_up(g)) return;  // the way out (run_selected)
+        if (rebuild(g, list, id)) out.v0 = 0u;  // cannot be set up again: Cross does nothing
+        return;
+    } else if (id == kRowSetupFighter || id == kRowSetupOpponent) {
+        open_fighters(g, t, id == kRowSetupFighter ? 0 : 1, id);
+    } else if (id == kRowSetupAssist || id == kRowSetupTheirAssist) {
+        open_assists(g, t, id == kRowSetupAssist ? 0 : 1, id);
+    } else if (id == kRowSetupStage || id == kRowSetupRules || id == kRowSetupJudgment) {
+        if (!step_setup(t, id, 1)) {
+            if (rebuild(g, list, id)) out.v0 = 0u;  // one choice only: Cross does nothing
+            return;
+        }
+    } else if (id == kRowSetupReset) {
+        load_draft(g, t);
+    } else if ((id >= kFirstAssist && id < kFirstAssist + tas::kRows) || (id >= kFirstFighter && id <= kLastFighter)) {
+        // The choice kept for Apply and Reload, and back to the tab.
+        if (id >= kFirstFighter) {
+            for (std::size_t i = 0; i < t.fighters.size(); ++i)
+                if (t.fighters[i].character == id - kFirstFighter) choose_fighter(t, i);
+        } else {
+            choose_assist(t, id - kFirstAssist);
+        }
+        t.page = Page::Setup;
+        t.want_row = t.setup_back;
     } else {
         return;  // the game's rows, Training's that leave and the state's: run_selected
     }
@@ -2381,8 +3160,20 @@ void run_selected(Guest *g, const decomp::CallState &in, GuestRegs &out) {
         t.leave = id == kRowExit ? Leave::Exit : Leave::Change;
         t.leave_reads = 0u;
         t.want_load_start = false;
+        t.keep_attacks = false;
         out.v0 = kLeaveEvent;
         std::printf("[training] pause: %s\n", id == kRowExit ? "Exit Training" : "Change fighters");
+    } else if (id == kRowApply) {
+        if (apply_setup(g, t)) {
+            t.leave = Leave::Reload;
+            t.leave_reads = t.next_reads = 0u;
+            t.want_load_start = false;
+            t.keep_attacks = true;
+            out.v0 = kLeaveEvent;
+        } else {
+            std::printf("[training] Apply and Reload: this battle cannot be set up again\n");
+            out.v0 = static_cast<std::uint32_t>(kRowReturn);
+        }
     }
     std::fflush(stdout);
 }
@@ -2409,7 +3200,9 @@ constexpr std::uint32_t kExitSlots = 0x744u, kExitLoadsMenu = 0x750u;
 // Should the game not start the way out, the pad is the player's again.
 constexpr unsigned kLeaveTimeout = 300u;  // 10 s
 
-const char *leave_name(Leave leave) { return leave == Leave::Exit ? "Exit Training" : "Change fighters"; }
+const char *leave_name(Leave leave) {
+    return leave == Leave::Exit ? "Exit Training" : leave == Leave::Reload ? "Apply and Reload" : "Change fighters";
+}
 
 // The pause drawn for large screens (steps 11 and 12). The game draws its
 // pause, all but the dimmed fight behind it, in one call: main
@@ -2628,6 +3421,11 @@ void run_end_battle(Guest *g, const decomp::CallState &in, GuestRegs &) {
     if (active() && t.leave == Leave::Change) {
         g_call1(g, kEndToRoom, 0u);
         std::printf("[training] Change fighters: the battle ends for player 1's pick\n");
+    } else if (active() && t.leave == Leave::Reload) {
+        // Not main 0x0888A688: its first call (main 0x0891BA74) is the
+        // character room's, done with the request.
+        g_call1(g, kFullRestart, 0u);
+        std::printf("[training] Apply and Reload: the battle starts again from the start\n");
     } else {
         GuestRegs regs = regs_of(in);
         decomp::call_original(g, kEndBattle, regs);
@@ -2643,11 +3441,27 @@ void run_end_battle(Guest *g, const decomp::CallState &in, GuestRegs &) {
     std::fflush(stdout);
 }
 
-// A read while the way out is on: it ends with the fighters.
+// A read while the way out is on: it ends with the fighters (Apply and
+// Reload: with the new fight's intro, watch_start; the fighters are there on
+// the VS screen already, run ac1, which waits for the player's Next as long
+// as it takes; or with Training left).
 void leave_read(State &t, bool fighters) {
-    if (!fighters) {
+    if (t.leave == Leave::Reload && t.next_reads != 0u) {
+        if (t.intro || t.start || !active()) {
+            std::printf("[training] Apply and Reload: %s after %u reads\n", active() ? "the new fight is there" : "Training left",
+                        t.next_reads);
+            t.leave = Leave::None;
+            t.next_reads = 0u;
+        } else {
+            ++t.next_reads;
+        }
+    } else if (!fighters) {
         std::printf("[training] %s: the battle is over\n", leave_name(t.leave));
-        t.leave = Leave::None;
+        if (t.leave == Leave::Reload) {
+            t.next_reads = 1u;
+        } else {
+            t.leave = Leave::None;
+        }
     } else if (++t.leave_reads > kLeaveTimeout) {
         std::printf("[training] %s: the battle did not end; the pad is the player's again\n", leave_name(t.leave));
         t.leave = Leave::None;
@@ -2678,7 +3492,17 @@ void leave_read(State &t, bool fighters) {
 //     untouched, the flight ends in a fall (101) or at a wall (702, a wall
 //     rush), 15 to 30 reads in. An HP attack's knock-away (704, 754) takes no
 //     button. Random: one knock-away in three none, else the taps wait 0 to
-//     23 reads (a wall may come first).
+//     23 reads (a wall may come first);
+//   - in a chase (step 19: either fighter in a chase motion, 800 to 899,
+//     docs/research/battle-moveset.md), only Chase presses for the dummy:
+//     Cross, its dodge there ("When attacked, dodge with Cross!"), tapped
+//     (three reads down, three up) through the first reads of each chase
+//     attack of the player's for Dodge, one in two for Random, never for No
+//     dodge. Aerial recovery's taps and Defence wait for the chase to end:
+//     Cross tapped while it flies in a chase would dodge. The owner's chases
+//     (logs owner-chase-1 and -2): the chaser 800 in pursuit, a chase attack
+//     810 to 812, back to 800, 801 at its end; the one chased 700 (knocked)
+//     and 701 (flying), 704 at the last hit, 822 when it dodges.
 constexpr std::uint32_t kRawPad1 = 0x08C15BF0u;
 constexpr std::uint32_t kRawButtons = 0x44u, kRawStick = 0x48u, kRawMode = 0x50u;
 constexpr std::uint32_t kFighterAi = 0x5C4u, kAiMode = 0x54u;
@@ -2688,6 +3512,16 @@ constexpr unsigned kJumpPressReads = 3u, kJumpWaitReads = 20u;
 constexpr unsigned kCalmReads = 60u;
 constexpr std::int32_t kMotionFlying = 701, kMotionFlyingBehind = 751, kMotionRecovered = 300;
 constexpr std::uint32_t kRecoverTapReads = 3u, kRecoverSpread = 24u, kNoRecovery = 0xFFFFFFFFu;
+constexpr std::int32_t kMotionChaseFirst = 800, kMotionChaseLast = 899;
+constexpr std::int32_t kMotionPursuit = 800, kMotionChaseEnd = 801;
+constexpr unsigned kChaseDodgeReads = 12u, kChaseTapReads = 3u;
+
+bool chasing(std::int32_t motion) { return motion >= kMotionChaseFirst && motion <= kMotionChaseLast; }
+
+// A chase attack: a chase motion but pursuit and the chase's end.
+bool chase_attack(std::int32_t motion) {
+    return chasing(motion) && motion != kMotionPursuit && motion != kMotionChaseEnd;
+}
 
 std::uint32_t next_random(State &t) {
     t.rng ^= t.rng << 13;
@@ -2707,6 +3541,32 @@ std::uint32_t dummy_buttons(const psprecomp::GuestMemory &m, State &t, const Set
     }
     const bool attack = player >= kMotionAttack && player != t.player_motion;
     t.player_motion = player;
+    const bool chase = chasing(player) || chasing(dummy);
+    if (chase != t.chase) {
+        std::printf("[training] chase %s (you %d, the dummy %d)\n", chase ? "on" : "over", player, dummy);
+        t.chase = chase;
+        t.press_reads = 0u;
+        t.jump_reads = 0u;
+    }
+    if (chase) {
+        const bool chase_hit = chase_attack(player) && player != t.chase_you;
+        if (tracing() && (player != t.chase_you || dummy != t.chase_dummy))
+            std::printf("[training] chase: you %d, the dummy %d\n", player, dummy);
+        t.chase_you = player;
+        t.chase_dummy = dummy;
+        t.flying = false;
+        if (chase_hit) {
+            const bool dodge = s.chase == Chase::Dodge || (s.chase == Chase::Random && next_random(t) % 2u == 0u);
+            std::printf("[training] chase: your attack %d, the dummy %s\n", player, dodge ? "dodges" : "does not dodge");
+            t.press_reads = dodge ? kChaseDodgeReads : 0u;
+        }
+        if (t.press_reads != 0u) {
+            const unsigned done = kChaseDodgeReads - t.press_reads--;
+            return (done / kChaseTapReads) % 2u == 0u ? kCross : 0u;
+        }
+        return 0u;
+    }
+    t.chase_you = t.chase_dummy = -1;
     if (attack && t.press_reads == 0u) {
         bool block = false, dodge = false;
         switch (s.defence) {
@@ -3175,6 +4035,7 @@ struct PauseView {
     int column = -1;      // the box's column on Gauges and Moves (0, 1), or none
     int marked = -1;      // the row marked "now": the picker's attack in the slot, the form in use
     bool arrows = false;  // left and right by the chosen row's value
+    bool no_arrows = false;  // but not on the chosen row (the Opponent tab's Assist), the room kept
     bool head = false;    // the first row is the Moves tab's form, drawn above the titles
     bool info = false;    // room for an attack's description under the rows
     std::shared_ptr<const Info> about;  // the chosen attack's, if any
@@ -3344,7 +4205,7 @@ PauseView pause_view(const psprecomp::GuestMemory &m, const State &t) {
     if (list_state == 3u && t.fresh_open) v.alpha = faded;
     if (list_state == 5u) v.alpha = 1.0f - faded;
     v.scale = pause_scale();
-    v.tab = t.page == Page::Picker ? -1 : tab_of(t.page);
+    v.tab = t.page == Page::Picker || t.page == Page::Assists || t.page == Page::Fighters ? -1 : tab_of(t.page);
     v.rows = t.rows;
     v.cursor = t.cursor;
     v.first = t.first;
@@ -3354,6 +4215,17 @@ PauseView pause_view(const psprecomp::GuestMemory &m, const State &t) {
         v.prompts = {{kCross, "Choose"}, {kCircle, "Close"}};
         if (t.rows[static_cast<std::size_t>(t.cursor)].closed[0]) v.prompts.erase(v.prompts.begin());
         break;
+    case Page::Setup: {
+        // Stage, Rules and Judgment change with left and right; the others
+        // open a page or do what they say with Cross.
+        const PanelRow &chosen = t.rows[static_cast<std::size_t>(t.cursor)];
+        const bool value = chosen.id == kRowSetupStage || chosen.id == kRowSetupRules || chosen.id == kRowSetupJudgment;
+        v.prompts = {{value ? 0u : kCross, value ? "Change" : "Choose"}, {kCircle, "Close"}};
+        if (chosen.closed[0]) v.prompts.erase(v.prompts.begin());
+        v.arrows = true;
+        v.no_arrows = !value || chosen.closed[0];
+        break;
+    }
     case Page::Opponent:
     case Page::Display:
         v.prompts = {{0u, "Change"}, {kTriangle, "Restore defaults"}, {kCircle, "Close"}};
@@ -3397,6 +4269,18 @@ PauseView pause_view(const psprecomp::GuestMemory &m, const State &t) {
         v.about = t.rows[static_cast<std::size_t>(t.cursor)].info[0];
         break;
     }
+    case Page::Fighters:
+        v.heading = t.setup_side == 0 ? "Your fighter" : "Opponent";
+        v.prompts = {{kCross, "Choose"}, {0u, "Look"}, {kCircle, "Back"}};
+        v.arrows = true;
+        break;
+    case Page::Assists:
+        v.heading = t.setup_side == 0 ? "Your assist" : "Opponent's assist";
+        v.prompts = {{kCross, "Choose"}, {0u, "Look"}, {kCircle, "Back"}};
+        if (tas::character_of(assist_row_at(t)) == tas::kNone) v.prompts.erase(v.prompts.begin() + 1);
+        v.arrows = true;
+        v.about = t.rows[static_cast<std::size_t>(t.cursor)].info[0];
+        break;
     }
     v.info = described(t.page);
     for (std::size_t i = 0; i < v.rows.size() && v.marked < 0; ++i)
@@ -3774,13 +4658,15 @@ void draw_tabs(const Canvas &c, const PauseView &v) {
     const float pad = 4.0f * c.sx, gap = 8.0f * c.sx;
     if (v.tab < 0) {
         const float h = size * 1.05f;
-        const float w = text_width(c, size, v.heading) + 2.0f * c.sx + button_width(c, h, face_of(v.heading_button));
+        const float bw = v.heading_button != 0u ? 2.0f * c.sx + button_width(c, h, face_of(v.heading_button)) : 0.0f;
+        const float w = text_width(c, size, v.heading) + bw;
         c.draw->AddRectFilled(ImVec2(c.x(240.0f) - w * 0.5f - pad, middle - size * 0.6f),
                               ImVec2(c.x(240.0f) + w * 0.5f + pad, middle + size * 0.6f), kBand, size * 0.25f);
         const float left = c.x(240.0f) - w * 0.5f;
         edged_text(c, left, middle - size * 0.5f, size, kWhite, v.heading);
-        draw_button(c, left + w - button_width(c, h, face_of(v.heading_button)), middle - h * 0.5f, h,
-                    face_of(v.heading_button));
+        if (v.heading_button != 0u)
+            draw_button(c, left + w - button_width(c, h, face_of(v.heading_button)), middle - h * 0.5f, h,
+                        face_of(v.heading_button));
         return;
     }
     float total = 0.0f;
@@ -3820,7 +4706,8 @@ void draw_runs(const Canvas &c, float x, float middle, float size, const Runs &r
     for (const Run &r : runs) {
         const float rs = size * r.size;
         const float top = middle - size * 0.5f + (size - rs) * 0.78f;
-        c.draw->AddText(c.font, rs, ImVec2(x, top), r.dim ? kDimText : r.accent ? kAccentText : colour, r.text.c_str());
+        c.draw->AddText(c.font, rs, ImVec2(x, top), r.dim ? kDimText : r.accent ? kAccentText : r.yellow ? kYellow : colour,
+                      r.text.c_str());
         x += text_width(c, rs, r.text);
     }
 }
@@ -3958,6 +4845,7 @@ void draw_rows(const Canvas &c, const PauseView &v, const PanelLayout &l, const 
         const float top = c.y(row_top(v, l, span, i));
         const float bottom = top + l.row_height * c.sy, middle = (top + bottom) * 0.5f;
         const ImVec2 a(left, top), b(right, bottom);
+        float named = -1.0f;  // where a row with values has its name end, for the "now" mark
         if (chosen) {
             c.draw->AddRectFilledMultiColor(a, b, kChosenTop, kChosenTop, kChosenBottom, kChosenBottom);
             c.draw->AddLine(ImVec2(left + edge, top + edge * 1.5f), ImVec2(right - edge, top + edge * 1.5f), kChosenShine,
@@ -3979,8 +4867,9 @@ void draw_rows(const Canvas &c, const PauseView &v, const PanelLayout &l, const 
             const float w = runs_width(c, k.size, r.name);
             draw_runs(c, (left + right - w) * 0.5f, middle, k.size, r.name, kWhite);
         } else {
-            draw_runs(c, k.names, middle, k.size, fit_runs(c, k.size, r.name, k.centre[0] - k.width[0] * 0.5f - k.names),
-                      kWhite);
+            const Runs name = fit_runs(c, k.size, r.name, k.centre[0] - k.width[0] * 0.5f - k.names);
+            draw_runs(c, k.names, middle, k.size, name, kWhite);
+            named = k.names + runs_width(c, k.size, name);
             for (int col = 0; col < r.value_count && col < 2; ++col) {
                 const Runs value = fit_runs(c, k.size, r.values[col], k.width[col]);
                 const float w = runs_width(c, k.size, value);
@@ -3993,14 +4882,16 @@ void draw_rows(const Canvas &c, const PauseView &v, const PanelLayout &l, const 
                     c.draw->AddRect(ba, bb, IM_COL32(255, 255, 255, 210), 2.0f * l.s * c.sy, 0, edge);
                 }
                 draw_runs(c, x, middle, k.size, value, kWhite);
-                if (chosen && v.arrows) draw_arrows(c, x, x + w, middle, 2.0f * l.s * c.sy);
+                if (chosen && v.arrows && !v.no_arrows) draw_arrows(c, x, x + w, middle, 2.0f * l.s * c.sy);
             }
         }
         if (i == v.marked) {
             const float size = 6.5f * l.s * c.sy;
             const std::string now = "now";
             const float w = text_width(c, size, now) + 4.0f * l.s * c.sx;
-            const float at = right - 6.0f * l.s * c.sx;
+            // At the right, or after the name where the row has values (the
+            // assist page: the look and its arrows are at the right).
+            const float at = named >= 0.0f ? named + 5.0f * l.s * c.sx + w : right - 6.0f * l.s * c.sx;
             c.draw->AddRectFilled(ImVec2(at - w, middle - size * 0.62f), ImVec2(at, middle + size * 0.62f),
                                   IM_COL32(236, 190, 80, 235), size * 0.4f);
             c.draw->AddText(c.font, size, ImVec2(at - w + 2.0f * l.s * c.sx, middle - size * 0.5f),
@@ -4042,7 +4933,11 @@ void draw_info(const Canvas &c, const PauseView &v, const PanelLayout &l) {
     const float size = kInfoText * l.s * c.sy, x = left + 10.0f * l.s * c.sx, room = right - 8.0f * l.s * c.sx - x;
     float middle = top + (kInfoPad + kInfoPitch * 0.5f) * l.s * c.sy;
     for (std::size_t i = 0; i < v.about->lines.size() && i < static_cast<std::size_t>(kInfoLines); ++i) {
-        draw_runs(c, x, middle, size, fit_runs(c, size, v.about->lines[i], room), kWhite);
+        // A line too long is made smaller, to 0.8 (an assist's attack and
+        // its branch: Prishe's), and past that cut back.
+        const float wide = runs_width(c, size, v.about->lines[i]);
+        const float fit = wide > room ? std::max(0.8f * size, size * room / wide) : size;
+        draw_runs(c, x, middle, fit, fit_runs(c, fit, v.about->lines[i], room), kWhite);
         middle += kInfoPitch * l.s * c.sy;
     }
 }
@@ -4234,6 +5129,14 @@ void update(psprecomp::GuestMemory &m, std::uint32_t buffer, std::uint32_t count
     commands(m, t, one, two);
     watch_start(m, t, one, two, phase);
     if (t.leave != Leave::None) leave_read(t, ram(one) && ram(two));
+    for (const AssistWant &w : t.want)
+        if (t.leave == Leave::Reload && write_assist(m, w))
+            std::printf("[training] Apply and Reload: side %d's assist written again at read %llu (%u after)\n", w.side,
+                        static_cast<unsigned long long>(t.reads), t.next_reads);
+    if (t.leave == Leave::None) {
+        t.want[0].side = t.want[1].side = -1;
+        t.want_look = -1;
+    }
     if (enabled()) {
         const bool live = active() && ram(one) && ram(two) && t.start != nullptr && phase == 0 && t.leave == Leave::None;
         const bool shut = live && pause_shut(m, field);
@@ -4440,6 +5343,60 @@ void save_or_load_state(psprecomp::Runtime &rt, State &t) {
 
 } // namespace
 
+// The battle set-up screen (menu overlay; +0x710 each row's index, +0x716
+// each row's count, +0x721 + k * 0x40 each row's list of u8 entries: k 0 the
+// stage, 4 the Judgment, 5 the rules; +0x8A4 + (entry - 1) * 0x154 the rules
+// records; runs bs3 and bs4, 13 December): its lists kept for Battle Setup.
+void note_setup(Guest *g, std::uint32_t setup) {
+    if (!enabled()) return;
+    constexpr std::uint32_t kCounts = 0x716u, kLists = 0x721u, kListStride = 0x40u, kRecords = 0x8A4u;
+    constexpr std::uint32_t kMostRecords = 32u;
+    SetupLists l;
+    l.known = true;
+    const auto list = [&](std::uint32_t row) {
+        std::vector<std::uint8_t> out;
+        const std::uint32_t count = std::min<std::uint32_t>(g_ld8(g, setup + kCounts + row), kListStride);
+        for (std::uint32_t i = 0; i < count; ++i) out.push_back(g_ld8(g, setup + kLists + row * kListStride + i));
+        return out;
+    };
+    l.stages = list(0u);
+    l.judgments = list(4u);
+    l.rules = list(5u);
+    l.stages.erase(std::remove_if(l.stages.begin(), l.stages.end(), [](std::uint8_t e) { return e >= tsu::kStages; }),
+                   l.stages.end());
+    l.judgments.erase(std::remove_if(l.judgments.begin(), l.judgments.end(), [](std::uint8_t e) { return e > tsu::kRandomJudgment; }),
+                      l.judgments.end());
+    std::uint32_t records = 0u;
+    for (const std::uint8_t e : l.rules) records = std::max<std::uint32_t>(records, e);
+    records = std::min(records, kMostRecords);
+    l.rules.erase(std::remove_if(l.rules.begin(), l.rules.end(), [&](std::uint8_t e) { return e > records; }), l.rules.end());
+    for (std::uint32_t r = 0; r < records; ++r) {
+        std::array<std::uint8_t, tsu::kRulesRecord> record{};
+        for (std::size_t i = 0; i < record.size(); ++i)
+            record[i] = g_ld8(g, setup + kRecords + r * static_cast<std::uint32_t>(tsu::kRulesRecord) + static_cast<std::uint32_t>(i));
+        l.records.push_back(record);
+    }
+    State &t = state();
+    const bool same = t.lists.known && t.lists.stages == l.stages && t.lists.judgments == l.judgments &&
+                      t.lists.rules == l.rules && t.lists.records == l.records;
+    t.lists = std::move(l);
+    if (same) return;
+    std::string rules;
+    for (const std::uint8_t e : t.lists.rules) rules += (rules.empty() ? "" : ", ") + rules_label(t, e);
+    std::printf("[training] Battle Setup: the set-up screen has %zu stages, %zu Judgments, rules %s\n", t.lists.stages.size(),
+                t.lists.judgments.size(), rules.c_str());
+    std::fflush(stdout);
+}
+
+int opponent_look() {
+    const State &t = state();
+    if (!active() || t.leave != Leave::Reload) return -1;
+    // Both the same fighter in the same look: the record's, so the game's
+    // own rule gives the opponent another colour (main 0x088FB434).
+    if (t.draft.fighter[0] == t.draft.fighter[1] && t.draft.look[0] == t.want_look) return -1;
+    return t.want_look;
+}
+
 bool knockout() {
     State &t = state();
     if (!active() || !t.start || t.leave != Leave::None) return false;
@@ -4464,6 +5421,7 @@ void after_dispatch(psprecomp::Runtime &rt) {
             t.start_waits = 0u;
             t.start_music = music;
             t.start = portablekit::snapshot::save(rt);
+            t.draft_known = false;  // Battle Setup reads the new fight's choices
         } else if (load) {
             const bool kept = keep_music(rt.memory(), t.start_music);
             portablekit::snapshot::restore(rt, *t.start);
@@ -4479,7 +5437,9 @@ void after_dispatch(psprecomp::Runtime &rt) {
             if (load) {
                 write_chosen(m, t, one, two);
             } else if (t.start) {
+                const Attacks before[2] = {t.attacks[0], t.attacks[1]};
                 read_builds(m, t, one, two);
+                if (t.keep_attacks) keep_attacks(m, t, before, one, two);
             }
         }
         t.want_load_start = false;

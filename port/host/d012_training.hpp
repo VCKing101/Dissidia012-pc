@@ -7,6 +7,8 @@
 
 #include "psprecomp/runtime.hpp"
 
+struct Guest;
+
 namespace portablekit {
 class HleRegistrar;
 }
@@ -28,6 +30,14 @@ void set_chosen(bool chosen);
 // Training battle the fight starts again instead, from its snapshot; true
 // then, and the decision is left out.
 bool knockout();
+
+// Battle Setup (step 18): the battle set-up screen's state (menu overlay,
+// its rows table at +0x71C), its lists kept for the pause's Battle Setup tab
+// (d012_versus_menu.cpp, as the screen sets its cursor).
+void note_setup(Guest *g, std::uint32_t setup);
+// The look the opponent's fighter is to have as Apply and Reload builds it
+// again (d012_versus.cpp, after the CPU's side is built), -1 for its own.
+[[nodiscard]] int opponent_look();
 
 void install(portablekit::HleRegistrar &hle);
 // Between two dispatches: where the reset test saves and loads its snapshot.

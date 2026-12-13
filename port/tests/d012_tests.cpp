@@ -4134,6 +4134,82 @@ void test_training_panel() {
     expect(tp::view_first_under(5, 0, 12, 5, 0) == tp::view_first(5, 0, 12, 5), "none fixed: as view_first");
 }
 
+void test_training_assists() {
+    namespace ta = d012::training_assists;
+    namespace rules = d012::discord_rules;
+    // The 31 characters with an assist: never Chaos, Feral Chaos or 34, each
+    // once, each with a name.
+    expect(ta::kRows == 32, "None and 31 assists");
+    for (const std::uint8_t c : ta::kCharacters) {
+        expect(c != 23 && c != 32 && c != 34 && c != 0, "no character without an assist");
+        expect(rules::character_name(c) != nullptr, "each assist has a name");
+        expect(ta::character_of(ta::row_of(c)) == c, "a character's row is its own");
+    }
+    expect(ta::character_of(0) == ta::kNone, "the first row is None");
+    expect(ta::row_of(23) == 0 && ta::row_of(32) == 0 && ta::row_of(-1) == 0, "no row for Chaos, Feral Chaos, none");
+    expect(ta::character_of(1) == 1 && ta::character_of(22) == 22 && ta::character_of(23) == 24, "rows skip Chaos");
+    expect(ta::character_of(31) == 33 && ta::character_of(32) == ta::kNone, "Aerith last");
+    // A fighter is never on its own side's list (Jecht is 20, row 20); None is.
+    expect(!ta::listed(ta::row_of(20), 20) && ta::listed(ta::row_of(13), 20) && ta::listed(0, 20), "no Jecht for Jecht");
+    expect(ta::listed_rows(20) == 31 && ta::listed_rows(33) == 31, "a list without its fighter");
+    expect(ta::listed_rows(23) == 32 && ta::listed(ta::row_of(24), 23), "Chaos takes nothing off the list");
+    expect(!ta::listed(-1, 20) && !ta::listed(ta::kRows, 20), "no rows outside the list");
+    // Looks 1 to 12 (4 on the downloaded ones); any other is the first.
+    expect(ta::costume_of(0) == 1 && ta::costume_of(13) == 1 && ta::costume_of(0xFF) == 1, "a look out of range is the first");
+    expect(ta::costume_of(2) == 2 && ta::costume_of(4) == 4 && ta::costume_of(12) == 12, "DLC looks are kept");
+    expect(ta::kDiscLooks == (1u << 1 | 1u << 2 | 1u << 3), "the disc's three looks");
+}
+
+void test_training_setup() {
+    namespace tsu = d012::training_setup;
+    // Stages: Random, the 19, then 15 in their (Ω) forms.
+    expect(tsu::stage_name(0) == "Random" && tsu::stage_name(2) == "Pandaemonium", "stage names");
+    expect(tsu::stage_name(19) == "M.S. Prima Vista", "the last stage without Ω");
+    expect(tsu::stage_name(20) == "Old Chaos Shrine (Ω)" && tsu::stage_name(34) == "Orphan's Cradle (Ω)", "the Ω forms");
+    expect(tsu::stage_name(21) == "Pandaemonium (Ω)", "Pandaemonium (Ω)");
+    expect(tsu::stage_name(35) == "Stage 35" && tsu::stage_name(-1) == "Stage -1", "a stage out of range");
+    expect(tsu::judgment_name(0) == "None" && tsu::judgment_name(3) == "Double Judgment" &&
+               tsu::judgment_name(tsu::kRandomJudgment) == "Random" && tsu::judgment_name(5) == "Judgment 5",
+           "Judgment names");
+    // None's rules: no name, the values from +0x1A, then zeros.
+    const auto none = tsu::none_record();
+    expect(none[0] == 0u && none[1] == 0u && tsu::rules_name(none).empty(), "None has no name");
+    expect(none[0x1A] == 100u && none[0x1B] == 0u && none[0x1A + 2 * 6] == 2u && none[0x1A + 2 * 20] == 5u, "None's values");
+    expect(none[0x1A + 2 * 22] == 0u && none[tsu::kRulesRecord - 1] == 0u, "None's rest is zero");
+    // Names: UTF-16 to UTF-8, up to 13 units, stopping at 0.
+    std::array<std::uint8_t, tsu::kRulesRecord> named{};
+    const char *ast = "AST-Centric";
+    for (std::size_t i = 0; ast[i] != 0; ++i) named[2 * i] = static_cast<std::uint8_t>(ast[i]);
+    expect(tsu::rules_name(named) == "AST-Centric", "a rules name");
+    named[0] = 0xA9u;  // ©, two UTF-8 bytes
+    expect(tsu::rules_name(named) == "\xC2\xA9ST-Centric", "a name past ASCII");
+    for (std::size_t i = 0; i < tsu::kRulesName; i += 2) named[i] = 'A';
+    expect(tsu::rules_name(named).size() == 13u, "a name stops at 13 units");
+    // Records the same but their last word are the same rules.
+    auto other = none;
+    other[tsu::kRulesRecord - 1] = 0x7Eu;
+    expect(tsu::same_rules(none, other), "the last word is not compared");
+    other[0x1A] = 99u;
+    expect(!tsu::same_rules(none, other), "a value differs");
+    expect(!tsu::same_rules(std::span<const std::uint8_t>(none.data(), 8), none), "a short record is never the same");
+    // Stepping through a list goes round; a value not on it goes to an end.
+    const std::array<std::uint8_t, 3> list = {0, 2, 5};
+    expect(tsu::step_entry(list, 2, 1) == 5 && tsu::step_entry(list, 5, 1) == 0 && tsu::step_entry(list, 0, -1) == 5,
+           "lists go round");
+    expect(tsu::step_entry(list, 3, 1) == 0 && tsu::step_entry(list, 3, -1) == 5, "from off the list, to an end");
+    expect(tsu::step_entry(std::span<const std::uint8_t>(), 3, 1) == 3, "an empty list keeps the value");
+    // Looks: names, and stepping over a mask.
+    expect(tsu::look_name(0) == "Manikin" && tsu::look_name(1) == "Normal" && tsu::look_name(2) == "Alt 1" &&
+               tsu::look_name(3) == "Alt 2",
+           "the disc's look names");
+    expect(tsu::look_name(4) == "DLC 1" && tsu::look_name(10) == "DLC 7" && tsu::look_name(12) == "DLC 9", "DLC look names");
+    expect(tsu::step_look(1, 0x1Eu, 1) == 2 && tsu::step_look(3, 0x1Eu, 1) == 4 && tsu::step_look(4, 0x1Eu, 1) == 1,
+           "looks go round with DLC 1");
+    expect(tsu::step_look(1, 0x1Eu, -1) == 4 && tsu::step_look(1, 0x1Fu, -1) == 0, "back from Normal");
+    expect(tsu::step_look(1, 0x2u, 1) == 1 && tsu::step_look(1, 0u, 1) == 1, "one look or none: no change");
+    expect(tsu::step_look(2, 0x6u | 1u << 10, 1) == 10, "past missing looks");
+}
+
 void test_labyrinth_rules() {
     namespace lr = d012::labyrinth_rules;
     lr::Run run;
@@ -4275,6 +4351,8 @@ int main(int argc, char **argv) {
     test_labyrinth_rules();
     test_training_attacks();
     test_training_panel();
+    test_training_assists();
+    test_training_setup();
     if (g_failures == 0) std::cout << "all passed\n";
     return g_failures == 0 ? 0 : 1;
 }

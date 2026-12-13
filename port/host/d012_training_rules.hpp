@@ -31,6 +31,7 @@
 #include <array>
 #include <cstdint>
 #include <span>
+#include <string>
 #include <vector>
 
 namespace d012::training_attacks {
@@ -208,3 +209,165 @@ inline int view_first_under(int cursor, int first, int count, int shown, int fix
 }
 
 } // namespace d012::training_panel
+
+// Change assist (step 17): the characters that can be an assist, in the
+// game's order (assist.bin's records and objentry's assist rows: every
+// character but Chaos 23, Feral Chaos 32 and 34), each in three looks
+// (objentry's P_xxx_1P_A to _3P_A: costumes 1 to 3). The assist page's rows
+// are None, then these.
+namespace d012::training_assists {
+
+inline constexpr std::array<std::uint8_t, 31> kCharacters = {1,  2,  3,  4,  5,  6,  7,  8,  9,  10, 11,
+                                                             12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22,
+                                                             24, 25, 26, 27, 28, 29, 30, 31, 33};
+inline constexpr int kRows = 1 + static_cast<int>(kCharacters.size());
+inline constexpr std::uint8_t kNone = 0xFFu;  // no assist, as the battle request has it
+inline constexpr int kCostumes = 3;      // Normal and the two alternates, on the disc
+inline constexpr int kMostCostume = 12;  // 4 to 12 the downloaded ones (DLC 1 to 9)
+inline constexpr unsigned kDiscLooks = 0xEu;  // looks 1 to 3, as a look mask
+
+// The character of row `row` (0: None, kNone).
+inline std::uint8_t character_of(int row) {
+    return row <= 0 || row >= kRows ? kNone : kCharacters[static_cast<std::size_t>(row - 1)];
+}
+
+// The row of `character` (0 for none, or one that cannot be an assist).
+inline int row_of(int character) {
+    for (std::size_t i = 0; i < kCharacters.size(); ++i)
+        if (kCharacters[i] == character) return static_cast<int>(i) + 1;
+    return 0;
+}
+
+// Whether row `row` is on the list of a side whose fighter is `fighter`: the
+// game's Customize menu does not offer a fighter as its own assist. None
+// always is.
+inline bool listed(int row, int fighter) { return row == 0 || (row > 0 && row < kRows && character_of(row) != fighter); }
+
+// The rows on that side's list, None first.
+inline int listed_rows(int fighter) { return row_of(fighter) > 0 ? kRows - 1 : kRows; }
+
+// A look as the request takes it: 1 to 12, else 1.
+inline int costume_of(int costume) { return costume >= 1 && costume <= kMostCostume ? costume : 1; }
+
+} // namespace d012::training_assists
+
+// Battle Setup (step 18): the battle set-up screen's lists as Training offers
+// them again in the pause. The set-up screen keeps, for each of its rows, a
+// list of u8 entries (stage, strength, level, CPU type, Judgment, rules):
+// a stage entry is a record of the stage table (main 0x089D6F54, 12 bytes
+// {id, index, unlock flag}), entry 0 Random; a Judgment entry is the
+// request's value (0 None to 3 Double Judgment), 4 Random; a rules entry
+// above 0 a rules record (0x154 bytes, its name first), 0 None.
+namespace d012::training_setup {
+
+inline constexpr int kStages = 35;
+inline constexpr int kRandomStage = 0;
+inline constexpr int kRandomJudgment = 4;
+inline constexpr std::size_t kRulesRecord = 0x154u;
+inline constexpr std::size_t kRulesName = 0x1Au;  // UTF-16, 13 units
+// The rules records' last word differs between copies of the same rules
+// (runs bs3, bs4: 0x7EAC6A43, 0x7EAC6A37 for AST-Centric), so records are
+// compared without it.
+inline constexpr std::size_t kRulesCompared = kRulesRecord - 4u;
+
+// The stage table's names, as the set-up screen shows them: Random, the 19
+// stages, then the first 15 again in their (Ω) forms.
+inline constexpr std::array<const char *, 20> kStageNames = {
+    "Random",           "Old Chaos Shrine",   "Pandaemonium",       "World of Darkness",
+    "Lunar Subterrane", "The Rift",           "Kefka's Tower",      "Planet's Core",
+    "Ultimecia's Castle", "Crystal World",    "Dream's End",        "Order's Sanctuary",
+    "Edge of Madness",  "Empyreal Paradox",   "Sky Fortress Bahamut", "Orphan's Cradle",
+    "Pandaemonium - Top Floor", "Crystal Tower", "Phantom Train",   "M.S. Prima Vista"};
+
+inline std::string stage_name(int index) {
+    if (index >= 0 && index < static_cast<int>(kStageNames.size())) return kStageNames[static_cast<std::size_t>(index)];
+    if (index >= 20 && index < kStages) return std::string(kStageNames[static_cast<std::size_t>(index - 19)]) + " (Ω)";
+    return "Stage " + std::to_string(index);
+}
+
+inline constexpr std::array<const char *, 5> kJudgmentNames = {"None", "Cosmos Judgment", "Chaos Judgment",
+                                                               "Double Judgment", "Random"};
+
+inline std::string judgment_name(int entry) {
+    return entry >= 0 && entry < static_cast<int>(kJudgmentNames.size()) ? kJudgmentNames[static_cast<std::size_t>(entry)]
+                                                                           : "Judgment " + std::to_string(entry);
+}
+
+// The request's rules record for None (run bs4, g_vs_none): no name, these
+// u16 values from +0x1A, the rest 0.
+inline constexpr std::array<std::uint16_t, 22> kNoneValues = {100, 100, 100, 100, 100, 100, 2,   100, 100, 20,  25,
+                                                              10,  100, 100, 100, 100, 100, 100, 100, 100, 5,  0};
+
+inline std::array<std::uint8_t, kRulesRecord> none_record() {
+    std::array<std::uint8_t, kRulesRecord> r{};
+    for (std::size_t i = 0; i < kNoneValues.size(); ++i) {
+        r[kRulesName + 2u * i] = static_cast<std::uint8_t>(kNoneValues[i] & 0xFFu);
+        r[kRulesName + 2u * i + 1u] = static_cast<std::uint8_t>(kNoneValues[i] >> 8);
+    }
+    return r;
+}
+
+// A rules record's name (BMP characters, to UTF-8), "" when it has none.
+inline std::string rules_name(std::span<const std::uint8_t> record) {
+    std::string out;
+    for (std::size_t i = 0; i + 1u < kRulesName && i + 1u < record.size(); i += 2u) {
+        const unsigned c = record[i] | static_cast<unsigned>(record[i + 1u]) << 8;
+        if (c == 0u) break;
+        if (c < 0x80u) {
+            out += static_cast<char>(c);
+        } else if (c < 0x800u) {
+            out += static_cast<char>(0xC0u | c >> 6);
+            out += static_cast<char>(0x80u | (c & 0x3Fu));
+        } else {
+            out += static_cast<char>(0xE0u | c >> 12);
+            out += static_cast<char>(0x80u | ((c >> 6) & 0x3Fu));
+            out += static_cast<char>(0x80u | (c & 0x3Fu));
+        }
+    }
+    return out;
+}
+
+// Whether two rules records are the same rules.
+inline bool same_rules(std::span<const std::uint8_t> a, std::span<const std::uint8_t> b) {
+    return a.size() >= kRulesCompared && b.size() >= kRulesCompared &&
+           std::equal(a.begin(), a.begin() + kRulesCompared, b.begin());
+}
+
+// The entry `by` on from `value` in `list`, going round; from a value not on
+// the list, its first (or last, going back).
+inline int step_entry(std::span<const std::uint8_t> list, int value, int by) {
+    const int n = static_cast<int>(list.size());
+    if (n == 0) return value;
+    int at = -1;
+    for (int i = 0; i < n; ++i)
+        if (list[static_cast<std::size_t>(i)] == value) at = i;
+    if (at < 0) return list[by < 0 ? static_cast<std::size_t>(n - 1) : 0u];
+    return list[static_cast<std::size_t>(((at + by) % n + n) % n)];
+}
+
+// The fighters' looks: costume 1 Normal, 2 and 3 the alternates, 4 to 12 the
+// downloaded ones (DLC 1 to 9, as the character select names them), 0 the
+// Manikin (when the Manikin look offers it). `mask` has bit n for each look n
+// there is (main 0x088D5E0C, which has the downloaded ones whose files are
+// there).
+inline std::string look_name(int look) {
+    if (look == 0) return "Manikin";
+    if (look == 1) return "Normal";
+    if (look <= 3) return "Alt " + std::to_string(look - 1);
+    return "DLC " + std::to_string(look - 3);
+}
+
+// The look `by` on from `look` among those in `mask`, going round; `look`
+// itself when the mask has no other.
+inline int step_look(int look, unsigned mask, int by) {
+    mask &= 0x1FFFu;
+    if (mask == 0u) return look;
+    int at = look;
+    for (int step = 0; step < 13; ++step) {
+        at = ((at + (by < 0 ? -1 : 1)) % 13 + 13) % 13;
+        if ((mask >> at & 1u) != 0u) return at;
+    }
+    return look;
+}
+
+} // namespace d012::training_setup

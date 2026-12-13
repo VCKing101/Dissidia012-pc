@@ -11,6 +11,8 @@ How it was built: [training-mode.md](training-mode.md).
 2. Pick your character, then the opponent, as in Quick Battle. Both fight with the builds from your save.
 3. Pick the stage on the set-up screen and start the battle.
 
+The fighters, assists, stage, rules and Judgment can be changed later in the fight, on the Battle Setup tab.
+
 Training gives no rewards and saves no replays.
 
 ## In the fight
@@ -25,14 +27,15 @@ the small buttons at the top of the screen.
 
 ## The pause
 
-The pause has five tabs: **Pause**, **Opponent**, **Gauges**, **Display** and **Moves**. **L1** and **R1** (LB and
+The pause has six tabs: **Pause**, **Battle Setup**, **Opponent**, **Gauges**, **Display** and **Moves**. **L1** and **R1** (LB and
 RB) go from one to the next. A list too long for the screen scrolls. Each setting shows its value in its row, and the buttons a tab uses are shown at the
 bottom of the screen. The cancel button closes the pause. Training keeps your settings for next time.
 
 | Tab | What it has |
 | --- | --- |
 | **Pause** | **Return to Game**, **Retry** (starts the fight again; Select does the same), **Save state** (keeps the fight as it is now; "State saved" shows), **Load state** (goes back to the saved state; dim until you save one), **Change fighters** (back to the character select) and **Exit Training** (back to Battle Mode) |
-| **Opponent** | **Opponent**: Dummy, CPU or Controller 2. **Stance**: Stand or Jump. **Defence**: None, Block, Dodge, Block after a hit, Dodge after a hit or Random. **Aerial recovery**: Off, Right away or Random (the dummy recovers in the air when a Bravery attack knocks it away; an HP attack's knock-away cannot be recovered from). **CPU strength** and **CPU type**. **Start**: Normal, or Swapped (the fighters start in each other's places) |
+| **Battle Setup** | Your fighter and assist, the opponent and its assist, the stage, the rules and the Judgment, then **Apply and Reload** and **Reset to Current** (see below) |
+| **Opponent** | **Opponent**: Dummy, CPU or Controller 2. **Stance**: Stand or Jump. **Defence**: None, Block, Dodge, Block after a hit, Dodge after a hit or Random. **Aerial recovery**: Off, Right away or Random (the dummy recovers in the air when a Bravery attack knocks it away; an HP attack's knock-away cannot be recovered from). **Chase**: No dodge, Dodge or Random (when you chase the dummy, it never dodges, dodges each chase attack, or dodges some). **CPU strength** and **CPU type**. **Start**: Normal, or Swapped (the fighters start in each other's places) |
 | **Gauges** | Two columns, you and the opponent: **HP** (Normal, Refill, Infinite), **Max HP**, **Bravery**, **EX**, **Assist**, and **Refill**, when they are set again (right away, when the combo ends, or only when the fight starts again) |
 | **Display** | **Input display** (Off, You, Opponent, Both), **Damage info** (On, Off) and **Pause size**: how big the pause menu is drawn (Small, Medium, Large or Original, the game's own size; Medium at first) |
 | **Moves** | Your Bravery and HP attacks for each command: on the ground and in the air, with the stick neutral, up and down. Square shows the opponent's |
@@ -57,6 +60,17 @@ Some Bravery attacks have branches, attacks that can follow them: Onion Knight's
 (Circle) or Flare (Square), and Lightning's Launch to Flourish of Steel. Under such an attack the Moves tab has a
 **Branch** row, with its Bravery branch under Bravery and its HP branch under HP (a dash where it has none). An
 attack you equip comes with all its branches; choose a branch to change it or empty it.
+
+**Battle Setup.** The tab shows the fight as it is now. Choose **Your fighter** or **Opponent** for a list of the
+fighters you have unlocked, and **Your assist** or **Opponent's assist** for **None** and the assists. As in the
+Customize menu, a fighter's own character is not on its assist list. On both lists, left and right pick the look:
+Normal, Alt 1, Alt 2 and any DLC outfits you have. A box under the assist list shows the chosen assist's attacks:
+Bravery and HP, on the ground and in the air. On **Stage**, **Rules** and **Judgment**, left and right go through
+the same choices as the set-up screen; a row with only one choice is dim.
+
+A changed value is yellow until you apply it. Changes are not applied until you choose **Apply and Reload**: the
+fight starts again from the VS screen with the new choices. **Reset to Current** puts the tab back as the fight is
+now. After a reload, a saved state is dropped; the attacks you changed are kept for a fighter that stays.
 
 The Dummy does only what the Opponent page says. With **Controller 2**, a second controller plays the opponent; the
 port menu's **Controls** page (Esc, or L3 + R3 together) picks which controller that is.
