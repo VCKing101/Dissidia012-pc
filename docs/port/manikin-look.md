@@ -1,7 +1,7 @@
 # The Manikin look
 
 > 23 November 2026. `port/host/d012_manikin_look.cpp` (its place in the game), `d012_manikin_rules.cpp` (the rules,
-> checked by `port/tests/d012_tests.cpp`). Windows, clang build, USA disc. Not released.
+> checked by `port/tests/d012_tests.cpp`). Windows, clang build, USA disc. Released in 0.8.2.
 
 Every character the game has a manikin of gets one more look, **Manikin**, after its others: Square on Player Select
 (Quick Battle, Party, Customization's Character Select), Triangle in Customization. It is the game's own manikin,

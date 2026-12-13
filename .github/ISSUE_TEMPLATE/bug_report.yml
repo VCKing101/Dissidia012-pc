@@ -14,9 +14,13 @@ body:
       label: How did you install it?
       options:
         - Windows setup (release installer)
+        - Windows portable zip
+        - Linux or Steam Deck setup (AppImage)
+        - Android app (APK)
+        - RecompLauncher
         - Built from source (setup.ps1)
         - Built manually (port/README.md)
-        - Steam Deck package
+        - Steam Deck package (Proton)
         - Other
     validations:
       required: true
@@ -31,8 +35,10 @@ body:
     id: system
     attributes:
       label: System
-      description: Windows version, GPU and, for source builds, the Visual Studio and Python versions.
-      placeholder: Windows 11 24H2, RTX 3060, VS 2022 17.14, Python 3.12
+      description: >-
+        Windows, Linux, SteamOS or Android and its version, the graphics card or phone model and, for source builds,
+        the Visual Studio and Python versions.
+      placeholder: Windows 11 24H2, RTX 3060
     validations:
       required: true
   - type: dropdown
@@ -64,7 +70,7 @@ body:
     attributes:
       label: Error text or log
       description: >-
-        Drag in the log, `data\logs\D012Native.log` in the install folder, or `D012Native-previous.log` if you
+        Drag in the log, `data\logs\D012Native.log` in the game's folder, or `D012Native-previous.log` if you
         started the game again since. A crash writes where it happened at the end of it. Paste any error message too.
   - type: checkboxes
     id: no-game-data

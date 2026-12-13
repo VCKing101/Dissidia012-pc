@@ -53,10 +53,10 @@ The first time the game goes online (**Communications Mode**, then **Online Lobb
 Play Online is remembered: the game goes straight online next time. A session hosted or joined lasts until the game
 closes. Friend Cards and Artifacts work offline and do not ask.
 
-The same choices are on the port's **Network** page (open the menu with Esc, or L3 + R3 together on a controller, then
-LB or RB, or Q or W, until it shows). Playing online, the page says how many players are on and offers **Stop playing
-online**; a joined session has **Leave the session**, and hosting **Stop hosting**. Each leaves nothing chosen, so the
-game asks again.
+The same choices are on the port's **Network** page (open the menu with Esc, or L3 + R3 together on a controller,
+choose **Settings**, then press LB or RB, or Q or W, until it shows). Playing online, the page says how many players
+are on and offers **Stop playing online**; a joined session has **Leave the session**, and hosting **Stop hosting**.
+Each leaves nothing chosen, so the game asks again.
 
 ![The Network page while playing online: Playing online, 1 player on, with Stop playing online highlighted, and Host a session below](../images/online-play-online.png)
 
