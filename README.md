@@ -96,7 +96,9 @@ Get **one file** from the [latest release](https://github.com/VCKing101/Dissidia
   ([design](docs/port/bgm-playlist-design.md)).
 - **A Battle BGM Maker**: a program for making music mods, with a loop editor, loop suggestions and a button to try
   a track in the game; optionally it also makes a copy of your ISO with the mods' tracks added, for PPSSPP or a PSP
-  ([guide](docs/port/mod-folder.md#8-making-a-mod-with-the-battle-bgm-maker)).
+  ([guide](docs/port/mod-folder.md#8-making-a-mod-with-the-battle-bgm-maker)). On Windows it is `BgmMaker.exe` in
+  the portable version's folder, or the setup's **Battle BGM Maker** box; on Linux and the Steam Deck, a download of
+  its own.
 - **A mod folder** for content that adds to the game and never replaces it; the first kind is battle music in MP3,
   Ogg Vorbis, Opus, FLAC, WAV, or BRSTM/BCSTM/BFSTM with their own loops ([format](docs/port/mod-folder.md)).
 - **Disc mods (very early access)**: play a mod made for the PSP disc, such as Emendatus, from its `.xdelta` patch
@@ -259,7 +261,8 @@ The other files on the release page are not needed to play:
 
 - `Dissidia012-PC-<version>-Windows-x64.zip` (0.8.2 and earlier): for [RecompLauncher](https://recomplauncher.com/game/dissidia012-pc)
   only. Started by itself, it says "The game's code is not compiled yet": use the Setup.exe.
-- `Dissidia012-BgmMaker-<version>-x86_64.AppImage`: the Battle BGM Maker for Linux, for making music mods.
+- `Dissidia012-BgmMaker-<version>-x86_64.AppImage`: the Battle BGM Maker for Linux, for making music mods. On
+  Windows it comes with both downloads: `BgmMaker.exe` in the portable zip, or the setup's **Battle BGM Maker** box.
 - `SHA256SUMS` and `SHA256SUMS.sig`: to check the downloads.
 - "Source code (zip)" and "Source code (tar.gz)": this repository's code, for developers. It is not the game.
 
