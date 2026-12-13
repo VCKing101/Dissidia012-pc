@@ -6,8 +6,8 @@ matching decompilation of the game's executable and overlays.
 
 > [!TIP]
 > **New to this? Start with the [Beginner's guide](docs/port/beginners-guide.md).** It takes you from the download
-> to playing on Windows, one step at a time, with a picture of each screen. It also shows the port's menu, how to
-> bring in your saves and DLC, and how to add your own battle music.
+> to playing the portable version on Windows, one step at a time, with pictures. It also shows the port's menu, how
+> to bring in your saves and DLC, and how to add your own battle music.
 
 <a href="https://recomplauncher.com/game/dissidia012-pc"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
 
@@ -28,7 +28,7 @@ online and test sessions. Bugs and crashes go in [GitHub issues](https://github.
 Get **one file** from the [latest release](https://github.com/VCKing101/Dissidia012-pc/releases/latest), under
 **Assets**, and have your own `.iso` of the game ready (a disc image: the whole game disc in one file). Step-by-step
 instructions: [Installing](#installing). First time? The [Beginner's guide](docs/port/beginners-guide.md) shows
-each step on Windows with pictures.
+each step of the portable version on Windows, with pictures.
 
 | On | Download | Then follow |
 | --- | --- | --- |
@@ -329,7 +329,7 @@ Vulkan support) and about 2.5 GB of free disk space.
 ## Portable version (Windows)
 
 The whole game in one folder that you can keep anywhere. Nothing is installed. The
-[Beginner's guide](docs/port/beginners-guide.md) has these steps with a picture of each screen.
+[Beginner's guide](docs/port/beginners-guide.md) has these steps in more detail, with pictures.
 
 **1. Download** `Dissidia012-PC-<version>-Windows-x64-Portable.zip` from the
 [latest release](https://github.com/VCKing101/Dissidia012-pc/releases).
