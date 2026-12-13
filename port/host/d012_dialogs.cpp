@@ -845,6 +845,17 @@ const Piece &face_piece(const Piece &round) {
     return round;
 }
 const Piece &symbol_at(const portablekit::input::ButtonPrompts &prompts, portablekit::input::FaceButton at) {
+    // The PSP button the Gamepad buttons rows put on that face button: its
+    // piece shows the button.
+    namespace pki = portablekit::input;
+    const auto on = [&](pki::PromptKey key) {
+        pki::FaceButton face{};
+        return pki::face_of(prompts.pad[static_cast<std::size_t>(key)], face) && face == at;
+    };
+    if (on(pki::PromptKey::Cross)) return face_piece(kCross);
+    if (on(pki::PromptKey::Circle)) return face_piece(kCircle);
+    if (on(pki::PromptKey::Square)) return face_piece(kSquare);
+    if (on(pki::PromptKey::Triangle)) return face_piece(kTriangle);
     if (prompts.cross == at) return face_piece(kCross);
     if (prompts.circle == at) return face_piece(kCircle);
     return face_piece(at == portablekit::input::FaceButton::West ? kSquare : kTriangle);

@@ -624,6 +624,13 @@ std::string button_name(Button b) {
     namespace pki = portablekit::input;
     const pki::ButtonPrompts prompts = current_button_prompts();
     const pki::FaceButton which = b == Button::Square ? prompts.square : prompts.circle;
+    if (prompts.style != pki::PromptStyle::Psp && prompts.style != pki::PromptStyle::Keyboard) {
+        // Moved off the face buttons (Controls > Gamepad buttons): its name.
+        const pki::PadButton on =
+            prompts.pad[static_cast<std::size_t>(b == Button::Square ? pki::PromptKey::Square : pki::PromptKey::Circle)];
+        pki::FaceButton face{};
+        if (!pki::face_of(on, face)) return prompt_button_name(prompts, on);
+    }
     const auto face = [&](const char *south, const char *east, const char *west, const char *north) {
         switch (which) {
         case pki::FaceButton::South: return std::string(south);

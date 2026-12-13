@@ -10,11 +10,15 @@
 
 Players on the keyboard asked on Discord for one key per battle move that takes two buttons, the mouse wheel in the
 menus, and prompts that show their keys. All three are in; clicking the game's menu items is not (see the end).
+The gamepad's buttons, the six moves included, are rebound in the same way since 12 December:
+[Gamepad buttons](gamepad-buttons.md).
 
 ## One key for a two-button move
 
-The Controls page's **Keyboard and mouse** section lists six more rows after the PSP's controls. Each key makes its
-move, as the two buttons together do on a pad:
+The Controls page's **Keyboard and mouse** section opens **Keys and mouse buttons**, a page of its own since
+12 December ([Gamepad buttons](gamepad-buttons.md#pages-of-their-own)), which lists six more rows after the PSP's
+controls. Since 13 December the page also shows the keyboard and mouse as a picture with each key's control on it
+([Pictures](gamepad-buttons.md#pictures)). Each key makes its move, as the two buttons together do on a pad:
 
 | Row | Buttons | Key |
 | --- | --- | --- |

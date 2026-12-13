@@ -4,6 +4,7 @@
 // MIT licence; see port/README.md.
 
 #include "d012_bgm_playlist.hpp"
+#include "d012_button_prompts.hpp"
 #include "d012_input.hpp"
 
 #include "d012_loading_layout.hpp"
@@ -1000,8 +1001,14 @@ void wrap_pad_read(portablekit::HleRegistrar &hle) {
 
 #if defined(PORTABLEKIT_HAS_RENDERER)
 // The pad's buttons for the focus switch (the extra buttons L2 and R2): the
-// shoulders with Controls > Swap shoulders and triggers.
-std::string switch_keys() { return portablekit::settings::current().swap_triggers ? "L1/R1" : "L2/R2"; }
+// triggers, the shoulders with Controls > Swap shoulders and triggers, or
+// where Controls > Gamepad buttons put them, named as the prompts are.
+std::string switch_keys() {
+    namespace pki = portablekit::input;
+    const pki::ButtonPrompts prompts = current_button_prompts();
+    return prompt_button_name(prompts, prompts.extras[static_cast<std::size_t>(pki::PromptExtra::L2)]) + "/" +
+           prompt_button_name(prompts, prompts.extras[static_cast<std::size_t>(pki::PromptExtra::R2)]);
+}
 
 // Drawn over the game with the box's fade (its anchor's alpha), so it fades
 // with the screen. With the track list (the default) it stays while the

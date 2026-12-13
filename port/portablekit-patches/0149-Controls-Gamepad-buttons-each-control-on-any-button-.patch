@@ -1,0 +1,1935 @@
+From 3a31d4b2de8bb7f1c4c1ce2a1ec229954ed26814 Mon Sep 17 00:00:00 2001
+From: VCKing101 <59761021+VCKing101@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 10:42:53 +1030
+Subject: [PATCH 149/151] Controls: Gamepad buttons, each control on any button
+ of the pad
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+A Gamepad buttons section on the Controls page, after Gamepad: one row
+for each of the PSP's buttons, the D-pad, the extra buttons the profile
+reads (with its new extra_labels) and the profile's combos, each on up to
+two pad buttons, paddles, touchpad and share button included.
+
+host/input/pad_bindings.* (no SDL): PadButton by position, its settings
+names, the default rows, assign_pad (a free button is added, another
+control's swaps with the row's first, the row's own is removed when it
+has two, and a row with none cannot take a PSP control's only button),
+Confirm button and Swap shoulders and triggers as involutions over the
+rows, and read_pad. The renderer's read_gamepad reads every button and
+asks the rows. The menu saves × and ○ traded on the bottom and right
+buttons as Confirm button, and L and R on the triggers as Swap shoulders
+and triggers. The layer captures a pad button or a trigger past Trigger
+point, and the menu ignores the pad until the press is let go.
+
+ButtonPrompts::pad and ::extras give the pad button on each control and
+pad_button_name(kind, button) names it in a pad's style, so a port's
+prompts follow the rows. settings.ini keeps input.pad.* only once they
+differ from the defaults; <prefix>_TRACE_PAD logs them at load and
+<prefix>_NO_PAD_BUTTONS=1 plays the usual layout and keeps the file's.
+
+Tested on Windows with Dissidia 012 (USA disc) and the input script's
+virtual pad; input and settings tests added. Not tested on a real pad,
+the Steam Deck, Linux or Android.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ CMakeLists.txt                    |   6 +-
+ cmake/PortableKit.cmake           |   1 +
+ docs/PROFILE_GUIDE.md             |   6 +-
+ host/gpu/vulkan_renderer.cpp      | 109 +++++-----
+ host/input/bindings.cpp           |   5 +
+ host/input/bindings.hpp           |   3 +
+ host/input/button_prompts.cpp     |  90 ++++++++-
+ host/input/button_prompts.hpp     |  43 +++-
+ host/input/pad_bindings.cpp       | 323 ++++++++++++++++++++++++++++++
+ host/input/pad_bindings.hpp       | 137 +++++++++++++
+ host/input/pad_sdl.hpp            |  47 +++++
+ host/profile.hpp                  |   3 +
+ host/settings/settings.cpp        |  67 +++++++
+ host/settings/settings.hpp        |   6 +
+ host/ui/layer.cpp                 | 108 ++++++++++
+ host/ui/layer.hpp                 |  24 +++
+ host/ui/menu.cpp                  | 163 ++++++++++++++-
+ host/ui/menu_look.cpp             |  14 +-
+ tests/input_tests.cpp             | 249 +++++++++++++++++++++++
+ tests/settings_defaults_tests.cpp |  13 ++
+ 20 files changed, 1336 insertions(+), 81 deletions(-)
+ create mode 100644 host/input/pad_bindings.cpp
+ create mode 100644 host/input/pad_bindings.hpp
+ create mode 100644 host/input/pad_sdl.hpp
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 171f3cc..72a641e 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -333,6 +333,7 @@ if(PSPRECOMP_BUILD_TESTS)
+         "${PORTABLEKIT_ROOT}/host/settings/settings.cpp"
+         "${PORTABLEKIT_ROOT}/host/install/user_data.cpp"
+         "${PORTABLEKIT_ROOT}/host/input/bindings.cpp"
++        "${PORTABLEKIT_ROOT}/host/input/pad_bindings.cpp"
+         "${PORTABLEKIT_ROOT}/host/input/players.cpp")
+     target_include_directories(portablekit_settings_tests PRIVATE "${PORTABLEKIT_ROOT}/host")
+     target_link_libraries(portablekit_settings_tests PRIVATE psprecomp_core)
+@@ -447,14 +448,15 @@ if(PSPRECOMP_BUILD_TESTS)
+     add_test(NAME portablekit_present_queue_tests COMMAND portablekit_present_queue_tests)
+ endif()
+ 
+-# Keyboard and mouse bindings: names, settings.ini spelling, the menu's
+-# assignment rules and what held keys press; the stick's mapping to the PSP
++# Keyboard, mouse and gamepad bindings: names, settings.ini spelling, the
++# menu's assignment rules and what held keys and pad buttons press; the stick's mapping to the PSP
+ # nub; and the button prompts for each pad and setting. No SDL or game data.
+ if(PSPRECOMP_BUILD_TESTS)
+     add_executable(portablekit_input_tests
+         "${PORTABLEKIT_ROOT}/tests/input_tests.cpp"
+         "${PORTABLEKIT_ROOT}/host/input/bindings.cpp"
+         "${PORTABLEKIT_ROOT}/host/input/button_prompts.cpp"
++        "${PORTABLEKIT_ROOT}/host/input/pad_bindings.cpp"
+         "${PORTABLEKIT_ROOT}/host/input/players.cpp"
+         "${PORTABLEKIT_ROOT}/host/input/stick.cpp")
+     target_include_directories(portablekit_input_tests PRIVATE "${PORTABLEKIT_ROOT}/host")
+diff --git a/cmake/PortableKit.cmake b/cmake/PortableKit.cmake
+index a034ea7..95ce918 100644
+--- a/cmake/PortableKit.cmake
++++ b/cmake/PortableKit.cmake
+@@ -41,6 +41,7 @@ set(PORTABLEKIT_HOST_SOURCES
+     host/gpu/texture_decode.cpp
+     host/input/bindings.cpp
+     host/input/button_prompts.cpp
++    host/input/pad_bindings.cpp
+     host/input/players.cpp
+     host/input/stick.cpp
+     host/input/touch_controls.cpp
+diff --git a/docs/PROFILE_GUIDE.md b/docs/PROFILE_GUIDE.md
+index a0562cb..f6d0e4c 100644
+--- a/docs/PROFILE_GUIDE.md
++++ b/docs/PROFILE_GUIDE.md
+@@ -67,9 +67,9 @@ Two more are for a port that goes further than the PSP did, and both are null un
+ 
+ `trigger_profiles` are for how a game is played rather than how it is run: what the triggers may press instead of L and R, each with the key settings.ini keeps and the label the menu shows. Yakumo offers Bows (R on L2 to hold the aim, △ on R2 to shoot) and Bowguns (R and ○). Without any, the triggers press L and R and the menu has no row for them.
+ 
+-`extra_buttons` names the buttons a modern pad has and a PSP lacks (`input::kExtraL2`, `kExtraR2`, `kExtraL3`, `kExtraR3`) that the port itself gives a meaning, reading them with `hle_extension::extra_buttons()`; the game never sees them. With L2 or R2 named, the triggers press those instead of copies of L and R (a trigger profile the player picks still wins), and Keyboard and mouse lists bindings for the buttons named (`input.bind.l2` and so on; 1 and 3 are L2 and R2 by default). `<prefix>_NO_EXTRA_BUTTONS=1` treats it as empty. Without it the triggers press L and R and the menu lists none of them.
++`extra_buttons` names the buttons a modern pad has and a PSP lacks (`input::kExtraL2`, `kExtraR2`, `kExtraL3`, `kExtraR3`) that the port itself gives a meaning, reading them with `hle_extension::extra_buttons()`; the game never sees them. With L2 or R2 named, the triggers press those instead of copies of L and R (a trigger profile the player picks still wins), and Keyboard and mouse lists bindings for the buttons named (`input.bind.l2` and so on; 1 and 3 are L2 and R2 by default). Gamepad buttons lists a row for each too (`input.pad.l2` and so on; LT, RT, the stick clicks by default), named by `extra_labels` when the profile gives one ("L2 (BGM menu or battle)"), else L2, R2, L3, R3. `<prefix>_NO_EXTRA_BUTTONS=1` treats it as empty. Without it the triggers press L and R and the menu lists none of them.
+ 
+-`combos` are moves the game makes from two of the PSP's buttons together, each a `ComboControl`: the key settings.ini keeps it under (`input.bind.<key>`), the label the menu shows, the SceCtrlButtons it presses, and the key or mouse button bound to it until the player says otherwise. Keyboard and mouse lists one row each after the PSP's own controls, and the key presses all of its buttons in the same read, which a game that tests "R held and × pressed" takes as the move. At most `input::kCombos`. Dissidia 012 lists its dodge (R + ×), dash, EX Mode, summon and two assists.
++`combos` are moves the game makes from two of the PSP's buttons together, each a `ComboControl`: the key settings.ini keeps it under (`input.bind.<key>`), the label the menu shows, the SceCtrlButtons it presses, and the key or mouse button bound to it until the player says otherwise. Keyboard and mouse lists one row each after the PSP's own controls, and so does Gamepad buttons (`input.pad.<key>`, no button by default); the key or pad button presses all of its buttons in the same read, which a game that tests "R held and × pressed" takes as the move. At most `input::kCombos`. Dissidia 012 lists its dodge (R + ×), dash, EX Mode, summon and two assists.
+ 
+ `keyboard_defaults` changes the framework's keyboard and mouse for a game played otherwise. Only bindings settings.ini does not hold are taken from it, with one exception: the mouse wheel. Wheel Up and Wheel Down are bindings like a key (each notch presses its control for two of the game's pad reads and lets go for two, `<prefix>_WHEEL_HOLD` and `<prefix>_WHEEL_GAP` change that), and a settings.ini from before they existed held every binding; so a file without `input.bindings_version=2` gets the defaults' wheel bindings added where their control has room and the wheel is bound nowhere else, once. Binding the wheel to D-pad up and down there makes it move through the game's lists. With Num Lock off, the keypad's number keys are keys of their own, named after the keys printed under the numbers (Keypad Up for 8, Keypad Clear for 5, Keypad Home for 7 and so on), so one keypad key can press one control with Num Lock on and another with it off; a keypad key bound only one way presses it whatever Num Lock says (`input::key_held`). `<prefix>_NO_NUM_LOCK_KEYS=1` reads the numbers whatever Num Lock says.
+ 
+@@ -93,7 +93,7 @@ The Video page's Text section has **Sharp text** (`text.sharp`, on), which turns
+ 
+ `second_player` says the port has a local second player (`hle_extension::want_second_pad`): the Controls page then offers **Player 1** and **Player 2**, each Automatic, Keyboard and mouse, or a gamepad by name (`input.player1`, `input.player2`; `<prefix>_PLAYER1`, `<prefix>_PLAYER2`). Without it the page offers one **Controller** row. A gamepad is named by its USB vendor and product ids, so it is the same over USB and Bluetooth, and two alike are one choice that each player can take. On Automatic, player 1 has the keyboard and mouse and the first gamepad free, player 2 the next. A chosen gamepad that is not connected leaves that player on Automatic until it is. The port says when player 2 is in the game (`second_player_playing`); otherwise a gamepad held for player 2 moves to player 1 when player 1's goes.
+ 
+-`edited_textures` lists textures the profile draws again as they load, with `edit_texture` doing the drawing: the game's button symbols in the style of the gamepad in use, for one. Each is an `EditedTexture`, named and found as a `SharpTexture` is. `edit_texture` gets the game's decoded picture (RGBA8) and a `TextureEditContext`, and returns its own picture, the same shape at any size (four times gives room for sharp detail), drawn with the same texture coordinates as a texture pack's image; false keeps the game's. The context holds what the picture may depend on: Button prompts with the gamepad in use and the Confirm button setting (`input::ButtonPrompts`: the style, which face button sends each of the PSP's, and whether L and R are on the triggers, which the Controls page's Swap shoulders and triggers does for every game), and whether Texture filter is Sharp. When it changes, the cached textures are dropped and the listed ones drawn again. Set `button_prompts` when they are the game's button symbols, and the Controls page offers Button prompts (Automatic, PSP, Xbox, PlayStation, Nintendo, Keyboard; Automatic follows player 1's pad, or the keyboard when that was played last or no pad is connected, and the PSP's on a phone without one). In the keyboard style `ButtonPrompts::keys` holds the first key or mouse button bound to each of the PSP's buttons (`input::PromptKey`), so the picture can show it; it is empty in the other styles. The profile's picture is drawn instead of a texture pack's image for one while Prompts over texture pack (`input.prompts_over_pack`, under Button prompts, on by default) is on, in every style but the PSP's; the player can turn it off to see the pack's image. `<prefix>_NO_TEXTURE_EDITS=1` draws the game's own, for a comparison. Keep the game's pixels out of the profile: draw over the picture it is given.
++`edited_textures` lists textures the profile draws again as they load, with `edit_texture` doing the drawing: the game's button symbols in the style of the gamepad in use, for one. Each is an `EditedTexture`, named and found as a `SharpTexture` is. `edit_texture` gets the game's decoded picture (RGBA8) and a `TextureEditContext`, and returns its own picture, the same shape at any size (four times gives room for sharp detail), drawn with the same texture coordinates as a texture pack's image; false keeps the game's. The context holds what the picture may depend on: Button prompts with the gamepad in use and the Confirm button setting (`input::ButtonPrompts`: the style, which face button sends each of the PSP's, whether L and R are on the triggers, which the Controls page's Swap shoulders and triggers does for every game, and the pad button on each of the PSP's buttons and the extra buttons as Gamepad buttons has them, `ButtonPrompts::pad` and `extras`, which `input::pad_button_name` names in a pad's style), and whether Texture filter is Sharp. When it changes, the cached textures are dropped and the listed ones drawn again. Set `button_prompts` when they are the game's button symbols, and the Controls page offers Button prompts (Automatic, PSP, Xbox, PlayStation, Nintendo, Keyboard; Automatic follows player 1's pad, or the keyboard when that was played last or no pad is connected, and the PSP's on a phone without one). In the keyboard style `ButtonPrompts::keys` holds the first key or mouse button bound to each of the PSP's buttons (`input::PromptKey`), so the picture can show it; it is empty in the other styles. The profile's picture is drawn instead of a texture pack's image for one while Prompts over texture pack (`input.prompts_over_pack`, under Button prompts, on by default) is on, in every style but the PSP's; the player can turn it off to see the pack's image. `<prefix>_NO_TEXTURE_EDITS=1` draws the game's own, for a comparison. Keep the game's pixels out of the profile: draw over the picture it is given.
+ 
+ `cheats` lists cheats the port offers on the menu's Cheats page, beside the player's own PPSSPP cheat file (`PSP/Cheats/<disc id>.ini` on the memory stick, `host/cheats/cheats.hpp`). Each is a `BuiltinCheat`: a key for settings.ini, the heading it goes under, a name, a sentence for the footer, and its choices, each a label and its CWCheat code lines (what a cheat file has after `_L`). One choice makes a switch; several make Off and each. They run through the same engine as the file, before it, every 77 ms of the game's time, so a code written as a player would write it gives the same result. A write into recompiled code is left out, as for the file; such a code needs the interpreter, which cheats do not reach yet. Test each against the game's own screens before listing it: a public list's codes can name an address the game no longer reads. Without any, the page has only the switch and the file. No cheat runs while the game has ad hoc play running (`cheats::paused_online()`): it would change one player's game only, so a port's own cheat that runs from a hook rather than as codes asks the same.
+ 
+diff --git a/host/gpu/vulkan_renderer.cpp b/host/gpu/vulkan_renderer.cpp
+index 1891279..0cd30b2 100644
+--- a/host/gpu/vulkan_renderer.cpp
++++ b/host/gpu/vulkan_renderer.cpp
+@@ -24,6 +24,7 @@
+ #include "perf/perf_overlay.hpp"
+ #include "input/bindings.hpp"
+ #include "input/motion.hpp"
++#include "input/pad_sdl.hpp"
+ #include "input/stick.hpp"
+ #include "settings/settings.hpp"
+ 
+@@ -732,6 +733,11 @@ struct PadTuning {
+     bool invert_y{};
+     bool confirm_south{};
+     bool swap_triggers{};
++    // The bottom and right face buttons trade places: Confirm button on the
++    // side the game does not confirm with (input::with_switches).
++    bool swap_face{};
++    // Controls > Gamepad buttons, before the two switches.
++    input::PadBindings buttons{};
+     settings::JumpButton jump{settings::JumpButton::Off};
+     bool trace{false};
+ };
+@@ -758,6 +764,8 @@ PadTuning pad_tuning() {
+     // Which face button presses the game's confirm button; see read_gamepad.
+     value.confirm_south = player.confirm_south;
+     value.swap_triggers = player.swap_triggers;
++    value.swap_face = player.confirm_south != (portablekit::game().confirm_button == 1u);
++    value.buttons = player.pad_buttons;
+     value.jump = player.jump_button;
+     value.trace = trace;
+     return value;
+@@ -812,71 +820,52 @@ void read_gamepad(SDL_Gamepad *device, PadState &pad, int &analog_x, int &analog
+         case settings::JumpButton::Off: break;
+         }
+     }
+-    const auto held = [&](SDL_GamepadButton button, std::uint32_t bit) {
+-        if (button == jump) return;
+-        if (SDL_GetGamepadButton(device, button)) buttons |= bit;
+-    };
+-    // The stick clicks are extra buttons: a PSP has neither.
+-    if (jump != SDL_GAMEPAD_BUTTON_LEFT_STICK && SDL_GetGamepadButton(device, SDL_GAMEPAD_BUTTON_LEFT_STICK))
+-        pad.extra |= input::kExtraL3;
+-    if (SDL_GetGamepadButton(device, SDL_GAMEPAD_BUTTON_RIGHT_STICK)) pad.extra |= input::kExtraR3;
+-    if (jump != SDL_GAMEPAD_BUTTON_INVALID && SDL_GetGamepadButton(device, jump)) buttons |= tilt->left | tilt->right;
+-    held(SDL_GAMEPAD_BUTTON_DPAD_UP, 0x0010u);
+-    held(SDL_GAMEPAD_BUTTON_DPAD_RIGHT, 0x0020u);
+-    held(SDL_GAMEPAD_BUTTON_DPAD_DOWN, 0x0040u);
+-    held(SDL_GAMEPAD_BUTTON_DPAD_LEFT, 0x0080u);
+-    held(SDL_GAMEPAD_BUTTON_START, 0x0008u);
+-    held(SDL_GAMEPAD_BUTTON_BACK, 0x0001u);
+-    held(SDL_GAMEPAD_BUTTON_NORTH, 0x1000u);
+-    held(SDL_GAMEPAD_BUTTON_WEST, 0x8000u);
+-    // The game confirms with the button the console's setting names (circle
+-    // on a Japanese console, cross elsewhere) and goes back with the other.
+-    // The player's setting says which of south and east confirms, so on a
+-    // PlayStation pad the buttons land where the game's prompts show them
+-    // whenever the setting matches the console.
+-    const std::uint32_t confirm = confirm_button_bit();
+-    const std::uint32_t back = confirm ^ 0x6000u;
+-    held(SDL_GAMEPAD_BUTTON_SOUTH, tuning.confirm_south ? confirm : back);
+-    held(SDL_GAMEPAD_BUTTON_EAST, tuning.confirm_south ? back : confirm);
+-
+-    // The PSP triggers are digital, and games hold L or R for long stretches,
+-    // so the analog triggers press the same bits as the shoulders.
++    // Every button the pad holds, by where it is, and the triggers past
++    // Trigger point (the PSP's triggers are digital). A tilting game's jump
++    // button is the jump and nothing else.
+     const auto axis = [&](SDL_GamepadAxis id) {
+         return std::clamp(static_cast<float>(SDL_GetGamepadAxis(device, id)) / 32767.0f, -1.0f, 1.0f);
+     };
+-    // A game's trigger profiles put other buttons on them, such as a weapon's
+-    // attack for shooting. The buttons copied keep working.
+-    std::uint32_t left_trigger = 0x0100u;   // L
+-    std::uint32_t right_trigger = 0x0200u;  // R
++    std::uint32_t held = 0u;
++    for (std::size_t i = 1; i < input::kPadButtons; ++i) {
++        const auto button = static_cast<input::PadButton>(i);
++        const SDL_GamepadButton sdl = input::to_sdl(button);
++        if (sdl != SDL_GAMEPAD_BUTTON_INVALID && sdl != jump && SDL_GetGamepadButton(device, sdl))
++            held |= input::pad_bit(button);
++    }
++    if (axis(SDL_GAMEPAD_AXIS_LEFT_TRIGGER) > tuning.trigger) held |= input::pad_bit(input::PadButton::LeftTrigger);
++    if (axis(SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) > tuning.trigger) held |= input::pad_bit(input::PadButton::RightTrigger);
++    if (jump != SDL_GAMEPAD_BUTTON_INVALID && SDL_GetGamepadButton(device, jump)) buttons |= tilt->left | tilt->right;
++    // Confirm button and Swap shoulders and triggers trade what two pairs of
++    // buttons do, over the player's rows (Controls > Gamepad buttons). The
++    // game confirms with the button the console's setting names (circle on a
++    // Japanese console, cross elsewhere); the rows put cross on the bottom
++    // button, so on a PlayStation pad the buttons land where the game's
++    // prompts show them whenever the setting matches the console.
++    held = input::switched_set(held, tuning.swap_face, tuning.swap_triggers);
++    // A game's trigger profiles put other buttons on the triggers, such as a
++    // weapon's attack for shooting: a profile the player chose takes the
++    // triggers over from the rows. The buttons copied keep working.
+     const std::span<const TriggerProfile> profiles = portablekit::game().trigger_profiles;
+     if (tuning.triggers != 0u && tuning.triggers <= profiles.size()) {
+-        left_trigger = profiles[tuning.triggers - 1u].left;
+-        right_trigger = profiles[tuning.triggers - 1u].right;
+-    }
+-    // A port that reads L2 and R2 as extra buttons (GameProfile::extra_buttons)
+-    // gets the triggers as those instead, unless the player chose a profile.
+-    const std::uint32_t extras = portablekit::active_extra_buttons();
+-    const bool profiled = tuning.triggers != 0u && tuning.triggers <= profiles.size();
+-    bool left_shoulder = SDL_GetGamepadButton(device, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER);
+-    bool right_shoulder = SDL_GetGamepadButton(device, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER);
+-    bool left_pulled = axis(SDL_GAMEPAD_AXIS_LEFT_TRIGGER) > tuning.trigger;
+-    bool right_pulled = axis(SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) > tuning.trigger;
+-    // Swap shoulders and triggers: each pair does all the other would,
+-    // the extra buttons L2 and R2 and a trigger profile included.
+-    if (tuning.swap_triggers) {
+-        std::swap(left_shoulder, left_pulled);
+-        std::swap(right_shoulder, right_pulled);
+-    }
+-    if (left_shoulder) buttons |= 0x0100u;
+-    if (right_shoulder) buttons |= 0x0200u;
+-    if (left_pulled) {
+-        pad.extra |= input::kExtraL2;
+-        if (profiled || (extras & input::kExtraL2) == 0u) buttons |= left_trigger;
+-    }
+-    if (right_pulled) {
+-        pad.extra |= input::kExtraR2;
+-        if (profiled || (extras & input::kExtraR2) == 0u) buttons |= right_trigger;
++        const TriggerProfile &profile = profiles[tuning.triggers - 1u];
++        constexpr std::uint32_t left = input::pad_bit(input::PadButton::LeftTrigger);
++        constexpr std::uint32_t right = input::pad_bit(input::PadButton::RightTrigger);
++        if ((held & left) != 0u) {
++            buttons |= profile.left;
++            pad.extra |= input::kExtraL2;
++        }
++        if ((held & right) != 0u) {
++            buttons |= profile.right;
++            pad.extra |= input::kExtraR2;
++        }
++        held &= ~(left | right);
+     }
++    // The PSP's buttons, the extra buttons a port reads and the game's
++    // combos, as the rows put them on the pad.
++    const input::PadInput mapped = input::read_pad(tuning.buttons, held);
++    buttons |= mapped.buttons | portablekit::combo_buttons(mapped.combos);
++    pad.extra |= mapped.extra;
+ 
+     const float right_x = axis(SDL_GAMEPAD_AXIS_RIGHTX);
+     const float right_y = axis(SDL_GAMEPAD_AXIS_RIGHTY);
+@@ -5631,7 +5620,7 @@ void VulkanRenderer::Impl::apply_texture_edits() {
+     const settings::Settings &s = settings::current();
+     TextureEditContext context;
+     context.prompts = input::button_prompts(s.button_prompts, prompt_pad_kind(), s.confirm_south,
+-                                            profile.confirm_button == 1u, s.swap_triggers);
++                                            profile.confirm_button == 1u, s.swap_triggers, s.pad_buttons);
+     // The keys shown in the keyboard style: the first bound to each button.
+     if (context.prompts.style == input::PromptStyle::Keyboard)
+         for (std::size_t i = 0; i < input::kPromptKeys; ++i)
+diff --git a/host/input/bindings.cpp b/host/input/bindings.cpp
+index e6618a6..62f1588 100644
+--- a/host/input/bindings.cpp
++++ b/host/input/bindings.cpp
+@@ -207,6 +207,11 @@ std::uint32_t extra_bit(Action action) {
+     }
+ }
+ 
++std::uint32_t button_bit(Action action) {
++    const auto i = static_cast<std::size_t>(action);
++    return i < kActions ? kButtonBits[i] : 0u;
++}
++
+ std::string name(Binding binding) {
+     if (const int button = mouse_button_of(binding)) return kMouseNames[button - 1];
+     if (const int wheel = wheel_of(binding)) return wheel > 0 ? kWheelUpName : kWheelDownName;
+diff --git a/host/input/bindings.hpp b/host/input/bindings.hpp
+index 7a745b3..ea5a5c3 100644
+--- a/host/input/bindings.hpp
++++ b/host/input/bindings.hpp
+@@ -135,6 +135,9 @@ inline constexpr std::uint32_t kExtraL3 = 1u << 2u;
+ inline constexpr std::uint32_t kExtraR3 = 1u << 3u;
+ // The extra button an action presses, or 0.
+ [[nodiscard]] std::uint32_t extra_bit(Action action);
++// The SceCtrlButtons bit an action presses, or 0 for one that is not a
++// button (the sticks, Jump, the extra buttons, the combos).
++[[nodiscard]] std::uint32_t button_bit(Action action);
+ 
+ using Slots = std::array<Binding, kSlots>;
+ using Bindings = std::array<Slots, kActions>;
+diff --git a/host/input/button_prompts.cpp b/host/input/button_prompts.cpp
+index 7a2d7c7..51f76f4 100644
+--- a/host/input/button_prompts.cpp
++++ b/host/input/button_prompts.cpp
+@@ -4,6 +4,12 @@ namespace portablekit::input {
+ 
+ ButtonPrompts button_prompts(PromptSetting setting, PadKind pad, bool confirm_south, bool cross_confirms,
+                              bool swap_triggers) {
++    static const PadBindings usual = default_pad_bindings(0u);
++    return button_prompts(setting, pad, confirm_south, cross_confirms, swap_triggers, usual);
++}
++
++ButtonPrompts button_prompts(PromptSetting setting, PadKind pad, bool confirm_south, bool cross_confirms,
++                             bool swap_triggers, const PadBindings &buttons) {
+     ButtonPrompts prompts;
+     // South sends the confirm button when confirm_south is set, the back
+     // button otherwise (the renderer's read_gamepad), so it sends cross
+@@ -31,13 +37,93 @@ ButtonPrompts button_prompts(PromptSetting setting, PadKind pad, bool confirm_so
+     case PromptSetting::Nintendo: prompts.style = PromptStyle::Nintendo; break;
+     case PromptSetting::Keyboard: prompts.style = PromptStyle::Keyboard; break;
+     }
++    // Where each of the PSP's buttons is on the pad, the switches over the
++    // player's rows.
++    const PadBindings seen = with_switches(buttons, !south_sends_cross, swap_triggers);
++    for (std::size_t k = 0; k < kPromptKeys; ++k) prompts.pad[k] = first_pad_button(seen, prompt_key_action(k));
++    for (std::size_t e = 0; e < kPromptExtras; ++e) prompts.extras[e] = first_pad_button(seen, prompt_extra_action(e));
++    // A face button keeps its place in the old fields; one moved elsewhere
++    // keeps the place the switches give it.
++    FaceButton face{};
++    if (face_of(prompts.pad[static_cast<std::size_t>(PromptKey::Cross)], face)) prompts.cross = face;
++    if (face_of(prompts.pad[static_cast<std::size_t>(PromptKey::Circle)], face)) prompts.circle = face;
++    if (face_of(prompts.pad[static_cast<std::size_t>(PromptKey::Square)], face)) prompts.square = face;
++    if (face_of(prompts.pad[static_cast<std::size_t>(PromptKey::Triangle)], face)) prompts.triangle = face;
+     // The PSP's own symbols are L and R wherever they are pressed, and keys
+     // are keys.
+-    prompts.l_r_on_triggers =
+-        swap_triggers && prompts.style != PromptStyle::Psp && prompts.style != PromptStyle::Keyboard;
++    prompts.l_r_on_triggers = prompts.style != PromptStyle::Psp && prompts.style != PromptStyle::Keyboard &&
++                              prompts.pad[static_cast<std::size_t>(PromptKey::L)] == PadButton::LeftTrigger &&
++                              prompts.pad[static_cast<std::size_t>(PromptKey::R)] == PadButton::RightTrigger;
+     return prompts;
+ }
+ 
++PadKind prompt_pad_kind(const ButtonPrompts &prompts) {
++    switch (prompts.style) {
++    case PromptStyle::Xbox: return prompts.numbered_shoulders ? PadKind::SteamDeck : PadKind::Xbox;
++    case PromptStyle::PlayStation: return PadKind::PlayStation;
++    case PromptStyle::Nintendo: return PadKind::Nintendo;
++    default: return PadKind::None;
++    }
++}
++
++const char *pad_button_name(PadKind pad, PadButton button) {
++    const bool deck = pad == PadKind::SteamDeck, ps = pad == PadKind::PlayStation, nintendo = pad == PadKind::Nintendo;
++    switch (button) {
++    case PadButton::South: return ps ? "\xC3\x97" : nintendo ? "B" : "A";          // ×
++    case PadButton::East: return ps ? "\xE2\x97\x8B" : nintendo ? "A" : "B";       // ○
++    case PadButton::West: return ps ? "\xE2\x96\xA1" : nintendo ? "Y" : "X";       // □
++    case PadButton::North: return ps ? "\xE2\x96\xB3" : nintendo ? "X" : "Y";      // △
++    case PadButton::Back: return ps ? "Share" : nintendo ? "\xE2\x88\x92" : "View";  // −
++    case PadButton::Start: return ps ? "Options" : nintendo ? "+" : "Menu";
++    case PadButton::LeftStick: return ps || deck ? "L3" : "LS";
++    case PadButton::RightStick: return ps || deck ? "R3" : "RS";
++    case PadButton::LeftShoulder: return ps || deck ? "L1" : nintendo ? "L" : "LB";
++    case PadButton::RightShoulder: return ps || deck ? "R1" : nintendo ? "R" : "RB";
++    case PadButton::LeftTrigger: return ps || deck ? "L2" : nintendo ? "ZL" : "LT";
++    case PadButton::RightTrigger: return ps || deck ? "R2" : nintendo ? "ZR" : "RT";
++    case PadButton::DPadUp: return "D-pad up";
++    case PadButton::DPadDown: return "D-pad down";
++    case PadButton::DPadLeft: return "D-pad left";
++    case PadButton::DPadRight: return "D-pad right";
++    case PadButton::Misc: return ps ? "Mic" : nintendo ? "Capture" : "Share";
++    case PadButton::Touchpad: return "Touchpad";
++    // The back paddles: an Xbox Elite's P1 to P4, a Steam Deck's R4, L4,
++    // R5, L5, a DualSense Edge's back buttons, a Switch 2 pad's GR and GL.
++    case PadButton::RightPaddle1: return deck ? "R4" : ps ? "RB" : nintendo ? "GR" : "P1";
++    case PadButton::LeftPaddle1: return deck ? "L4" : ps ? "LB" : nintendo ? "GL" : "P3";
++    case PadButton::RightPaddle2: return deck ? "R5" : ps ? "RB2" : nintendo ? "GR2" : "P2";
++    case PadButton::LeftPaddle2: return deck ? "L5" : ps ? "LB2" : nintendo ? "GL2" : "P4";
++    case PadButton::None:
++    case PadButton::Count: break;
++    }
++    return "";
++}
++
++bool face_of(PadButton button, FaceButton &face) {
++    switch (button) {
++    case PadButton::South: face = FaceButton::South; return true;
++    case PadButton::East: face = FaceButton::East; return true;
++    case PadButton::West: face = FaceButton::West; return true;
++    case PadButton::North: face = FaceButton::North; return true;
++    default: return false;
++    }
++}
++
++int dpad_direction(PadButton button) {
++    switch (button) {
++    case PadButton::DPadUp: return 0;
++    case PadButton::DPadDown: return 1;
++    case PadButton::DPadLeft: return 2;
++    case PadButton::DPadRight: return 3;
++    default: return -1;
++    }
++}
++
++Action prompt_extra_action(std::size_t extra) {
++    static constexpr Action kExtras[kPromptExtras] = {Action::L2, Action::R2, Action::L3, Action::R3};
++    return extra < kPromptExtras ? kExtras[extra] : Action::L2;
++}
++
+ bool prompts_over_pack(bool over_pack, const ButtonPrompts &prompts) {
+     return over_pack && prompts.style != PromptStyle::Psp;
+ }
+diff --git a/host/input/button_prompts.hpp b/host/input/button_prompts.hpp
+index 07f8643..dc56432 100644
+--- a/host/input/button_prompts.hpp
++++ b/host/input/button_prompts.hpp
+@@ -7,6 +7,7 @@
+ // given. No SDL here: the renderer says what kind of pad is in use.
+ 
+ #include "input/bindings.hpp"
++#include "input/pad_bindings.hpp"
+ 
+ #include <array>
+ #include <cstddef>
+@@ -36,22 +37,40 @@ inline constexpr std::size_t kPromptKeys = 8u;
+ // The bound action that presses a PromptKey.
+ [[nodiscard]] Action prompt_key_action(std::size_t key);
+ 
++// The extra buttons a port may name in its own hints, in ButtonPrompts::extras.
++enum class PromptExtra : std::uint8_t { L2, R2, L3, R3 };
++inline constexpr std::size_t kPromptExtras = 4u;
++[[nodiscard]] Action prompt_extra_action(std::size_t extra);
++
+ struct ButtonPrompts {
+     PromptStyle style{PromptStyle::Psp};
+     // The pad's face button that sends each of the PSP's. The Confirm button
+-    // setting moves cross and circle between south and east.
++    // setting moves cross and circle between south and east. A PSP button
++    // put on another kind of pad button keeps the face button the switches
++    // alone would give it; `pad` says where it is.
+     FaceButton cross{FaceButton::South};
+     FaceButton circle{FaceButton::East};
+     FaceButton square{FaceButton::West};
+     FaceButton triangle{FaceButton::North};
+     // Shoulders named L1 and R1 in the Xbox style, as a Steam Deck prints them.
+     bool numbered_shoulders{};
+-    // The PSP's L and R are on the triggers (Swap shoulders and triggers), so
+-    // they are shown as LT/RT, L2/R2 or ZL/ZR. Never in the PSP style.
++    // The PSP's L and R are on the triggers (Swap shoulders and triggers, or
++    // Gamepad buttons), so they are shown as LT/RT, L2/R2 or ZL/ZR. Never in
++    // the PSP style.
+     bool l_r_on_triggers{};
+     // The keyboard style: the first key or mouse button bound to each
+     // PromptKey (kNone: none). Empty in the other styles.
+     std::array<Binding, kPromptKeys> keys{};
++    // The pad button that presses each PromptKey (the first, if two) as the
++    // player has them: Gamepad buttons with Confirm button and Swap
++    // shoulders and triggers over them. None: on no button.
++    std::array<PadButton, kPromptKeys> pad{PadButton::South,        PadButton::East,          PadButton::West,
++                                           PadButton::North,        PadButton::LeftShoulder,  PadButton::RightShoulder,
++                                           PadButton::Start,        PadButton::Back};
++    // The same for the extra buttons L2, R2, L3, R3 (PromptExtra), for a
++    // port that names them in its own hints.
++    std::array<PadButton, kPromptExtras> extras{PadButton::LeftTrigger, PadButton::RightTrigger, PadButton::LeftStick,
++                                                PadButton::RightStick};
+ 
+     bool operator==(const ButtonPrompts &) const = default;
+ };
+@@ -59,10 +78,26 @@ struct ButtonPrompts {
+ // The prompts for `setting` with `pad` in use. `confirm_south` is the Confirm
+ // button setting; `cross_confirms` says the game confirms with cross
+ // (GameProfile::confirm_button == 1) rather than circle; `swap_triggers` is
+-// the Swap shoulders and triggers setting.
++// the Swap shoulders and triggers setting; `buttons` the Gamepad buttons
++// rows as settings.ini keeps them (before the two switches).
++[[nodiscard]] ButtonPrompts button_prompts(PromptSetting setting, PadKind pad, bool confirm_south, bool cross_confirms,
++                                           bool swap_triggers, const PadBindings &buttons);
++// With the pads' usual layout (default_pad_bindings with no extra buttons).
+ [[nodiscard]] ButtonPrompts button_prompts(PromptSetting setting, PadKind pad, bool confirm_south, bool cross_confirms,
+                                            bool swap_triggers);
+ 
++// The kind of pad whose names a style shows: a Steam Deck for the Xbox style
++// with numbered shoulders, None for the PSP and keyboard styles.
++[[nodiscard]] PadKind prompt_pad_kind(const ButtonPrompts &prompts);
++// A pad button as `pad` prints it: "A", "×" (PlayStation's shapes as
++// UTF-8), "LB", "L1", "ZR", "LS", "L3", "Menu", "Options", "+", "P1", "R4",
++// "D-pad up". None, the keyboard and an unknown pad: an Xbox pad's names.
++[[nodiscard]] const char *pad_button_name(PadKind pad, PadButton button);
++// The face button a pad button is, if it is one.
++[[nodiscard]] bool face_of(PadButton button, FaceButton &face);
++// 0 up, 1 down, 2 left, 3 right for a D-pad button; -1 for any other.
++[[nodiscard]] int dpad_direction(PadButton button);
++
+ // Whether the symbols drawn again are drawn instead of a texture pack's image
+ // of them: `over_pack` is the Prompts over texture pack setting
+ // (input.prompts_over_pack). The PSP's own symbols never are: the pack's
+diff --git a/host/input/pad_bindings.cpp b/host/input/pad_bindings.cpp
+new file mode 100644
+index 0000000..4be88fa
+--- /dev/null
++++ b/host/input/pad_bindings.cpp
+@@ -0,0 +1,323 @@
++#include "input/pad_bindings.hpp"
++
++#include <algorithm>
++#include <cctype>
++#include <utility>
++
++namespace portablekit::input {
++namespace {
++
++constexpr const char *kKeys[kPadButtons] = {
++    "",
++    "South",
++    "East",
++    "West",
++    "North",
++    "Back",
++    "Start",
++    "Left Stick",
++    "Right Stick",
++    "Left Shoulder",
++    "Right Shoulder",
++    "Left Trigger",
++    "Right Trigger",
++    "D-pad Up",
++    "D-pad Down",
++    "D-pad Left",
++    "D-pad Right",
++    "Misc",
++    "Touchpad",
++    "Right Paddle 1",
++    "Left Paddle 1",
++    "Right Paddle 2",
++    "Left Paddle 2",
++};
++constexpr const char *kSeparator = " / ";
++
++bool equal_ignoring_case(std::string_view a, std::string_view b) {
++    return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(), [](char x, char y) {
++               return std::tolower(static_cast<unsigned char>(x)) == std::tolower(static_cast<unsigned char>(y));
++           });
++}
++
++std::string_view trim(std::string_view text) {
++    while (!text.empty() && std::isspace(static_cast<unsigned char>(text.front()))) text.remove_prefix(1);
++    while (!text.empty() && std::isspace(static_cast<unsigned char>(text.back()))) text.remove_suffix(1);
++    return text;
++}
++
++bool has(const PadSlots &slots, PadButton button) {
++    return button != PadButton::None && std::find(slots.begin(), slots.end(), button) != slots.end();
++}
++
++std::size_t count(const PadSlots &slots) {
++    return static_cast<std::size_t>(std::count_if(slots.begin(), slots.end(), [](PadButton b) { return b != PadButton::None; }));
++}
++
++// The buttons first, then the empty slots.
++void compact(PadSlots &slots) {
++    std::stable_partition(slots.begin(), slots.end(), [](PadButton b) { return b != PadButton::None; });
++}
++
++void remove(PadSlots &slots, PadButton button) {
++    for (PadButton &slot : slots)
++        if (slot == button) slot = PadButton::None;
++    compact(slots);
++}
++
++// An extra button the port does not read has no row, so a button on it
++// counts as free.
++bool listed(Action action, std::uint32_t extra_buttons) {
++    if (!pad_bindable(action)) return false;
++    const std::uint32_t extra = extra_bit(action);
++    return extra == 0u || (extra_buttons & extra) != 0u;
++}
++
++} // namespace
++
++bool pad_bindable(Action action) {
++    if (pad_essential(action)) return true;
++    switch (action) {
++    case Action::L2:
++    case Action::R2:
++    case Action::L3:
++    case Action::R3: return true;
++    default: return combo_index(action) >= 0;
++    }
++}
++
++bool pad_essential(Action action) {
++    switch (action) {
++    case Action::Triangle:
++    case Action::Circle:
++    case Action::Cross:
++    case Action::Square:
++    case Action::L:
++    case Action::R:
++    case Action::Start:
++    case Action::Select:
++    case Action::Up:
++    case Action::Left:
++    case Action::Down:
++    case Action::Right: return true;
++    default: return false;
++    }
++}
++
++PadBindings default_pad_bindings(std::uint32_t extra_buttons) {
++    PadBindings b{};
++    const auto set = [&](Action action, PadButton first, PadButton second = PadButton::None) {
++        b[static_cast<std::size_t>(action)] = {first, second};
++    };
++    set(Action::Cross, PadButton::South);
++    set(Action::Circle, PadButton::East);
++    set(Action::Square, PadButton::West);
++    set(Action::Triangle, PadButton::North);
++    // The PSP's triggers are digital, so the analog ones press them too,
++    // unless the port gives them a meaning of their own.
++    const bool l2 = (extra_buttons & kExtraL2) != 0u, r2 = (extra_buttons & kExtraR2) != 0u;
++    set(Action::L, PadButton::LeftShoulder, l2 ? PadButton::None : PadButton::LeftTrigger);
++    set(Action::R, PadButton::RightShoulder, r2 ? PadButton::None : PadButton::RightTrigger);
++    if (l2) set(Action::L2, PadButton::LeftTrigger);
++    if (r2) set(Action::R2, PadButton::RightTrigger);
++    if ((extra_buttons & kExtraL3) != 0u) set(Action::L3, PadButton::LeftStick);
++    if ((extra_buttons & kExtraR3) != 0u) set(Action::R3, PadButton::RightStick);
++    set(Action::Start, PadButton::Start);
++    set(Action::Select, PadButton::Back);
++    set(Action::Up, PadButton::DPadUp);
++    set(Action::Down, PadButton::DPadDown);
++    set(Action::Left, PadButton::DPadLeft);
++    set(Action::Right, PadButton::DPadRight);
++    return b;
++}
++
++PadButton switched(PadButton button, bool swap_face, bool swap_triggers) {
++    if (swap_face) {
++        if (button == PadButton::South) return PadButton::East;
++        if (button == PadButton::East) return PadButton::South;
++    }
++    if (swap_triggers) {
++        switch (button) {
++        case PadButton::LeftShoulder: return PadButton::LeftTrigger;
++        case PadButton::LeftTrigger: return PadButton::LeftShoulder;
++        case PadButton::RightShoulder: return PadButton::RightTrigger;
++        case PadButton::RightTrigger: return PadButton::RightShoulder;
++        default: break;
++        }
++    }
++    return button;
++}
++
++PadBindings with_switches(const PadBindings &bindings, bool swap_face, bool swap_triggers) {
++    PadBindings out = bindings;
++    for (PadSlots &slots : out)
++        for (PadButton &button : slots) button = switched(button, swap_face, swap_triggers);
++    return out;
++}
++
++std::uint32_t switched_set(std::uint32_t held, bool swap_face, bool swap_triggers) {
++    std::uint32_t out = 0u;
++    for (std::size_t i = 1; i < kPadButtons; ++i) {
++        const auto button = static_cast<PadButton>(i);
++        if ((held & pad_bit(button)) != 0u) out |= pad_bit(switched(button, swap_face, swap_triggers));
++    }
++    return out;
++}
++
++const char *pad_button_key(PadButton button) {
++    const auto i = static_cast<std::size_t>(button);
++    return i < kPadButtons ? kKeys[i] : "";
++}
++
++PadButton pad_button_from_key(std::string_view text) {
++    text = trim(text);
++    if (text.empty()) return PadButton::None;
++    for (std::size_t i = 1; i < kPadButtons; ++i)
++        if (equal_ignoring_case(text, kKeys[i])) return static_cast<PadButton>(i);
++    return PadButton::None;
++}
++
++std::string format_pad(const PadSlots &slots) {
++    std::string text;
++    for (const PadButton button : slots) {
++        if (button == PadButton::None) continue;
++        if (!text.empty()) text += kSeparator;
++        text += pad_button_key(button);
++    }
++    return text;
++}
++
++bool parse_pad(std::string_view text, PadSlots &slots) {
++    PadSlots parsed{};
++    std::size_t n = 0;
++    text = trim(text);
++    while (!text.empty()) {
++        const std::size_t split = text.find(kSeparator);
++        const std::string_view part = split == std::string_view::npos ? text : text.substr(0, split);
++        text = split == std::string_view::npos ? std::string_view{} : text.substr(split + 3u);
++        const PadButton button = pad_button_from_key(part);
++        if (button == PadButton::None || n == kPadSlots) return false;
++        if (!has(parsed, button)) parsed[n++] = button;
++    }
++    slots = parsed;
++    return true;
++}
++
++void keep_saved_pad(PadBindings &bindings, const std::array<bool, kActions> &saved, const PadBindings &defaults) {
++    // A button the file gave two saved rows stays with the first.
++    std::uint32_t taken = 0u;
++    for (std::size_t i = 0; i < kActions; ++i) {
++        if (!saved[i]) continue;
++        for (PadButton &button : bindings[i]) {
++            if ((taken & pad_bit(button)) != 0u) button = PadButton::None;
++            taken |= pad_bit(button);
++        }
++        compact(bindings[i]);
++    }
++    for (std::size_t i = 0; i < kActions; ++i) {
++        if (saved[i]) continue;
++        for (PadButton &button : bindings[i])
++            if ((taken & pad_bit(button)) != 0u) button = PadButton::None;
++        compact(bindings[i]);
++        for (const PadButton button : bindings[i]) taken |= pad_bit(button);
++    }
++    // A PSP control the file left with no button gets its own back, where
++    // nothing else has it.
++    for (std::size_t i = 0; i < kActions; ++i) {
++        if (!pad_essential(static_cast<Action>(i)) || count(bindings[i]) != 0u) continue;
++        std::size_t n = 0;
++        for (const PadButton button : defaults[i]) {
++            if (button == PadButton::None || (taken & pad_bit(button)) != 0u) continue;
++            bindings[i][n++] = button;
++            taken |= pad_bit(button);
++        }
++    }
++}
++
++PadBindResult assign_pad(PadBindings &bindings, Action action, PadButton button, std::uint32_t extra_buttons) {
++    const auto a = static_cast<std::size_t>(action);
++    if (button == PadButton::None || button == PadButton::Count || !pad_bindable(action)) return {};
++    PadSlots &row = bindings[a];
++    compact(row);
++    if (has(row, button)) {
++        if (count(row) < 2u) return {};
++        remove(row, button);
++        return {PadChange::Removed};
++    }
++    // The control that has it, if the menu lists one; a row it does not list
++    // just loses it.
++    std::size_t owner = kActions;
++    for (std::size_t j = 0; j < kActions; ++j) {
++        if (j == a || !has(bindings[j], button)) continue;
++        if (owner == kActions && listed(static_cast<Action>(j), extra_buttons)) owner = j;
++        else remove(bindings[j], button);
++    }
++    if (owner == kActions) {
++        if (row[0] == PadButton::None) row[0] = button;
++        else if (row[1] == PadButton::None) row[1] = button;
++        else row[1] = button;
++        return {PadChange::Added};
++    }
++    PadSlots &theirs = bindings[owner];
++    const auto other = static_cast<Action>(owner);
++    if (row[0] != PadButton::None) {
++        const PadButton given = row[0];
++        if (has(theirs, given)) remove(theirs, button);
++        else
++            for (PadButton &slot : theirs)
++                if (slot == button) slot = given;
++        row[0] = button;
++        return {PadChange::Swapped, other};
++    }
++    if (pad_essential(other) && count(theirs) < 2u) return {PadChange::Refused, other};
++    remove(theirs, button);
++    row[0] = button;
++    return {PadChange::Taken, other};
++}
++
++bool face_traded(const PadBindings &bindings) {
++    const PadSlots &cross = bindings[static_cast<std::size_t>(Action::Cross)];
++    const PadSlots &circle = bindings[static_cast<std::size_t>(Action::Circle)];
++    return has(cross, PadButton::East) && !has(cross, PadButton::South) && has(circle, PadButton::South) &&
++           !has(circle, PadButton::East);
++}
++
++bool triggers_traded(const PadBindings &bindings) {
++    const PadSlots &l = bindings[static_cast<std::size_t>(Action::L)];
++    const PadSlots &r = bindings[static_cast<std::size_t>(Action::R)];
++    return has(l, PadButton::LeftTrigger) && !has(l, PadButton::LeftShoulder) && has(r, PadButton::RightTrigger) &&
++           !has(r, PadButton::RightShoulder);
++}
++
++PadInput read_pad(const PadBindings &bindings, std::uint32_t held) {
++    PadInput pad;
++    if (held == 0u) return pad;
++    for (std::size_t i = 0; i < kActions; ++i) {
++        const auto action = static_cast<Action>(i);
++        if (!pad_bindable(action)) continue;
++        bool on = false;
++        for (const PadButton button : bindings[i]) on = on || (held & pad_bit(button)) != 0u;
++        if (!on) continue;
++        pad.buttons |= button_bit(action);
++        pad.extra |= extra_bit(action);
++        if (const int combo = combo_index(action); combo >= 0) pad.combos |= 1u << combo;
++    }
++    return pad;
++}
++
++PadButton first_pad_button(const PadBindings &bindings, Action action) {
++    const auto i = static_cast<std::size_t>(action);
++    if (i >= kActions) return PadButton::None;
++    for (const PadButton button : bindings[i])
++        if (button != PadButton::None) return button;
++    return PadButton::None;
++}
++
++Action pad_button_action(const PadBindings &bindings, PadButton button) {
++    if (button == PadButton::None) return Action::Count;
++    for (std::size_t i = 0; i < kActions; ++i)
++        if (pad_bindable(static_cast<Action>(i)) && has(bindings[i], button)) return static_cast<Action>(i);
++    return Action::Count;
++}
++
++} // namespace portablekit::input
+diff --git a/host/input/pad_bindings.hpp b/host/input/pad_bindings.hpp
+new file mode 100644
+index 0000000..6754c2e
+--- /dev/null
++++ b/host/input/pad_bindings.hpp
+@@ -0,0 +1,137 @@
++#pragma once
++
++#include "input/bindings.hpp"
++
++#include <array>
++#include <cstddef>
++#include <cstdint>
++#include <string>
++#include <string_view>
++
++// Gamepad bindings: which of the pad's buttons press each of the game's
++// controls (Controls > Gamepad buttons, input.pad.* in settings.ini).
++//
++// A pad button is named by where it is (the bottom face button, the left
++// shoulder), as SDL numbers them, so a layout works on any pad. The table is
++// kept as it is before the Confirm button and Swap shoulders and triggers
++// settings, which trade what two pairs of buttons do over it
++// (with_switches). Nothing here needs SDL.
++namespace portablekit::input {
++
++enum class PadButton : std::uint8_t {
++    None,
++    South,
++    East,
++    West,
++    North,
++    Back,
++    Start,
++    LeftStick,
++    RightStick,
++    LeftShoulder,
++    RightShoulder,
++    LeftTrigger,  // past Trigger point
++    RightTrigger,
++    DPadUp,
++    DPadDown,
++    DPadLeft,
++    DPadRight,
++    Misc,  // a share, mic or capture button
++    Touchpad,
++    RightPaddle1,
++    LeftPaddle1,
++    RightPaddle2,
++    LeftPaddle2,
++    Count
++};
++inline constexpr std::size_t kPadButtons = static_cast<std::size_t>(PadButton::Count);
++// A set of pad buttons: bit n for PadButton n.
++[[nodiscard]] constexpr std::uint32_t pad_bit(PadButton button) {
++    return button == PadButton::None || button == PadButton::Count ? 0u : 1u << static_cast<unsigned>(button);
++}
++
++inline constexpr std::size_t kPadSlots = 2u;
++using PadSlots = std::array<PadButton, kPadSlots>;
++// Indexed by Action; only the actions pad_bindable() names are used.
++using PadBindings = std::array<PadSlots, kActions>;
++
++// Whether a pad button can press an action: the PSP's buttons and D-pad, the
++// extra buttons and the combos. The sticks' directions stay on the sticks.
++[[nodiscard]] bool pad_bindable(Action action);
++// The PSP's own controls, which always keep a button: the four face buttons,
++// L, R, START, SELECT and the D-pad. The extra buttons and the combos may
++// have none.
++[[nodiscard]] bool pad_essential(Action action);
++
++// The pads' usual layout: × on the bottom face button, ○ on the right, the
++// D-pad on the D-pad. L and R are on the shoulders, and also on the
++// triggers unless the port reads L2 and R2 (`extra_buttons`, kExtra* bits),
++// which are then on the triggers. L3 and R3 are the stick clicks. Combos
++// have no button.
++[[nodiscard]] PadBindings default_pad_bindings(std::uint32_t extra_buttons);
++
++// The table with the two settings over it: `swap_face` trades the bottom and
++// right face buttons (Confirm button on the side the game does not confirm
++// with), `swap_triggers` the shoulders and the triggers. Trading twice
++// gives the table back, so the same call turns a table as the player sees it
++// into the one settings.ini keeps.
++[[nodiscard]] PadBindings with_switches(const PadBindings &bindings, bool swap_face, bool swap_triggers);
++[[nodiscard]] PadButton switched(PadButton button, bool swap_face, bool swap_triggers);
++// A set of held pad buttons with the switches applied, as with_switches does.
++[[nodiscard]] std::uint32_t switched_set(std::uint32_t held, bool swap_face, bool swap_triggers);
++
++// "South", "Left Shoulder", "Right Paddle 1": the names settings.ini uses.
++[[nodiscard]] const char *pad_button_key(PadButton button);
++// The reverse, ignoring case; None if not known.
++[[nodiscard]] PadButton pad_button_from_key(std::string_view text);
++// Slots as settings.ini keeps them, "South / Right Paddle 1", empty for none.
++[[nodiscard]] std::string format_pad(const PadSlots &slots);
++// False, leaving `slots` alone, if a name is not known.
++bool parse_pad(std::string_view text, PadSlots &slots);
++
++// After settings.ini is read: the actions it held keep what it said (a
++// button it gave two keeps the first), and the others keep their defaults
++// but the buttons those took. A PSP control left with none gets its default
++// buttons back where they are free.
++void keep_saved_pad(PadBindings &bindings, const std::array<bool, kActions> &saved, const PadBindings &defaults);
++
++// What the menu did with a pressed button (assign_pad).
++enum class PadChange : std::uint8_t {
++    None,     // the row's only button, or nothing pressed: as it was
++    Added,    // a free button, added to the row (replacing its second)
++    Removed,  // the row's second button pressed again
++    Swapped,  // another control's: the two traded
++    Taken,    // another control's, by a row with none to give back
++    Refused,  // a PSP control's only button, wanted by a row with none
++};
++struct PadBindResult {
++    PadChange change{PadChange::None};
++    Action other{Action::Count};  // the control the button came from, or that refused it
++};
++// The Controls page's way of changing a row, on the table as the player sees
++// it: a free button is added (replacing the second slot when both are
++// full); another control's button trades places with the row's first; the
++// row's own button is removed when the row has two. A row with no button
++// takes another's only when that control keeps one or may have none. An
++// extra button the port does not read (`extra_buttons`) has no row, so a
++// button on it counts as free.
++PadBindResult assign_pad(PadBindings &bindings, Action action, PadButton button, std::uint32_t extra_buttons);
++
++// Whether, in the table as settings.ini keeps it, × and ○ are on each
++// other's face button (× on the right, ○ on the bottom), or L and R on the
++// triggers and not the shoulders: what that switch, turned the other way,
++// does to the usual table. The menu then turns the switch and trades the
++// pair back, so the switches show what the rows do.
++[[nodiscard]] bool face_traded(const PadBindings &bindings);
++[[nodiscard]] bool triggers_traded(const PadBindings &bindings);
++
++// What the held pad buttons (a pad_bit set, the switches already applied)
++// press: buttons, extra buttons and combos.
++[[nodiscard]] PadInput read_pad(const PadBindings &bindings, std::uint32_t held);
++
++// The first pad button bound to an action, or None.
++[[nodiscard]] PadButton first_pad_button(const PadBindings &bindings, Action action);
++// The action a pad button presses, or Action::Count.
++[[nodiscard]] Action pad_button_action(const PadBindings &bindings, PadButton button);
++
++} // namespace portablekit::input
+diff --git a/host/input/pad_sdl.hpp b/host/input/pad_sdl.hpp
+new file mode 100644
+index 0000000..9b76c65
+--- /dev/null
++++ b/host/input/pad_sdl.hpp
+@@ -0,0 +1,47 @@
++#pragma once
++
++// SDL's gamepad buttons as input::PadButton, for the renderer's pad read and
++// the menu's capture of a pad button. The triggers are axes in SDL.
++
++#include "input/pad_bindings.hpp"
++
++#include <SDL3/SDL.h>
++
++namespace portablekit::input {
++
++[[nodiscard]] inline SDL_GamepadButton to_sdl(PadButton button) {
++    switch (button) {
++    case PadButton::South: return SDL_GAMEPAD_BUTTON_SOUTH;
++    case PadButton::East: return SDL_GAMEPAD_BUTTON_EAST;
++    case PadButton::West: return SDL_GAMEPAD_BUTTON_WEST;
++    case PadButton::North: return SDL_GAMEPAD_BUTTON_NORTH;
++    case PadButton::Back: return SDL_GAMEPAD_BUTTON_BACK;
++    case PadButton::Start: return SDL_GAMEPAD_BUTTON_START;
++    case PadButton::LeftStick: return SDL_GAMEPAD_BUTTON_LEFT_STICK;
++    case PadButton::RightStick: return SDL_GAMEPAD_BUTTON_RIGHT_STICK;
++    case PadButton::LeftShoulder: return SDL_GAMEPAD_BUTTON_LEFT_SHOULDER;
++    case PadButton::RightShoulder: return SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER;
++    case PadButton::DPadUp: return SDL_GAMEPAD_BUTTON_DPAD_UP;
++    case PadButton::DPadDown: return SDL_GAMEPAD_BUTTON_DPAD_DOWN;
++    case PadButton::DPadLeft: return SDL_GAMEPAD_BUTTON_DPAD_LEFT;
++    case PadButton::DPadRight: return SDL_GAMEPAD_BUTTON_DPAD_RIGHT;
++    case PadButton::Misc: return SDL_GAMEPAD_BUTTON_MISC1;
++    case PadButton::Touchpad: return SDL_GAMEPAD_BUTTON_TOUCHPAD;
++    case PadButton::RightPaddle1: return SDL_GAMEPAD_BUTTON_RIGHT_PADDLE1;
++    case PadButton::LeftPaddle1: return SDL_GAMEPAD_BUTTON_LEFT_PADDLE1;
++    case PadButton::RightPaddle2: return SDL_GAMEPAD_BUTTON_RIGHT_PADDLE2;
++    case PadButton::LeftPaddle2: return SDL_GAMEPAD_BUTTON_LEFT_PADDLE2;
++    default: return SDL_GAMEPAD_BUTTON_INVALID;
++    }
++}
++
++// None for the Guide button, which the system takes, and for any SDL adds.
++[[nodiscard]] inline PadButton from_sdl(SDL_GamepadButton button) {
++    for (std::size_t i = 1; i < kPadButtons; ++i) {
++        const auto pad = static_cast<PadButton>(i);
++        if (to_sdl(pad) == button && button != SDL_GAMEPAD_BUTTON_INVALID) return pad;
++    }
++    return PadButton::None;
++}
++
++} // namespace portablekit::input
+diff --git a/host/profile.hpp b/host/profile.hpp
+index 272153e..11963ed 100644
+--- a/host/profile.hpp
++++ b/host/profile.hpp
+@@ -439,6 +439,9 @@ struct GameProfile {
+     // lists keyboard bindings for the buttons named. 0: none, and the
+     // triggers press L and R. <prefix>_NO_EXTRA_BUTTONS=1 treats it as 0.
+     std::uint32_t extra_buttons = 0u;
++    // What each of them does, for its rows on the Controls page ("L2 (music
++    // switch)"), in the order L2, R2, L3, R3. Null: the button's name.
++    std::array<const char *, 4> extra_labels = {};
+ 
+     // --- Hooks -------------------------------------------------------------
+     // Called after the framework has registered its own HLE, so a game can add
+diff --git a/host/settings/settings.cpp b/host/settings/settings.cpp
+index 268c013..a648a9a 100644
+--- a/host/settings/settings.cpp
++++ b/host/settings/settings.cpp
+@@ -509,6 +509,26 @@ std::string binding_key(std::size_t i) {
+     return std::string("input.bind.") + input::info(action).key;
+ }
+ 
++// The settings.ini key of an action's pad buttons, "input.pad.cross", or of
++// one of the game's combos, "input.pad.dodge"; empty for an action a pad
++// button cannot press or a combo the game does not name.
++std::string pad_key(std::size_t i) {
++    const auto action = static_cast<input::Action>(i);
++    if (!input::pad_bindable(action)) return {};
++    if (input::combo_index(action) >= 0) {
++        const ComboControl *combo = combo_control(action);
++        return combo != nullptr ? std::string("input.pad.") + combo->key : std::string{};
++    }
++    return std::string("input.pad.") + input::info(action).key;
++}
++
++// <prefix>_NO_PAD_BUTTONS: the pads' usual layout whatever settings.ini
++// says, and the file's input.pad.* rows left as they are.
++bool pad_rows_off() {
++    static const bool off = env_set("NO_PAD_BUTTONS");
++    return off;
++}
++
+ // One key per bound action, "input.bind.triangle=Mouse Left", after the
+ // fixed table.
+ const std::vector<Field> &all_fields() {
+@@ -587,6 +607,40 @@ void load(State &s) {
+         }
+         std::cout << " (* the game's default); mouse " << (s.values.mouse ? "on" : "off") << std::endl;
+     }
++    // The pad's rows, only those settings.ini holds; the others keep their
++    // defaults but the buttons those took.
++    std::array<bool, input::kActions> pad_saved{};
++    bool any_pad_saved = false;
++    if (!pad_rows_off()) {
++        for (std::size_t i = 0; i < input::kActions; ++i) {
++            const std::string key = pad_key(i);
++            if (key.empty()) continue;
++            const auto found = s.file.find(key);
++            if (found == s.file.end()) continue;
++            if (!input::parse_pad(found->second, s.values.pad_buttons[i])) {
++                std::cerr << "[settings] ignoring " << key << "=" << found->second << "\n";
++                continue;
++            }
++            pad_saved[i] = true;
++            any_pad_saved = true;
++        }
++        if (any_pad_saved) input::keep_saved_pad(s.values.pad_buttons, pad_saved, defaults().pad_buttons);
++    }
++    if (portablekit::env("TRACE_PAD") != nullptr) {
++        // As the game gets them: with Confirm button and Swap shoulders and
++        // triggers over the rows.
++        const bool swap_face = s.values.confirm_south != (game().confirm_button == 1u);
++        const input::PadBindings seen = input::with_switches(s.values.pad_buttons, swap_face, s.values.swap_triggers);
++        std::cout << "[pad] gamepad:";
++        for (std::size_t i = 0; i < input::kActions; ++i) {
++            const std::string key = pad_key(i);
++            if (key.empty()) continue;
++            const std::string text = input::format_pad(seen[i]);
++            std::cout << " " << key.substr(10) << "=" << (text.empty() ? "none" : text) << (pad_saved[i] ? "" : "*");
++        }
++        std::cout << " (* the default" << (pad_rows_off() ? ", " + env_name("NO_PAD_BUTTONS") : std::string()) << ")"
++                  << std::endl;
++    }
+     // A fixed name in the environment is meant for unattended runs, which
+     // nobody is there to type in, so it also answers at once unless
+     // the OSK_MODE variable says otherwise.
+@@ -620,6 +674,8 @@ Settings defaults_for(Platform platform) {
+         if (const ComboControl *combo = combo_control(input::combo_action(i)))
+             values.bindings[static_cast<std::size_t>(input::combo_action(i))] = {combo->first, combo->second};
+     if (const auto keyboard = game().keyboard_defaults) keyboard(values.bindings, values.mouse);
++    // The pad's triggers are L2 and R2 for a port that reads them.
++    values.pad_buttons = input::default_pad_bindings(active_extra_buttons());
+     if (platform == Platform::Android) {
+         values.aspect = Aspect::Fill;
+         values.fullscreen = true;
+@@ -649,6 +705,17 @@ void save() {
+             }
+             entries[field.key] = field.format(s.values);
+         }
++        // The pad's rows only once they differ from the defaults, so a later
++        // version's defaults still reach a player who never changed them.
++        if (!pad_rows_off()) {
++            const bool changed = s.values.pad_buttons != defaults().pad_buttons;
++            for (std::size_t i = 0; i < input::kActions; ++i) {
++                const std::string key = pad_key(i);
++                if (key.empty()) continue;
++                if (changed) entries[key] = input::format_pad(s.values.pad_buttons[i]);
++                else entries.erase(key);
++            }
++        }
+         entries.erase(kRetiredTypeNameKey);
+         install::write_settings_file(s.data_dir, entries);
+     } catch (const std::exception &e) {
+diff --git a/host/settings/settings.hpp b/host/settings/settings.hpp
+index 6f6eef2..cb95c04 100644
+--- a/host/settings/settings.hpp
++++ b/host/settings/settings.hpp
+@@ -2,6 +2,7 @@
+ 
+ #include "input/bindings.hpp"
+ #include "input/button_prompts.hpp"
++#include "input/pad_bindings.hpp"
+ #include "input/players.hpp"
+ #include "input/tilt.hpp"
+ 
+@@ -118,6 +119,11 @@ struct Settings {
+     bool invert_mouse_x{};
+     bool invert_mouse_y{};
+     input::Bindings bindings{input::default_bindings()};
++    // Controls > Gamepad buttons: the pad buttons that press each control,
++    // before Confirm button and Swap shoulders and triggers (input::
++    // with_switches). settings.ini holds input.pad.* only once they differ
++    // from the defaults (input::default_pad_bindings).
++    input::PadBindings pad_buttons{input::default_pad_bindings(0u)};
+     // On-screen controls for a touch screen, shown once the screen is touched
+     // and hidden again when a gamepad or the keyboard is used.
+     bool touch_controls{true};
+diff --git a/host/ui/layer.cpp b/host/ui/layer.cpp
+index 5b8a8c7..88d2a6e 100644
+--- a/host/ui/layer.cpp
++++ b/host/ui/layer.cpp
+@@ -10,6 +10,7 @@
+ #include "fonts/game_font.hpp"
+ #include "gpu/vulkan_renderer.hpp"
+ #include "input/bindings.hpp"
++#include "input/pad_sdl.hpp"
+ #include "install/user_data.hpp"
+ #include "settings/settings.hpp"
+ 
+@@ -203,6 +204,24 @@ void load_fonts() {
+     add_themed();
+ }
+ 
++// Any button of any gamepad held, or a trigger pulled past Trigger point.
++bool any_pad_held() {
++    const float point = settings::current().trigger;
++    int count = 0;
++    SDL_JoystickID *ids = SDL_GetGamepads(&count);
++    bool held = false;
++    for (int i = 0; ids != nullptr && i < count && !held; ++i) {
++        SDL_Gamepad *pad = SDL_GetGamepadFromID(ids[i]);
++        if (pad == nullptr) continue;
++        for (int b = 0; b < SDL_GAMEPAD_BUTTON_COUNT && !held; ++b)
++            held = SDL_GetGamepadButton(pad, static_cast<SDL_GamepadButton>(b));
++        for (const SDL_GamepadAxis axis : {SDL_GAMEPAD_AXIS_LEFT_TRIGGER, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER})
++            held = held || static_cast<float>(SDL_GetGamepadAxis(pad, axis)) / 32767.0f > point;
++    }
++    SDL_free(ids);
++    return held;
++}
++
+ bool face_button_held() {
+     int count = 0;
+     SDL_JoystickID *ids = SDL_GetGamepads(&count);
+@@ -283,6 +302,10 @@ void Layer::set_interactive(bool interactive) {
+     back_ = false;
+     capturing_binding_ = false;
+     captured_binding_.reset();
++    capturing_pad_ = false;
++    captured_pad_.reset();
++    pad_escape_pending_.reset();
++    pad_triggers_held_.clear();
+     escape_pending_.reset();
+     gamepad_armed_ = false;
+ }
+@@ -297,11 +320,85 @@ void Layer::begin_binding_capture() {
+ 
+ std::optional<std::uint16_t> Layer::take_captured_binding() { return std::exchange(captured_binding_, std::nullopt); }
+ 
++void Layer::begin_pad_capture() {
++    capturing_pad_ = true;
++    captured_pad_.reset();
++    pad_escape_pending_.reset();
++    escape_pending_.reset();
++    pad_quiet_ = true;
++    // A trigger already pulled is not a press.
++    pad_triggers_held_.clear();
++    const float point = settings::current().trigger;
++    int count = 0;
++    SDL_JoystickID *ids = SDL_GetGamepads(&count);
++    for (int i = 0; ids != nullptr && i < count; ++i) {
++        SDL_Gamepad *pad = SDL_GetGamepadFromID(ids[i]);
++        if (pad == nullptr) continue;
++        for (const SDL_GamepadAxis axis : {SDL_GAMEPAD_AXIS_LEFT_TRIGGER, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER})
++            if (static_cast<float>(SDL_GetGamepadAxis(pad, axis)) / 32767.0f > point)
++                pad_triggers_held_.insert({ids[i], static_cast<int>(axis)});
++    }
++    SDL_free(ids);
++}
++
++std::optional<std::uint8_t> Layer::take_captured_pad() {
++    // An Esc no pad button followed: a real key, so the capture is cancelled.
++    if (capturing_pad_ && pad_escape_pending_ && Clock::now() - *pad_escape_pending_ >= kEscapeWindow) {
++        capturing_pad_ = false;
++        pad_escape_pending_.reset();
++        captured_pad_ = static_cast<std::uint8_t>(input::PadButton::None);
++    }
++    return std::exchange(captured_pad_, std::nullopt);
++}
++
+ bool Layer::handle_event(const SDL_Event &event) {
+     const Clock::time_point now = Clock::now();
+     if (event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) last_pad_ = event.gbutton.which;
+     if (event.type == SDL_EVENT_GAMEPAD_AXIS_MOTION && std::abs(static_cast<int>(event.gaxis.value)) > 16000)
+         last_pad_ = event.gaxis.which;
++    // A pad button for the Gamepad buttons row being changed.
++    if (capturing_pad_ && interactive_) {
++        std::optional<input::PadButton> pressed;
++        switch (event.type) {
++        case SDL_EVENT_KEY_DOWN:
++            if (event.key.key == SDLK_ESCAPE && !event.key.repeat) pad_escape_pending_ = now;
++            return true;
++        case SDL_EVENT_KEY_UP: return event.key.key == SDLK_ESCAPE;
++        case SDL_EVENT_MOUSE_BUTTON_DOWN: pressed = input::PadButton::None; break;
++        case SDL_EVENT_GAMEPAD_BUTTON_DOWN: {
++            last_pad_ = event.gbutton.which;
++            const input::PadButton button = input::from_sdl(static_cast<SDL_GamepadButton>(event.gbutton.button));
++            if (button == input::PadButton::None) return true;
++            pressed = button;
++            break;
++        }
++        case SDL_EVENT_GAMEPAD_AXIS_MOTION: {
++            const auto axis = static_cast<SDL_GamepadAxis>(event.gaxis.axis);
++            if (axis != SDL_GAMEPAD_AXIS_LEFT_TRIGGER && axis != SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) return true;
++            const std::pair<std::uint32_t, int> trigger{event.gaxis.which, static_cast<int>(axis)};
++            if (static_cast<float>(event.gaxis.value) / 32767.0f <= settings::current().trigger) {
++                pad_triggers_held_.erase(trigger);
++                return true;
++            }
++            if (pad_triggers_held_.count(trigger) != 0u) return true;
++            last_pad_ = event.gaxis.which;
++            pressed = axis == SDL_GAMEPAD_AXIS_LEFT_TRIGGER ? input::PadButton::LeftTrigger
++                                                            : input::PadButton::RightTrigger;
++            break;
++        }
++        default: break;
++        }
++        if (pressed) {
++            capturing_pad_ = false;
++            pad_escape_pending_.reset();
++            captured_pad_ = static_cast<std::uint8_t>(*pressed);
++            if (*pressed != input::PadButton::None) {
++                device_ = InputDevice::Gamepad;
++                last_pad_button_ = now;
++            }
++            return true;
++        }
++    }
+     // Presses go to the binding being captured. Releases still reach ImGui,
+     // which saw the press that started the capture.
+     if (capturing_binding_ && interactive_) {
+@@ -528,6 +625,17 @@ void Layer::begin_frame() {
+     if (gamepad_armed_) io.ConfigFlags |= ImGuiConfigFlags_NavEnableGamepad;
+     else io.ConfigFlags &= ~ImGuiConfigFlags_NavEnableGamepad;
+     feed_touch_buttons();
++    // While a pad button is captured, and until it is let go, the pads say
++    // nothing: the press is the binding, not a move or a confirm.
++    if (pad_quiet_ && !capturing_pad_ && !any_pad_held()) pad_quiet_ = false;
++    if (pad_quiet_) {
++        ImVector<ImGuiInputEvent> &queue = ImGui::GetCurrentContext()->InputEventsQueue;
++        const auto pad_key = [](ImGuiKey key) { return key >= ImGuiKey_GamepadStart && key <= ImGuiKey_GamepadRStickDown; };
++        for (int i = queue.Size - 1; i >= 0; --i)
++            if (queue[i].Type == ImGuiInputEventType_Key && pad_key(queue[i].Key.Key)) queue.erase(queue.Data + i);
++        for (int key = ImGuiKey_GamepadStart; key <= ImGuiKey_GamepadRStickDown; ++key)
++            if (ImGui::IsKeyDown(static_cast<ImGuiKey>(key))) io.AddKeyAnalogEvent(static_cast<ImGuiKey>(key), false, 0.0f);
++    }
+     if (ignore_left_stick_) {
+         // The backend has queued the stick's directions for this frame:
+         // take them out, and leave the stick at rest as far as ImGui knows.
+diff --git a/host/ui/layer.hpp b/host/ui/layer.hpp
+index b8b48fd..2bce75c 100644
+--- a/host/ui/layer.hpp
++++ b/host/ui/layer.hpp
+@@ -5,7 +5,9 @@
+ #include <filesystem>
+ #include <functional>
+ #include <optional>
++#include <set>
+ #include <string>
++#include <utility>
+ 
+ union SDL_Event;
+ struct SDL_Gamepad;
+@@ -66,6 +68,17 @@ public:
+     // Once capture has ended: what was pressed, or input::kNone if cancelled.
+     std::optional<std::uint16_t> take_captured_binding();
+ 
++    // Binding a control to a pad button (the menu's Gamepad buttons rows):
++    // the next button pressed on any gamepad, or trigger pulled past Trigger
++    // point, is kept for the caller. The Guide button is not taken; Esc or a
++    // mouse button cancels. Nothing a pad does reaches the interface until
++    // the press is let go, so it neither moves nor confirms.
++    void begin_pad_capture();
++    [[nodiscard]] bool capturing_pad() const noexcept { return capturing_pad_; }
++    // Once capture has ended: the input::PadButton pressed, or 0 (None) if
++    // cancelled.
++    std::optional<std::uint8_t> take_captured_pad();
++
+     // False while a face button held since the screen opened is still down;
+     // gamepad presses count only once it is released.
+     [[nodiscard]] bool gamepad_armed() const noexcept { return gamepad_armed_; }
+@@ -153,6 +166,17 @@ private:
+     bool back_{};
+     bool capturing_binding_{};
+     std::optional<std::uint16_t> captured_binding_;
++    bool capturing_pad_{};
++    std::optional<std::uint8_t> captured_pad_;
++    // An Esc during a pad capture, kept a moment in case Steam sent it with a
++    // pad button (see Esc above).
++    std::optional<Clock::time_point> pad_escape_pending_;
++    // Triggers (gamepad, axis) already pulled when the capture began, which
++    // must be let go before they count.
++    std::set<std::pair<std::uint32_t, int>> pad_triggers_held_;
++    // The pads say nothing to the interface: during a pad capture and until
++    // every button of the one pressed is let go.
++    bool pad_quiet_{};
+     std::optional<std::filesystem::path> dropped_;
+ };
+ 
+diff --git a/host/ui/menu.cpp b/host/ui/menu.cpp
+index 17367f8..d9bddc8 100644
+--- a/host/ui/menu.cpp
++++ b/host/ui/menu.cpp
+@@ -244,6 +244,7 @@ private:
+     void frame_rate_row();
+     void audio();
+     void controls();
++    void gamepad_buttons();
+     void tilt_controls();
+     void network();
+     void network_status();
+@@ -289,6 +290,15 @@ private:
+     Confirm confirm_{Confirm::None};
+     bool confirm_opened_{};  // the confirmation was on screen last frame
+     std::optional<input::Action> binding_;  // waiting for a key for this control
++    std::optional<input::Action> pad_binding_;  // waiting for a pad button for this control
++    // A row that could not take another control's only button: which, whose,
++    // and when, to say so in the row for a moment.
++    struct PadRefusal {
++        input::Action row{input::Action::Count};
++        input::Action other{input::Action::Count};
++        double when{};
++    };
++    PadRefusal pad_refusal_;
+     bool cheat_file_open_{};       // the Cheats page shows the cheat file's cheats
+     bool focus_cheat_file_row_{};  // back from them: the row that opened them
+ };
+@@ -784,6 +794,142 @@ bool address_character(char32_t c) {
+            c == U':' || c == U'-' || c == U'[' || c == U']';
+ }
+ 
++namespace {
++
++// The kind of pad whose names the Gamepad buttons rows show: the one in the
++// player's hands, or an Xbox pad's names with none.
++input::PadKind menu_pad_kind() {
++    SDL_Gamepad *pad = Layer::get().attached() ? Layer::get().menu_gamepad() : nullptr;
++    if (pad == nullptr) return input::PadKind::Xbox;
++    const char *name = SDL_GetGamepadName(pad);
++    if (name != nullptr && std::strstr(name, "Steam Deck") != nullptr) return input::PadKind::SteamDeck;
++    switch (SDL_GetGamepadType(pad)) {
++    case SDL_GAMEPAD_TYPE_PS3:
++    case SDL_GAMEPAD_TYPE_PS4:
++    case SDL_GAMEPAD_TYPE_PS5: return input::PadKind::PlayStation;
++    case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO:
++    case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_LEFT:
++    case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT:
++    case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR: return input::PadKind::Nintendo;
++    default: return input::PadKind::Xbox;
++    }
++}
++
++// A control's name on the Controls page: the profile's for a combo or an
++// extra button, and the game's confirm and back buttons as the console says.
++std::string control_label(input::Action action) {
++    if (const ComboControl *combo = portablekit::combo_control(action)) return combo->label;
++    static constexpr input::Action kExtras[] = {input::Action::L2, input::Action::R2, input::Action::L3,
++                                                input::Action::R3};
++    for (std::size_t i = 0; i < std::size(kExtras); ++i)
++        if (action == kExtras[i] && portablekit::game().extra_labels[i] != nullptr)
++            return portablekit::game().extra_labels[i];
++    std::string label = input::info(action).label;
++    const bool cross_confirms = portablekit::game().confirm_button == 1u;
++    if (action == input::Action::Circle) label += cross_confirms ? "  (back)" : "  (confirm)";
++    if (action == input::Action::Cross) label += cross_confirms ? "  (confirm)" : "  (back)";
++    return label;
++}
++
++// Whether the page lists a pad row for `action`: the PSP's buttons, the extra
++// buttons the port reads and the combos the game names.
++bool pad_row_listed(input::Action action) {
++    if (!input::pad_bindable(action)) return false;
++    if (const std::uint32_t extra = input::extra_bit(action); extra != 0u)
++        return (portablekit::active_extra_buttons() & extra) != 0u;
++    if (input::combo_index(action) >= 0) return portablekit::combo_control(action) != nullptr;
++    return true;
++}
++
++} // namespace
++
++// Controls > Gamepad buttons: each control on any button of the pad. The
++// rows show the buttons with Confirm button and Swap shoulders and triggers
++// over them, which is what the game gets; settings.ini keeps them before.
++void Menu::gamepad_buttons() {
++    settings::Settings &s = settings::current();
++    section("Gamepad buttons");
++    Layer &layer = Layer::get();
++    const bool cross_confirms = portablekit::game().confirm_button == 1u;
++    const std::uint32_t extras = portablekit::active_extra_buttons();
++    const bool off = portablekit::env_set("NO_PAD_BUTTONS");
++    if (pad_binding_) {
++        if (const auto pressed = layer.take_captured_pad()) {
++            const auto button = static_cast<input::PadButton>(*pressed);
++            bool swap_face = s.confirm_south != cross_confirms;
++            input::PadBindings seen = input::with_switches(s.pad_buttons, swap_face, s.swap_triggers);
++            const input::PadBindResult done = input::assign_pad(seen, *pad_binding_, button, extras);
++            if (done.change == input::PadChange::Refused) {
++                pad_refusal_ = {*pad_binding_, done.other, ImGui::GetTime()};
++            } else if (done.change != input::PadChange::None) {
++                input::PadBindings kept = input::with_switches(seen, swap_face, s.swap_triggers);
++                // × and ○ traded on the bottom and right buttons are Confirm
++                // button the other way, and L and R on the triggers are Swap
++                // shoulders and triggers: the switches say so, and this menu
++                // confirms with the same button as the game.
++                if (input::face_traded(kept) && settings::overridden_by("input.confirm").empty()) {
++                    s.confirm_south = !s.confirm_south;
++                    kept = input::with_switches(kept, true, false);
++                }
++                if (input::triggers_traded(kept) && settings::overridden_by("input.swap_triggers").empty()) {
++                    s.swap_triggers = !s.swap_triggers;
++                    kept = input::with_switches(kept, false, true);
++                }
++                s.pad_buttons = kept;
++                settings::save();
++            }
++            pad_binding_.reset();
++        } else if (!layer.capturing_pad()) {
++            pad_binding_.reset();
++        }
++    }
++    const input::PadKind kind = menu_pad_kind();
++    const input::PadBindings seen =
++        input::with_switches(s.pad_buttons, s.confirm_south != cross_confirms, s.swap_triggers);
++    const RowOptions o{off, off ? "Set by " + portablekit::env_name("NO_PAD_BUTTONS") : std::string(),
++                       "Press a gamepad button to put this control on it. A button no control has is added "
++                       "(two at most); one another control has trades places with this control's. Its own button, "
++                       "or Esc, leaves it as it is; pressed again, a second button is removed."};
++    // The PSP's buttons first, then the D-pad, the extra buttons and the moves.
++    static constexpr input::Action kOrder[] = {
++        input::Action::Cross, input::Action::Circle, input::Action::Square, input::Action::Triangle,
++        input::Action::L,     input::Action::R,      input::Action::Start,  input::Action::Select,
++        input::Action::Up,    input::Action::Down,   input::Action::Left,   input::Action::Right,
++        input::Action::L2,    input::Action::R2,     input::Action::L3,     input::Action::R3};
++    const auto row = [&](input::Action action) {
++        if (!pad_row_listed(action)) return;
++        std::string value;
++        for (const input::PadButton button : seen[static_cast<std::size_t>(action)]) {
++            if (button == input::PadButton::None) continue;
++            if (!value.empty()) value += " / ";
++            value += input::pad_button_name(kind, button);
++        }
++        if (value.empty()) value = "None";
++        if (pad_binding_ == action) value = "Press a button on the gamepad";
++        else if (pad_refusal_.row == action && ImGui::GetTime() - pad_refusal_.when < 3.0)
++            value = "The only button of " + control_label(pad_refusal_.other);
++        if (value_row(control_label(action).c_str(), value, o) && !pad_binding_ && !off) {
++            pad_binding_ = action;
++            pad_refusal_ = {};
++            layer.begin_pad_capture();
++        }
++    };
++    // The keyboard rows below have the same names.
++    ImGui::PushID("gamepad buttons");
++    for (const input::Action action : kOrder) row(action);
++    for (std::size_t i = 0; i < input::kCombos; ++i) row(input::combo_action(i));
++    if (button_row("Default buttons",
++                   {off, {}, "Every control back on its usual button, Confirm button and Swap shoulders and triggers "
++                             "included."})) {
++        const settings::Settings &d = settings::defaults();
++        s.pad_buttons = d.pad_buttons;
++        if (settings::overridden_by("input.confirm").empty()) s.confirm_south = d.confirm_south;
++        if (settings::overridden_by("input.swap_triggers").empty()) s.swap_triggers = d.swap_triggers;
++        settings::save();
++    }
++    ImGui::PopID();
++}
++
+ // Only for a game that tilts (GameProfile::tilt).
+ void Menu::tilt_controls() {
+     const TiltControls *tilt = portablekit::game().tilt;
+@@ -934,16 +1080,16 @@ void Menu::controls() {
+     const bool cross_confirms = portablekit::game().confirm_button == 1u;
+     if (choice_row("Confirm button", s.confirm_south ? "Bottom (Western)" : "Right (Japanese)",
+                    options_for("input.confirm",
+-                               std::string("Which face button confirms, in the game and in this menu. The game's "
+-                                           "prompts show ") +
++                               std::string("Which face button confirms, in the game and in this menu: the bottom "
++                                           "and right buttons trade what they press. The game's prompts show ") +
+                                    (cross_confirms ? "× to confirm and ○ to go back." : "○ to confirm and × to go back.")))) {
+         s.confirm_south = !s.confirm_south;
+         settings::save();
+     }
+     if (toggle_row("Swap shoulders and triggers", s.swap_triggers,
+                    options_for("input.swap_triggers",
+-                               std::string("LT/RT (L2/R2) press the PSP's L and R, and LB/RB (L1/R1) what the "
+-                                           "triggers pressed.") +
++                               std::string("LT/RT (L2/R2) and LB/RB (L1/R1) trade what they press: with the usual "
++                                           "buttons, the triggers press the PSP's L and R.") +
+                                    (portablekit::game().button_prompts ? " The game's prompts show the triggers." : "")))) {
+         s.swap_triggers = !s.swap_triggers;
+         settings::save();
+@@ -1098,6 +1244,8 @@ void Menu::controls() {
+         }
+     }
+ 
++    gamepad_buttons();
++
+     tilt_controls();
+ 
+     for (void (*rows)() : port_controls_rows()) rows();
+@@ -1192,11 +1340,7 @@ void Menu::controls() {
+                            "Press a key or a mouse button, or turn the mouse wheel, to add it, or one it has "
+                            "already to remove it; Esc cancels. A key taken from another control leaves that one. "
+                            "A notch of the wheel is a short press."};
+-        std::string label = combo != nullptr ? combo->label : input::info(action).label;
+-        // The game's confirm and back buttons, as the console says.
+-        const bool cross_confirms = portablekit::game().confirm_button == 1u;
+-        if (action == input::Action::Circle) label += cross_confirms ? "  (back)" : "  (confirm)";
+-        if (action == input::Action::Cross) label += cross_confirms ? "  (confirm)" : "  (back)";
++        const std::string label = control_label(action);
+         if (value_row(label.c_str(), value, o) && !binding_) {
+             binding_ = action;
+             layer.begin_binding_capture();
+@@ -1249,6 +1393,7 @@ void Menu::controls() {
+         restore("input.tilt_level_limit", s.tilt_level_limit, d.tilt_level_limit);
+         restore("input.jump_button", s.jump_button, d.jump_button);
+         s.bindings = d.bindings;
++        s.pad_buttons = d.pad_buttons;
+         settings::save();
+     }
+ 
+diff --git a/host/ui/menu_look.cpp b/host/ui/menu_look.cpp
+index 6fd48b0..c3c244d 100644
+--- a/host/ui/menu_look.cpp
++++ b/host/ui/menu_look.cpp
+@@ -1321,7 +1321,7 @@ bool prompts(gpu::VulkanRenderer &renderer, float width) {
+     const float r = std::round(font() * 0.62f);
+     for (int i = 0; i < input::kPromptSettings; ++i) {
+         const auto setting = static_cast<input::PromptSetting>(i);
+-        const input::ButtonPrompts p = input::button_prompts(setting, kind, s.confirm_south, cross_confirms, false);
++        const input::ButtonPrompts p = input::button_prompts(setting, kind, s.confirm_south, cross_confirms, false, s.pad_buttons);
+         const ImVec2 min{start.x + static_cast<float>(i % 3) * (cell_w + gap),
+                          start.y + static_cast<float>(i / 3) * (cell_h + gap)};
+         const ImVec2 max{min.x + cell_w, min.y + cell_h};
+@@ -1341,6 +1341,18 @@ bool prompts(gpu::VulkanRenderer &renderer, float width) {
+                       {p.triangle, input::PromptKey::Triangle, Shape::Triangle, IM_COL32(111, 214, 160, 255)}};
+         for (const auto &shown : kShown) {
+             const ImVec2 c{gx, gy};
++            // A button the Gamepad buttons rows moved off the face buttons:
++            // its name on a key.
++            input::FaceButton face{};
++            const input::PadButton on_pad = p.pad[static_cast<std::size_t>(shown.key)];
++            if (p.style != input::PromptStyle::Psp && p.style != input::PromptStyle::Keyboard &&
++                !input::face_of(on_pad, face)) {
++                const char *name = on_pad == input::PadButton::None
++                                       ? "—"
++                                       : input::pad_button_name(input::prompt_pad_kind(p), on_pad);
++                gx += cap(draw, {gx - r, gy - r * 0.95f}, name) + px(6.0f);
++                continue;
++            }
+             switch (p.style) {
+             case input::PromptStyle::Psp:
+                 draw->AddCircleFilled(c, r, IM_COL32(58, 61, 72, 255));
+diff --git a/tests/input_tests.cpp b/tests/input_tests.cpp
+index 53d7be4..4772959 100644
+--- a/tests/input_tests.cpp
++++ b/tests/input_tests.cpp
+@@ -2,6 +2,7 @@
+ // without SDL or game data.
+ #include "input/bindings.hpp"
+ #include "input/button_prompts.hpp"
++#include "input/pad_bindings.hpp"
+ #include "input/players.hpp"
+ #include "input/stick.hpp"
+ 
+@@ -520,8 +521,256 @@ void test_players() {
+           "but moves up from player 2 like any other when player 1's goes");
+ }
+ 
++PadSlots pad_of(const PadBindings &b, Action action) { return b[static_cast<std::size_t>(action)]; }
++
++constexpr std::uint32_t kReadsL2R2R3 = kExtraL2 | kExtraR2 | kExtraR3;
++
++void test_pad_defaults() {
++    const PadBindings plain = default_pad_bindings(0u);
++    check(pad_of(plain, Action::Cross) == PadSlots{PadButton::South, PadButton::None} &&
++              pad_of(plain, Action::Circle) == PadSlots{PadButton::East, PadButton::None} &&
++              pad_of(plain, Action::Square) == PadSlots{PadButton::West, PadButton::None} &&
++              pad_of(plain, Action::Triangle) == PadSlots{PadButton::North, PadButton::None},
++          "cross on the bottom button, circle right, square left, triangle top");
++    check(pad_of(plain, Action::L) == PadSlots{PadButton::LeftShoulder, PadButton::LeftTrigger} &&
++              pad_of(plain, Action::R) == PadSlots{PadButton::RightShoulder, PadButton::RightTrigger},
++          "with no L2 and R2 read, the triggers press L and R too");
++    check(pad_of(plain, Action::L2)[0] == PadButton::None && pad_of(plain, Action::R3)[0] == PadButton::None,
++          "extra buttons nobody reads have no button");
++    const PadBindings port = default_pad_bindings(kReadsL2R2R3);
++    check(pad_of(port, Action::L) == PadSlots{PadButton::LeftShoulder, PadButton::None} &&
++              pad_of(port, Action::L2) == PadSlots{PadButton::LeftTrigger, PadButton::None} &&
++              pad_of(port, Action::R2) == PadSlots{PadButton::RightTrigger, PadButton::None} &&
++              pad_of(port, Action::R3) == PadSlots{PadButton::RightStick, PadButton::None} &&
++              pad_of(port, Action::L3)[0] == PadButton::None,
++          "a port reading L2, R2 and R3 has them on the triggers and the right stick");
++    check(pad_of(port, Action::Start)[0] == PadButton::Start && pad_of(port, Action::Select)[0] == PadButton::Back &&
++              pad_of(port, Action::Up)[0] == PadButton::DPadUp && pad_of(port, Action::Right)[0] == PadButton::DPadRight,
++          "START, SELECT and the D-pad where they are");
++    check(pad_of(port, combo_action(0))[0] == PadButton::None, "combos have no button");
++    check(!pad_bindable(Action::StickUp) && !pad_bindable(Action::CameraLeft) && !pad_bindable(Action::Jump) &&
++              pad_bindable(Action::R3) && pad_bindable(combo_action(5)) && pad_essential(Action::Select) &&
++              !pad_essential(Action::L2) && !pad_essential(combo_action(0)),
++          "the sticks stay the sticks; the PSP's buttons always keep one");
++}
++
++void test_pad_read() {
++    const PadBindings port = default_pad_bindings(kReadsL2R2R3);
++    const auto held = [](std::initializer_list<PadButton> buttons) {
++        std::uint32_t set = 0u;
++        for (const PadButton b : buttons) set |= pad_bit(b);
++        return set;
++    };
++    PadInput in = read_pad(port, held({PadButton::South, PadButton::North, PadButton::DPadLeft, PadButton::Back}));
++    check(in.buttons == (0x4000u | 0x1000u | 0x0080u | 0x0001u) && in.extra == 0u && in.combos == 0u,
++          "face buttons, D-pad and Back press the PSP's");
++    in = read_pad(port, held({PadButton::LeftTrigger, PadButton::RightStick, PadButton::LeftShoulder}));
++    check(in.buttons == 0x0100u && in.extra == (kExtraL2 | kExtraR3), "the triggers are L2 and R2 for such a port");
++    in = read_pad(default_pad_bindings(0u), held({PadButton::RightTrigger}));
++    check(in.buttons == 0x0200u && in.extra == 0u, "and R for any other");
++    check(read_pad(port, held({PadButton::Misc, PadButton::RightPaddle1})).buttons == 0u, "free buttons press nothing");
++    PadBindings moved = port;
++    moved[static_cast<std::size_t>(combo_action(0))] = {PadButton::RightPaddle1, PadButton::None};
++    moved[static_cast<std::size_t>(Action::Cross)] = {PadButton::South, PadButton::LeftPaddle1};
++    in = read_pad(moved, held({PadButton::RightPaddle1}));
++    check(in.combos == 1u && in.buttons == 0u, "a paddle can press a combo");
++    check(read_pad(moved, held({PadButton::LeftPaddle1})).buttons == 0x4000u, "and be a second cross");
++
++    // The switches trade what two pairs do.
++    check(switched(PadButton::South, true, false) == PadButton::East &&
++              switched(PadButton::East, true, false) == PadButton::South &&
++              switched(PadButton::West, true, true) == PadButton::West &&
++              switched(PadButton::LeftShoulder, false, true) == PadButton::LeftTrigger &&
++              switched(PadButton::RightTrigger, false, true) == PadButton::RightShoulder &&
++              switched(PadButton::LeftShoulder, true, false) == PadButton::LeftShoulder,
++          "Confirm button trades bottom and right, Swap shoulders and triggers the shoulders and triggers");
++    check(switched_set(held({PadButton::South, PadButton::LeftTrigger}), true, true) ==
++              held({PadButton::East, PadButton::LeftShoulder}),
++          "a held set is switched the same way");
++    check(with_switches(with_switches(port, true, true), true, true) == port, "switching twice gives the table back");
++    const PadBindings seen = with_switches(port, true, false);
++    check(pad_of(seen, Action::Cross)[0] == PadButton::East && pad_of(seen, Action::Circle)[0] == PadButton::South,
++          "with Confirm on the other side cross is on the right");
++}
++
++void test_pad_names() {
++    for (std::size_t i = 1; i < kPadButtons; ++i) {
++        const auto b = static_cast<PadButton>(i);
++        if (pad_button_from_key(pad_button_key(b)) != b) check(false, "every pad button's name round-trips");
++    }
++    check(pad_button_from_key("left trigger") == PadButton::LeftTrigger &&
++              pad_button_from_key("  D-PAD UP ") == PadButton::DPadUp,
++          "pad button names ignore case and spaces round them");
++    check(pad_button_from_key("Guide") == PadButton::None && pad_button_from_key("") == PadButton::None,
++          "unknown pad buttons are refused");
++    check(format_pad({PadButton::South, PadButton::RightPaddle1}) == "South / Right Paddle 1" &&
++              format_pad({PadButton::None, PadButton::None}).empty(),
++          "rows are written as the keyboard's are");
++    PadSlots slots{PadButton::North, PadButton::None};
++    check(parse_pad("East / Left Paddle 2", slots) && slots == PadSlots{PadButton::East, PadButton::LeftPaddle2},
++          "two buttons are read back");
++    check(parse_pad("", slots) && slots == PadSlots{}, "an empty row is no button");
++    slots = {PadButton::North, PadButton::None};
++    check(!parse_pad("East / Nonsense", slots) && slots == PadSlots{PadButton::North, PadButton::None} &&
++              !parse_pad("South / East / West", slots),
++          "an unknown name or a third button leaves the row alone");
++    check(std::string(pad_button_name(PadKind::Xbox, PadButton::South)) == "A" &&
++              std::string(pad_button_name(PadKind::Nintendo, PadButton::South)) == "B" &&
++              std::string(pad_button_name(PadKind::PlayStation, PadButton::South)) == "\xC3\x97" &&
++              std::string(pad_button_name(PadKind::SteamDeck, PadButton::LeftTrigger)) == "L2" &&
++              std::string(pad_button_name(PadKind::Nintendo, PadButton::RightTrigger)) == "ZR" &&
++              std::string(pad_button_name(PadKind::SteamDeck, PadButton::LeftPaddle1)) == "L4" &&
++              std::string(pad_button_name(PadKind::Xbox, PadButton::RightPaddle1)) == "P1" &&
++              std::string(pad_button_name(PadKind::None, PadButton::LeftShoulder)) == "LB",
++          "each pad's names for its buttons");
++}
++
++void test_pad_saved() {
++    const PadBindings defaults = default_pad_bindings(kReadsL2R2R3);
++    PadBindings b = defaults;
++    std::array<bool, kActions> saved{};
++    // The file put cross on the right button and nothing else.
++    b[static_cast<std::size_t>(Action::Cross)] = {PadButton::East, PadButton::None};
++    saved[static_cast<std::size_t>(Action::Cross)] = true;
++    keep_saved_pad(b, saved, defaults);
++    check(pad_of(b, Action::Circle)[0] == PadButton::None, "a default loses the button a saved row has");
++    // But circle is one of the PSP's: it gets its own back where it is
++    // free, which East is not.
++    check(pad_of(b, Action::Cross)[0] == PadButton::East, "the saved row keeps its button");
++    b = defaults;
++    saved = {};
++    b[static_cast<std::size_t>(Action::Cross)] = {PadButton::East, PadButton::None};
++    b[static_cast<std::size_t>(Action::Circle)] = {PadButton::East, PadButton::None};
++    saved[static_cast<std::size_t>(Action::Cross)] = saved[static_cast<std::size_t>(Action::Circle)] = true;
++    keep_saved_pad(b, saved, defaults);
++    check(pad_of(b, Action::Circle)[0] == PadButton::East && pad_of(b, Action::Cross)[0] == PadButton::South,
++          "a button the file gave two rows stays with the first control; cross gets its own back");
++    b = defaults;
++    saved = {};
++    b[static_cast<std::size_t>(Action::Start)] = {};
++    saved[static_cast<std::size_t>(Action::Start)] = true;
++    keep_saved_pad(b, saved, defaults);
++    check(pad_of(b, Action::Start)[0] == PadButton::Start, "START with no button gets its own back");
++}
++
++void test_pad_assign() {
++    const std::uint32_t reads = kReadsL2R2R3;
++    PadBindings b = default_pad_bindings(reads);
++    // A button another control has: the two trade.
++    PadBindResult done = assign_pad(b, Action::Cross, PadButton::East, reads);
++    check(done.change == PadChange::Swapped && done.other == Action::Circle &&
++              pad_of(b, Action::Cross)[0] == PadButton::East && pad_of(b, Action::Circle)[0] == PadButton::South,
++          "cross on the right button puts circle on the bottom one, in one step");
++    // A free button is added.
++    done = assign_pad(b, Action::Cross, PadButton::RightPaddle1, reads);
++    check(done.change == PadChange::Added &&
++              pad_of(b, Action::Cross) == PadSlots{PadButton::East, PadButton::RightPaddle1},
++          "a paddle becomes a second cross");
++    // A third replaces the second.
++    done = assign_pad(b, Action::Cross, PadButton::LeftPaddle1, reads);
++    check(done.change == PadChange::Added &&
++              pad_of(b, Action::Cross) == PadSlots{PadButton::East, PadButton::LeftPaddle1},
++          "a third button replaces the second");
++    // Its own second button again: removed. Its only one: as it was.
++    done = assign_pad(b, Action::Cross, PadButton::LeftPaddle1, reads);
++    check(done.change == PadChange::Removed && pad_of(b, Action::Cross) == PadSlots{PadButton::East, PadButton::None},
++          "the second button pressed again is removed");
++    done = assign_pad(b, Action::Cross, PadButton::East, reads);
++    check(done.change == PadChange::None && pad_of(b, Action::Cross)[0] == PadButton::East,
++          "the only button pressed again leaves the row as it was");
++    // A row with none cannot take a PSP control's only button...
++    const std::size_t dodge = static_cast<std::size_t>(combo_action(0));
++    done = assign_pad(b, combo_action(0), PadButton::Start, reads);
++    check(done.change == PadChange::Refused && done.other == Action::Start && b[dodge][0] == PadButton::None &&
++              pad_of(b, Action::Start)[0] == PadButton::Start,
++          "a move cannot take START's only button");
++    // ...but takes an extra button's.
++    done = assign_pad(b, combo_action(0), PadButton::RightStick, reads);
++    check(done.change == PadChange::Taken && done.other == Action::R3 && b[dodge][0] == PadButton::RightStick &&
++              pad_of(b, Action::R3)[0] == PadButton::None,
++          "a move can take R3's button, leaving R3 with none");
++    // A button only an unread extra has is free.
++    b[static_cast<std::size_t>(Action::L3)] = {PadButton::LeftStick, PadButton::None};
++    done = assign_pad(b, Action::Square, PadButton::LeftStick, reads);
++    check(done.change == PadChange::Added && pad_of(b, Action::L3)[0] == PadButton::None &&
++              pad_of(b, Action::Square) == PadSlots{PadButton::West, PadButton::LeftStick},
++          "a button on an extra the port does not read counts as free");
++    // A PSP control with two can give one up.
++    done = assign_pad(b, combo_action(1), PadButton::LeftStick, reads);
++    check(done.change == PadChange::Taken && done.other == Action::Square &&
++              pad_of(b, Action::Square) == PadSlots{PadButton::West, PadButton::None},
++          "a move can take a PSP control's second button");
++    check(assign_pad(b, Action::StickUp, PadButton::North, reads).change == PadChange::None &&
++              assign_pad(b, Action::Cross, PadButton::None, reads).change == PadChange::None,
++          "the sticks and no button change nothing");
++
++    // The switches follow the rows: cross and circle traded in the table as
++    // settings.ini keeps it is Confirm button the other way.
++    PadBindings kept = default_pad_bindings(reads);
++    (void)assign_pad(kept, Action::Cross, PadButton::East, reads);
++    check(face_traded(kept) && with_switches(kept, true, false) == default_pad_bindings(reads),
++          "cross and circle traded are Confirm button turned");
++    kept = default_pad_bindings(reads);
++    (void)assign_pad(kept, Action::L, PadButton::LeftTrigger, reads);
++    check(!triggers_traded(kept), "L alone on the trigger is not the switch");
++    (void)assign_pad(kept, Action::R, PadButton::RightTrigger, reads);
++    check(triggers_traded(kept) && with_switches(kept, false, true) == default_pad_bindings(reads),
++          "L and R on the triggers are Swap shoulders and triggers");
++    check(!face_traded(default_pad_bindings(reads)) && !triggers_traded(default_pad_bindings(0u)),
++          "the usual table is neither");
++}
++
++void test_pad_prompts() {
++    PadBindings b = default_pad_bindings(kReadsL2R2R3);
++    ButtonPrompts p = button_prompts(PromptSetting::Xbox, PadKind::Xbox, true, true, false, b);
++    check(p.pad[static_cast<std::size_t>(PromptKey::Cross)] == PadButton::South &&
++              p.pad[static_cast<std::size_t>(PromptKey::Start)] == PadButton::Start &&
++              p.extras[static_cast<std::size_t>(PromptExtra::L2)] == PadButton::LeftTrigger &&
++              p.extras[static_cast<std::size_t>(PromptExtra::L3)] == PadButton::None,
++          "the prompts know where each button is");
++    const ButtonPrompts usual = button_prompts(PromptSetting::Xbox, PadKind::Xbox, true, true, false);
++    check(p.pad == usual.pad && p.cross == usual.cross && p.circle == usual.circle &&
++              p.l_r_on_triggers == usual.l_r_on_triggers,
++          "the usual layout gives the usual prompts");
++    (void)assign_pad(b, Action::Cross, PadButton::RightShoulder, kReadsL2R2R3);
++    (void)assign_pad(b, Action::Start, PadButton::RightPaddle1, kReadsL2R2R3);
++    check(button_prompts(PromptSetting::Xbox, PadKind::Xbox, true, true, false, b)
++                  .pad[static_cast<std::size_t>(PromptKey::Start)] == PadButton::Start,
++          "a second button leaves the prompt on the first");
++    (void)assign_pad(b, Action::Start, PadButton::Start, kReadsL2R2R3);
++    p = button_prompts(PromptSetting::Xbox, PadKind::Xbox, true, true, false, b);
++    check(p.pad[static_cast<std::size_t>(PromptKey::Cross)] == PadButton::RightShoulder &&
++              p.pad[static_cast<std::size_t>(PromptKey::R)] == PadButton::South && p.cross == FaceButton::South &&
++              p.pad[static_cast<std::size_t>(PromptKey::Start)] == PadButton::RightPaddle1,
++          "cross on RB and R on A, START on a paddle");
++    p = button_prompts(PromptSetting::Xbox, PadKind::Xbox, false, true, true, b);
++    check(p.pad[static_cast<std::size_t>(PromptKey::Cross)] == PadButton::RightTrigger &&
++              p.pad[static_cast<std::size_t>(PromptKey::R)] == PadButton::East &&
++              p.extras[static_cast<std::size_t>(PromptExtra::R2)] == PadButton::RightShoulder,
++          "the switches move them on");
++    b = default_pad_bindings(kReadsL2R2R3);
++    (void)assign_pad(b, Action::L, PadButton::LeftTrigger, kReadsL2R2R3);
++    (void)assign_pad(b, Action::R, PadButton::RightTrigger, kReadsL2R2R3);
++    check(button_prompts(PromptSetting::PlayStation, PadKind::None, true, true, false, b).l_r_on_triggers,
++          "L and R moved to the triggers by the rows show as the triggers");
++    FaceButton face{};
++    check(face_of(PadButton::West, face) && face == FaceButton::West && !face_of(PadButton::Start, face) &&
++              dpad_direction(PadButton::DPadLeft) == 2 && dpad_direction(PadButton::South) == -1,
++          "face buttons and D-pad directions are known");
++    check(prompt_pad_kind(button_prompts(PromptSetting::Automatic, PadKind::SteamDeck, true, true, false)) ==
++                  PadKind::SteamDeck &&
++              prompt_pad_kind(button_prompts(PromptSetting::Psp, PadKind::Xbox, true, true, false)) == PadKind::None,
++          "a style says whose names it shows");
++}
++
+ int main() {
+     test_players();
++    test_pad_defaults();
++    test_pad_read();
++    test_pad_names();
++    test_pad_saved();
++    test_pad_assign();
++    test_pad_prompts();
+     test_button_prompts();
+     test_keep_saved();
+     test_names();
+diff --git a/tests/settings_defaults_tests.cpp b/tests/settings_defaults_tests.cpp
+index 8a2160c..f813c7c 100644
+--- a/tests/settings_defaults_tests.cpp
++++ b/tests/settings_defaults_tests.cpp
+@@ -1,4 +1,5 @@
+ // Which defaults each platform starts from; no settings.ini is read.
++#include "profile.hpp"
+ #include "settings/settings.hpp"
+ 
+ #include <iostream>
+@@ -49,12 +50,24 @@ void test_this_build() {
+           "defaults() is this platform's set");
+ }
+ 
++void test_pad_buttons() {
++    namespace input = portablekit::input;
++    const Settings desktop = defaults_for(Platform::Desktop);
++    check(desktop.pad_buttons == input::default_pad_bindings(portablekit::active_extra_buttons()),
++          "the Gamepad buttons start on the pad's usual layout for the extra buttons the game reads");
++    check(desktop.pad_buttons[static_cast<std::size_t>(input::Action::Cross)][0] == input::PadButton::South &&
++              desktop.pad_buttons[static_cast<std::size_t>(input::Action::Start)][0] == input::PadButton::Start,
++          "cross on the bottom face button, START on Start");
++    check(defaults_for(Platform::Android).pad_buttons == desktop.pad_buttons, "every platform starts the same");
++}
++
+ } // namespace
+ 
+ int main() {
+     test_desktop_is_the_declared_defaults();
+     test_android();
+     test_this_build();
++    test_pad_buttons();
+     if (failures != 0) {
+         std::cerr << failures << " failure(s)\n";
+         return 1;
+-- 
+2.53.0.windows.1
+

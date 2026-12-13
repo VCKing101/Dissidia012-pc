@@ -498,18 +498,65 @@ void plain_button(Canvas &canvas, const input::ButtonPrompts &prompts, Psp butto
     draw_face(canvas, face(prompts, button), {(x0 + x1) / 2.0f * S, (y0 + y1) / 2.0f * S}, r * S, true);
 }
 
-// The names, in a style, of the buttons that press the PSP's L and R: the
-// shoulders, or the triggers with Swap shoulders and triggers.
-std::string_view shoulder(const input::ButtonPrompts &prompts, bool right) {
-    const bool numbered = prompts.style == input::PromptStyle::PlayStation || prompts.numbered_shoulders;
-    if (prompts.l_r_on_triggers) {
-        if (prompts.style == input::PromptStyle::Nintendo) return right ? "ZR" : "ZL";
-        if (numbered) return right ? "R2" : "L2";
-        return right ? "RT" : "LT";
+// A pad button the style names with a word on a key: a shoulder, a
+// trigger, a stick click, a paddle, the touchpad or the misc button.
+bool named_on_key(input::PadButton button) {
+    input::FaceButton face{};
+    return button != input::PadButton::None && !input::face_of(button, face) && input::dpad_direction(button) < 0 &&
+           button != input::PadButton::Start && button != input::PadButton::Back;
+}
+
+// That word, in capitals: what the style calls the button.
+std::string pad_word(const input::ButtonPrompts &prompts, input::PadButton button) {
+    std::string word;
+    for (const char *c = input::pad_button_name(input::prompt_pad_kind(prompts), button); *c != 0; ++c) {
+        const char upper = *c >= 'a' && *c <= 'z' ? static_cast<char>(*c - 'a' + 'A') : *c;
+        if (glyph(upper) != nullptr) word += upper;
     }
-    if (prompts.style == input::PromptStyle::Nintendo) return right ? "R" : "L";
-    if (numbered) return right ? "R1" : "L1";
-    return right ? "RB" : "LB";
+    return word.empty() ? "?" : word;
+}
+
+// The pad button that presses the PSP's `key`.
+input::PadButton pad_at(const input::ButtonPrompts &prompts, input::PromptKey key) {
+    return prompts.pad[static_cast<std::size_t>(key)];
+}
+
+// The names, in a style, of the buttons that press the PSP's L and R: the
+// shoulders, or the triggers with Swap shoulders and triggers, or where the
+// Gamepad buttons rows put them.
+std::string shoulder(const input::ButtonPrompts &prompts, bool right) {
+    return pad_word(prompts, pad_at(prompts, right ? input::PromptKey::R : input::PromptKey::L));
+}
+
+// What a key shows: its name, an arrow, or a mouse; for a pad button moved
+// by the Gamepad buttons rows, also a face button or Start or Back.
+struct KeyCap {
+    enum class Kind { None, Word, Arrow, Mouse, Face, Menu } kind = Kind::None;
+    std::string word;  // Word: capitals, digits and the signs glyph() draws
+    int arrow = 0;     // Arrow: 0 up, 1 right, 2 down, 3 left
+    int mouse = 0;     // Mouse: 1 left, 2 middle, 3 right; 6 the wheel up, 7 down
+    input::FaceButton face{};  // Face
+    bool start{};              // Menu: Start, or Back
+};
+
+// What a key shows for a pad button.
+KeyCap pad_cap(const input::ButtonPrompts &prompts, input::PadButton button) {
+    KeyCap cap;
+    if (button == input::PadButton::None) return cap;
+    if (input::face_of(button, cap.face)) {
+        cap.kind = KeyCap::Kind::Face;
+    } else if (const int direction = input::dpad_direction(button); direction >= 0) {
+        static constexpr int kClockwise[] = {0, 2, 3, 1};  // up, down, left, right as drawn
+        cap.kind = KeyCap::Kind::Arrow;
+        cap.arrow = kClockwise[direction];
+    } else if (button == input::PadButton::Start || button == input::PadButton::Back) {
+        cap.kind = KeyCap::Kind::Menu;
+        cap.start = button == input::PadButton::Start;
+    } else {
+        cap.kind = KeyCap::Kind::Word;
+        cap.word = pad_word(prompts, button);
+    }
+    return cap;
 }
 
 // The game's silver L/R key (a box of its pixels) drawn again, blank.
@@ -570,27 +617,45 @@ void plus_minus(Canvas &canvas, Point c, float size, bool plus, Colour colour) {
     strokes(canvas, bars, r, colour);
 }
 
+// A pad's Start (Menu, Options, +) or Back (View, Share, −) button centred
+// on `c` (pixels) for a pill `h` pixels tall.
+void start_back_icon(Canvas &canvas, const input::ButtonPrompts &prompts, Point c, float h, float max_width,
+                     bool start, Colour colour) {
+    switch (prompts.style) {
+    case input::PromptStyle::PlayStation: {
+        TextStyle style{colour};
+        style.weight = 0.2f;
+        text(canvas, start ? "OPTIONS" : "SHARE", c, 0.42f * h, max_width, style);
+        break;
+    }
+    case input::PromptStyle::Nintendo: plus_minus(canvas, c, 0.5f * h, start, colour); break;
+    default:
+        if (start) menu_icon(canvas, c, h, colour);
+        else view_icon(canvas, c, h, colour);
+        break;
+    }
+}
+
+KeyCap cap_for(const input::ButtonPrompts &prompts, input::PromptKey key);
+void key_content(Canvas &canvas, const input::ButtonPrompts &prompts, const KeyCap &cap, Psp button, Point c,
+                 float height, float max_width, const TextStyle &style);
+
 // The game's dark SELECT or START pill (a box of its pixels), drawn again
-// with the style's button.
+// with the style's button, or the one the Gamepad buttons rows put there.
 void pill(Canvas &canvas, const input::ButtonPrompts &prompts, float x0, float y0, float x1, float y1, bool start) {
     canvas.clear(x0, y0, x1, y1);
     const float w = x1 - x0, h = y1 - y0;
     const Point c{(x0 + x1) / 2.0f * S, (y0 + y1) / 2.0f * S};
     box(canvas, c, (w / 2.0f - 0.5f) * S, (h / 2.0f - 0.5f) * S, (h - 1.0f) / 2.0f * S, rgb(255, 255, 255, 0x45));
     box(canvas, c, (w / 2.0f - 1.3f) * S, (h / 2.0f - 1.3f) * S, (h - 2.6f) / 2.0f * S, kPill);
-    switch (prompts.style) {
-    case input::PromptStyle::PlayStation: {
-        TextStyle style{kInk};
-        style.weight = 0.2f;
-        text(canvas, start ? "OPTIONS" : "SHARE", c, 0.42f * h * S, (w - 5.0f) * S, style);
-        break;
+    const KeyCap cap = cap_for(prompts, start ? input::PromptKey::Start : input::PromptKey::Select);
+    if (cap.kind == KeyCap::Kind::Menu) {
+        start_back_icon(canvas, prompts, c, h * S, (w - 5.0f) * S, cap.start, kInk);
+        return;
     }
-    case input::PromptStyle::Nintendo: plus_minus(canvas, c, 0.5f * h * S, start, kInk); break;
-    default:
-        if (start) menu_icon(canvas, c, h * S, kInk);
-        else view_icon(canvas, c, h * S, kInk);
-        break;
-    }
+    TextStyle style{kInk};
+    style.weight = 0.2f;
+    key_content(canvas, prompts, cap, Psp::Cross, c, 0.46f * h * S, (w - 6.0f) * S, style);
 }
 
 // MANUAL START: the START on the badge's silver key replaced by the style's
@@ -605,6 +670,13 @@ void fill_manual_face(std::vector<std::uint32_t> &native, std::uint32_t width) {
 
 void manual_badge(Canvas &canvas, const input::ButtonPrompts &prompts) {
     const Point c{39.0f * S, 12.0f * S};
+    const KeyCap cap = cap_for(prompts, input::PromptKey::Start);
+    if (cap.kind != KeyCap::Kind::Menu || !cap.start) {
+        TextStyle style{kKeyInk};
+        style.weight = 0.2f;
+        key_content(canvas, prompts, cap, Psp::Cross, c, 6.0f * S, 33.0f * S, style);
+        return;
+    }
     switch (prompts.style) {
     case input::PromptStyle::PlayStation: {
         TextStyle style{kKeyInk};
@@ -657,14 +729,6 @@ void shoulder_letters(Canvas &canvas, const std::uint32_t *native, std::uint32_t
 // Each of the PSP's buttons shows the key or mouse button bound to it first
 // (input::ButtonPrompts::keys) on the game's own silver key, the one its L
 // and R already have.
-
-// What a key shows: its name, an arrow, or a mouse.
-struct KeyCap {
-    enum class Kind { None, Word, Arrow, Mouse } kind = Kind::None;
-    std::string word;  // Word: capitals, digits and the signs glyph() draws
-    int arrow = 0;     // Arrow: 0 up, 1 right, 2 down, 3 left
-    int mouse = 0;     // Mouse: 1 left, 2 middle, 3 right; 6 the wheel up, 7 down
-};
 
 KeyCap key_cap(input::Binding binding) {
     KeyCap cap;
@@ -773,9 +837,16 @@ void mouse_icon(Canvas &canvas, Point c, float h, int button, Colour colour) {
 
 // What a key shows, centred on `c` (pixels) in a space `height` tall and
 // `max_width` wide. Nothing bound: the PSP's own symbol.
-void key_content(Canvas &canvas, const KeyCap &cap, Psp button, Point c, float height, float max_width,
-                 const TextStyle &style) {
+void key_content(Canvas &canvas, const input::ButtonPrompts &prompts, const KeyCap &cap, Psp button, Point c,
+                 float height, float max_width, const TextStyle &style) {
     switch (cap.kind) {
+    case KeyCap::Kind::Face: {
+        input::ButtonPrompts at = prompts;  // the style's symbol for that face button
+        at.cross = cap.face;
+        draw_face(canvas, face(at, Psp::Cross), c, 0.7f * height, style.outline > 0.0f);
+        return;
+    }
+    case KeyCap::Kind::Menu: start_back_icon(canvas, prompts, c, 1.6f * height, max_width, cap.start, style.fill); return;
     case KeyCap::Kind::Word: text(canvas, cap.word, c, height, max_width, style, 0.8f); return;
     case KeyCap::Kind::Arrow: {
         const float radius = style.weight * height / 2.0f;
@@ -786,6 +857,14 @@ void key_content(Canvas &canvas, const KeyCap &cap, Psp button, Point c, float h
     case KeyCap::Kind::Mouse: mouse_icon(canvas, c, 1.25f * height, cap.mouse, style.fill); return;
     case KeyCap::Kind::None: draw_face(canvas, {0, button, style.fill}, c, 0.6f * height, style.outline > 0.0f); return;
     }
+}
+
+// What `key` shows: the key bound to it in the keyboard style, the pad
+// button that presses it in a pad's.
+KeyCap key_for(const input::ButtonPrompts &prompts, input::PromptKey key);
+KeyCap cap_for(const input::ButtonPrompts &prompts, input::PromptKey key) {
+    if (prompts.style == input::PromptStyle::Keyboard) return key_for(prompts, key);
+    return pad_cap(prompts, pad_at(prompts, key));
 }
 
 // The key bound to `key`; with none, the PSP's name for it (the face
@@ -824,7 +903,7 @@ void key_in_box(Canvas &canvas, const input::ButtonPrompts &prompts, input::Prom
     const Point c{(x0 + x1) / 2.0f * S, ((y0 + y1) / 2.0f - 0.1f * h / 7.0f) * S};
     TextStyle style{kKeyInk};
     style.weight = 0.17f;
-    key_content(canvas, key_for(prompts, key), shape, c, (0.54f * h) * S, (w - 4.4f) * S, style);
+    key_content(canvas, prompts, cap_for(prompts, key), shape, c, (0.54f * h) * S, (w - 4.4f) * S, style);
 }
 
 // A round button (its centre in the game's pixels) as a key `hw` by `hh`
@@ -853,8 +932,8 @@ void key_pill(Canvas &canvas, const input::ButtonPrompts &prompts, float x0, flo
     box(canvas, c, (w / 2.0f - 1.3f) * S, (h / 2.0f - 1.3f) * S, (h - 2.6f) / 2.0f * S, kPill);
     TextStyle style{kInk};
     style.weight = 0.2f;
-    key_content(canvas, key_for(prompts, start ? input::PromptKey::Start : input::PromptKey::Select), Psp::Cross, c,
-                0.46f * h * S, (w - 6.0f) * S, style);
+    key_content(canvas, prompts, cap_for(prompts, start ? input::PromptKey::Start : input::PromptKey::Select),
+                Psp::Cross, c, 0.46f * h * S, (w - 6.0f) * S, style);
 }
 
 // The game's L or R letters (a box of its pixels) as the key bound to them,
@@ -868,9 +947,51 @@ void key_letters(Canvas &canvas, const input::ButtonPrompts &prompts, const std:
     style.weight = 0.16f;
     style.outline = 0.3f * S;
     style.outline_colour = rgb(0x10, 0x0C, 0x30, 160);
-    key_content(canvas, key_for(prompts, right ? input::PromptKey::R : input::PromptKey::L), Psp::Cross,
+    key_content(canvas, prompts, cap_for(prompts, right ? input::PromptKey::R : input::PromptKey::L), Psp::Cross,
                 {(static_cast<float>(x0) + w / 2.0f) * S, (static_cast<float>(y0) + h / 2.0f) * S}, (h - 2.6f) * S,
                 (w - 1.4f) * S, style);
+}
+
+// --- A pad's buttons moved (the Gamepad buttons rows) ------------------------------
+//
+// A PSP button on one of the pad's face buttons is drawn as before. On any
+// other button it is drawn as the keyboard style draws a key, in the same
+// place: a silver key with the button's name, an arrow for the D-pad, or
+// Start's or Back's symbol.
+
+bool on_face(const input::ButtonPrompts &prompts, Psp button) {
+    input::FaceButton face{};
+    return input::face_of(pad_at(prompts, prompt_key(button)), face);
+}
+
+// A round button: `r` its face's radius; hw, hh and reach the key's, as in draw_keys.
+void face_slot(Canvas &canvas, const input::ButtonPrompts &prompts, Psp button, Point centre, float r, Point key_centre,
+               float hw, float hh, float reach) {
+    if (on_face(prompts, button)) round_button(canvas, prompts, button, centre, r);
+    else round_key(canvas, prompts, button, key_centre, hw, hh, reach);
+}
+
+// A symbol on its own (a box of the game's pixels).
+void plain_slot(Canvas &canvas, const input::ButtonPrompts &prompts, Psp button, float x0, float y0, float x1,
+                float y1) {
+    if (on_face(prompts, button)) plain_button(canvas, prompts, button, x0, y0, x1, y1);
+    else plain_key(canvas, prompts, button, x0, y0, x1, y1);
+}
+
+// The silver L or R key (a box of the game's pixels).
+void shoulder_slot(Canvas &canvas, const input::ButtonPrompts &prompts, bool right, float x0, float y0, float x1,
+                   float y1) {
+    const input::PromptKey key = right ? input::PromptKey::R : input::PromptKey::L;
+    if (named_on_key(pad_at(prompts, key))) silver_key(canvas, x0, y0, x1, y1, shoulder(prompts, right));
+    else key_in_box(canvas, prompts, key, Psp::Cross, x0, y0, x1, y1);
+}
+
+// Plain L or R letters (a box of the game's pixels).
+void letters_slot(Canvas &canvas, const input::ButtonPrompts &prompts, const std::uint32_t *native,
+                  std::uint32_t width, int x0, int y0, int x1, int y1, bool right) {
+    if (named_on_key(pad_at(prompts, right ? input::PromptKey::R : input::PromptKey::L)))
+        shoulder_letters(canvas, native, width, x0, y0, x1, y1, shoulder(prompts, right));
+    else key_letters(canvas, prompts, native, width, x0, y0, x1, y1, right);
 }
 
 // Every sheet in the keyboard style.
@@ -909,8 +1030,8 @@ bool draw_keys(std::size_t index, Canvas &canvas, const input::ButtonPrompts &pr
     case kManual: {
         TextStyle style{kKeyInk};
         style.weight = 0.2f;
-        key_content(canvas, key_for(prompts, input::PromptKey::Start), Psp::Cross, {39.0f * S, 12.0f * S}, 6.0f * S,
-                    33.0f * S, style);
+        key_content(canvas, prompts, cap_for(prompts, input::PromptKey::Start), Psp::Cross, {39.0f * S, 12.0f * S},
+                    6.0f * S, 33.0f * S, style);
         break;
     }
     case kLetters:
@@ -967,6 +1088,12 @@ portablekit::input::ButtonPrompts current_button_prompts() {
     return g_last_prompts;
 }
 
+std::string prompt_button_name(const input::ButtonPrompts &prompts, input::PadButton button) {
+    if (button == input::PadButton::None) return "?";
+    const input::PadKind kind = input::prompt_pad_kind(prompts);
+    return input::pad_button_name(kind == input::PadKind::None ? input::PadKind::PlayStation : kind, button);
+}
+
 bool draw_button_prompts(std::size_t index, const std::uint32_t *pixels, std::uint32_t width, std::uint32_t height,
                          const portablekit::TextureEditContext &context, std::vector<std::uint32_t> &out,
                          std::uint32_t &out_width, std::uint32_t &out_height) {
@@ -985,49 +1112,51 @@ bool draw_button_prompts(std::size_t index, const std::uint32_t *pixels, std::ui
     Canvas canvas(out_width, out_height, out);
     if (prompts.style == input::PromptStyle::Keyboard) return draw_keys(index, canvas, prompts, pixels, width);
     // Nintendo's shoulders are L and R already; its triggers are not.
-    const bool plain_l_r = prompts.style == input::PromptStyle::Nintendo && !prompts.l_r_on_triggers;
+    const bool plain_l_r = prompts.style == input::PromptStyle::Nintendo &&
+                           pad_at(prompts, input::PromptKey::L) == input::PadButton::LeftShoulder &&
+                           pad_at(prompts, input::PromptKey::R) == input::PadButton::RightShoulder;
     switch (index) {
     case kGeneral:
-        round_button(canvas, prompts, Psp::Triangle, {63.0f, 117.0f}, 4.7f);
-        round_button(canvas, prompts, Psp::Circle, {81.0f, 117.0f}, 4.7f);
-        round_button(canvas, prompts, Psp::Square, {99.0f, 117.0f}, 4.7f);
-        round_button(canvas, prompts, Psp::Cross, {117.0f, 117.0f}, 4.7f);
+        face_slot(canvas, prompts, Psp::Triangle, {63.0f, 117.0f}, 4.7f, {63.0f, 118.0f}, 9.0f, 7.0f, 9.0f);
+        face_slot(canvas, prompts, Psp::Circle, {81.0f, 117.0f}, 4.7f, {81.0f, 118.0f}, 9.0f, 7.0f, 9.0f);
+        face_slot(canvas, prompts, Psp::Square, {99.0f, 117.0f}, 4.7f, {99.0f, 118.0f}, 9.0f, 7.0f, 9.0f);
+        face_slot(canvas, prompts, Psp::Cross, {117.0f, 117.0f}, 4.7f, {117.0f, 118.0f}, 9.0f, 7.0f, 9.0f);
         pill(canvas, prompts, 3.0f, 92.0f, 34.0f, 106.0f, false);
         pill(canvas, prompts, 39.0f, 92.0f, 70.0f, 106.0f, true);
-        silver_key(canvas, 18.0f, 111.0f, 36.0f, 125.0f, shoulder(prompts, false));
-        silver_key(canvas, 36.0f, 111.0f, 54.0f, 125.0f, shoulder(prompts, true));
+        shoulder_slot(canvas, prompts, false, 18.0f, 111.0f, 36.0f, 125.0f);
+        shoulder_slot(canvas, prompts, true, 36.0f, 111.0f, 54.0f, 125.0f);
         break;
-    case kBattle: round_button(canvas, prompts, Psp::Cross, {79.0f, 19.0f}, 12.0f); break;
-    case kLook: round_button(canvas, prompts, Psp::Triangle, {80.5f, 70.5f}, 5.7f); break;
+    case kBattle: face_slot(canvas, prompts, Psp::Cross, {79.0f, 19.0f}, 12.0f, {79.0f, 19.0f}, 19.0f, 15.0f, 17.0f); break;
+    case kLook: face_slot(canvas, prompts, Psp::Triangle, {80.5f, 70.5f}, 5.7f, {80.5f, 70.5f}, 9.0f, 7.0f, 8.5f); break;
     case kExDefense:
-        plain_button(canvas, prompts, Psp::Cross, 14.0f, 1.0f, 24.0f, 11.0f);
-        plain_button(canvas, prompts, Psp::Triangle, 25.0f, 0.0f, 36.0f, 10.0f);
-        plain_button(canvas, prompts, Psp::Square, 14.0f, 13.0f, 24.0f, 22.0f);
-        plain_button(canvas, prompts, Psp::Circle, 25.0f, 12.0f, 35.0f, 22.0f);
+        plain_slot(canvas, prompts, Psp::Cross, 14.0f, 1.0f, 24.0f, 11.0f);
+        plain_slot(canvas, prompts, Psp::Triangle, 25.0f, 0.0f, 36.0f, 10.0f);
+        plain_slot(canvas, prompts, Psp::Square, 14.0f, 13.0f, 24.0f, 22.0f);
+        plain_slot(canvas, prompts, Psp::Circle, 25.0f, 12.0f, 35.0f, 22.0f);
         break;
     case kBattleMenu:
-        round_button(canvas, prompts, Psp::Circle, {104.5f, 23.5f}, 5.7f);
-        round_button(canvas, prompts, Psp::Cross, {120.5f, 23.5f}, 5.7f);
+        face_slot(canvas, prompts, Psp::Circle, {104.5f, 23.5f}, 5.7f, {104.5f, 23.5f}, 7.8f, 6.5f, 8.0f);
+        face_slot(canvas, prompts, Psp::Cross, {120.5f, 23.5f}, 5.7f, {120.5f, 23.5f}, 7.8f, 6.5f, 8.0f);
         break;
     case kSmall:
-        plain_button(canvas, prompts, Psp::Cross, 23.0f, 17.0f, 32.0f, 26.0f);
-        plain_button(canvas, prompts, Psp::Triangle, 14.0f, 25.0f, 25.0f, 35.0f);
-        plain_button(canvas, prompts, Psp::Circle, 25.0f, 25.0f, 34.0f, 34.0f);
-        plain_button(canvas, prompts, Psp::Square, 34.0f, 25.0f, 43.0f, 34.0f);
-        silver_key(canvas, 46.0f, 30.0f, 64.0f, 42.0f, shoulder(prompts, true));
+        plain_slot(canvas, prompts, Psp::Cross, 23.0f, 17.0f, 32.0f, 26.0f);
+        plain_slot(canvas, prompts, Psp::Triangle, 14.0f, 25.0f, 25.0f, 35.0f);
+        plain_slot(canvas, prompts, Psp::Circle, 25.0f, 25.0f, 34.0f, 34.0f);
+        plain_slot(canvas, prompts, Psp::Square, 34.0f, 25.0f, 43.0f, 34.0f);
+        shoulder_slot(canvas, prompts, true, 46.0f, 30.0f, 64.0f, 42.0f);
         break;
     case kManual: manual_badge(canvas, prompts); break;
     case kLetters:
         if (plain_l_r) return false;
-        shoulder_letters(canvas, pixels, width, 114, 54, 124, 66, shoulder(prompts, false));
-        shoulder_letters(canvas, pixels, width, 114, 68, 125, 80, shoulder(prompts, true));
-        shoulder_letters(canvas, pixels, width, 116, 80, 127, 93, shoulder(prompts, false));
-        shoulder_letters(canvas, pixels, width, 116, 93, 128, 106, shoulder(prompts, true));
+        letters_slot(canvas, prompts, pixels, width, 114, 54, 124, 66, false);
+        letters_slot(canvas, prompts, pixels, width, 114, 68, 125, 80, true);
+        letters_slot(canvas, prompts, pixels, width, 116, 80, 127, 93, false);
+        letters_slot(canvas, prompts, pixels, width, 116, 93, 128, 106, true);
         break;
     case kPages:
         if (plain_l_r) return false;
-        shoulder_letters(canvas, pixels, width, 97, 28, 108, 41, shoulder(prompts, false));
-        shoulder_letters(canvas, pixels, width, 108, 28, 118, 41, shoulder(prompts, true));
+        letters_slot(canvas, prompts, pixels, width, 97, 28, 108, 41, false);
+        letters_slot(canvas, prompts, pixels, width, 108, 28, 118, 41, true);
         break;
     default: return false;
     }
