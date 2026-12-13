@@ -72,7 +72,7 @@ A changed value is yellow until you apply it. Changes are not applied until you 
 fight starts again from the VS screen with the new choices. **Reset to Current** puts the tab back as the fight is
 now. After a reload, a saved state is dropped; the attacks you changed are kept for a fighter that stays.
 
-The Dummy does only what the Opponent page says. With **Controller 2**, a second controller plays the opponent; the
+The Dummy does only what the Opponent tab says. With **Controller 2**, a second controller plays the opponent; the
 port menu's **Controls** page (Esc, or L3 + R3 together) picks which controller that is.
 
 ## On screen

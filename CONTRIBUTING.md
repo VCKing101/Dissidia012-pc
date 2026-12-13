@@ -45,6 +45,7 @@ Facts about the game (addresses, sizes, hashes, format descriptions) are fine in
   ```powershell
   .\.venv\Scripts\python.exe -m unittest discover -s tools -p "test_*.py"
   python -m unittest discover -s port/tools/bgm_maker/tests
+  tools\port\pk_ctest.cmd tools\local\port\build-d012-clang      # the port's own C++ tests (no game needed)
   ```
 
   Many tool tests need the locally extracted game files and skip or fail without them. Say in your pull request which
@@ -80,9 +81,11 @@ count on their own, and a pull request without human testing notes won't be merg
 
 ## Reporting bugs
 
-Open an issue with the bug report form. Say which version you're on (a release such as v0.2.0, or a commit), your
-Windows version and GPU, what you did, what you expected and what happened. Error text and logs help, as long as they
-contain no game files.
+Open an issue with the bug report form. Say which version you're on (a release such as v0.10.1, or a commit), how you
+installed it, your system (Windows, Linux, Steam Deck or Android, with its version) and graphics card or phone model,
+what you did, what you expected and what happened. Attach the log, `data/logs/D012Native.log` in the game's folder
+(`D012Native-previous.log` if you started the game again since). Error text and logs help, as long as they contain
+no game files.
 
 ## Licence
 

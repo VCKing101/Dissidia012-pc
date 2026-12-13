@@ -25,9 +25,12 @@ Conventions as in the other port notes: "V:" verified (by a run, a trace or a ca
 ```
 
 The data directory is `D012_DATA_DIR` when it is set (the run scripts set it, for example
-`build/port/data-mods-test`), else the port's own folder: `%APPDATA%\Decomp-Dissidia\D012Native` on Windows,
-`~/.local/share/Decomp-Dissidia/D012Native` on Linux, `~/Library/Application Support/Decomp-Dissidia/D012Native`
-on macOS. `D012_MODS_DIR` names another mods folder.
+`build/port/data-mods-test`). A copy installed with the Windows or Linux setup, the portable version and the Steam
+Deck package use the `data` folder beside the program (`port/host/d012_portable.cpp`), so mods go in `data/mods`
+there; `setup.ps1`'s shortcut uses `build/port/data`, and the Android app its own storage (mods come in through
+System, **Import mods…**). Otherwise it is the port's own folder:
+`%APPDATA%\Decomp-Dissidia\D012Native` on Windows, `~/.local/share/Decomp-Dissidia/D012Native` on Linux,
+`~/Library/Application Support/Decomp-Dissidia/D012Native` on macOS. `D012_MODS_DIR` names another mods folder.
 
 The port reads the folder once, at start-up. Every problem is a line in the log starting `[mods] error:` or
 `[mods] warning:`, with the file and line; the part with the problem is left out and the game starts as usual. A
@@ -301,6 +304,8 @@ game's own FFmpeg libraries. It never uses the network and never runs the game's
 
 - **Installed with the setup** when you tick *Battle BGM Maker* there (about 4 MB; run the setup again to add or
   remove it): *Battle BGM Maker* in the Start menu. It works on the install's `data\mods`.
+- **In the portable version:** `BgmMaker.exe` in the folder, beside `D012Native.exe`. It works on the folder's
+  `data\mods`.
 - **Built from source:** `setup.ps1` builds it, as `tools\local\port\build-d012-clang\bin\BgmMaker.exe`; it finds
   the checkout's `build\port\data\mods` by itself.
 - **On Linux and the Steam Deck:** `Dissidia012-BgmMaker-<version>-x86_64.AppImage`, one file that runs where it is

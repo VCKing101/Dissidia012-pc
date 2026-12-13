@@ -2,7 +2,7 @@
 
 > 21 November 2026. `port/host/d012_original_moves.cpp` (the builder), `d012_original_moves_feature.cpp` (its place
 > in the game), `d012_gmo_motion.cpp`, `d012_effect_package.cpp`, `port/features/bartz-original-moves.json` (the
-> recipe). Windows, clang build, USA disc. Not released. Research and the Python reference:
+> recipe). Windows, clang build, USA disc. Released in 0.8.1. Research and the Python reference:
 > [original-bartz.md](../research/original-bartz.md).
 
 In the first Dissidia (2008), Bartz had twelve attacks. Dissidia 012 kept four and gave him new ones for the rest.

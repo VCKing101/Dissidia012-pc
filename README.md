@@ -21,12 +21,13 @@ online and test sessions. Bugs and crashes go in [GitHub issues](https://github.
 ## Download
 
 Get **one file** from the [latest release](https://github.com/VCKing101/Dissidia012-pc/releases/latest), under
-**Assets**, and have your own `.iso` of the game ready. Step-by-step instructions: [Installing](#installing).
+**Assets**, and have your own `.iso` of the game ready (a disc image: the whole game disc in one file). Step-by-step
+instructions: [Installing](#installing).
 
 | On | Download | Then follow |
 | --- | --- | --- |
 | Windows, installed | `Dissidia012-PC-<version>-Windows-x64-Setup.exe` | [Quick start (Windows)](#quick-start-windows) |
-| Windows, portable (after 0.8.2) | `Dissidia012-PC-<version>-Windows-x64-Portable.zip` | [Portable version (Windows)](#portable-version-windows) |
+| Windows, portable (nothing installed) | `Dissidia012-PC-<version>-Windows-x64-Portable.zip` | [Portable version (Windows)](#portable-version-windows) |
 | Linux and Steam Deck | `Dissidia012-Setup-<version>-x86_64.AppImage` | [Quick start (Linux and Steam Deck)](#quick-start-linux-and-steam-deck) |
 | Android | `Dissidia012-<version>-Android-arm64.apk` | [Quick start (Android)](#quick-start-android) |
 
@@ -53,9 +54,10 @@ Get **one file** from the [latest release](https://github.com/VCKing101/Dissidia
 
 ### Controls
 
-- **A right-stick camera** in battle and on the world map; R3 recentres. The mouse turns it too:
-  directly in the free camera and on the world map, sideways turns and forward and back move the camera further and
-  closer ([notes](docs/port/right-stick-camera.md)).
+- **A right-stick camera** in battle and on the world map; R3 recentres. The mouse turns it too: moving it sideways
+  turns the camera, and forward and back move the camera further and closer. **Stick camera speed** sets how fast
+  the stick turns it, and **Mouse turn limit** the fastest the mouse turns it while locked on (menu's Controls page)
+  ([notes](docs/port/right-stick-camera.md)).
 - **True analog movement** on the world map and in battle instead of the original's 8 directions, and full
   diagonals from a modern stick. In battle it can be turned off on the menu's Controls page, **Analog movement in
   battle** ([notes](docs/port/analog-movement.md)).
@@ -65,13 +67,16 @@ Get **one file** from the [latest release](https://github.com/VCKing101/Dissidia
 - **L and R on the triggers**: the PSP's L and R on LT/RT (L2/R2) instead of LB/RB (L1/R1), and the prompts to
   match (menu's Controls page, **Swap shoulders and triggers**).
 - **Put any control on any gamepad button**: each PSP button, the BGM switch, the camera's recentre and one-button
-  dodge, dash, EX Mode, summon and assists, back paddles included; the prompts show your buttons (menu's Controls
-  page, **Gamepad buttons**).
+  dodge, dash, EX Mode, summon and assists, back paddles included. A picture of your pad shows where each control
+  is, and the game's prompts show your buttons (menu's Controls page, **Gamepad buttons**;
+  [notes](docs/port/gamepad-buttons.md)).
 - **Choose each player's controller**: player 1 and player 2 each on a controller of your choice or on the keyboard
   and mouse (menu's Controls page, **Player 1** and **Player 2**).
-- **More for keyboard players**: one key each for dodge, dash, EX Mode, summon and both assists; the mouse wheel moves
-  through menus and tilts the battle camera; the game's prompts show your keys; a keypad key can do one thing with
-  Num Lock on and another with it off (menu's Controls page).
+- **More for keyboard players**: one key each for dodge, dash, EX Mode, summon and both assists, which make the move
+  and do nothing in the menus; the mouse wheel moves through menus and tilts the battle camera; the game's prompts
+  show your keys; a keypad key can do one thing with Num Lock on and another with it off. **Keys and mouse buttons**
+  on the menu's Controls page puts any control on any key or mouse button, with a picture of the keyboard and mouse
+  ([notes](docs/port/keyboard-controls.md)).
 
 ### Characters and gameplay
 
@@ -82,10 +87,12 @@ Get **one file** from the [latest release](https://github.com/VCKing101/Dissidia
   Manikin, after its others: Square on Player Select, Triangle in Customization
   ([notes](docs/port/manikin-look.md)).
 - **Training** in Battle Mode: a battle that never ends, against an opponent that stands still, blocks, dodges or
-  fights back, with gauges you set, an input display, damage and combo counts, a move list where you can change
-  either fighter's attacks, and Select to start the fight again ([guide](docs/port/training.md)).
-- **Cheats** on the menu's Cheats page: gil, KP, PP, AP, items, 10 Skills, battle cheats, Jecht timing, and PPSSPP cheat files
-  ([below](#cheats)).
+  fights back, with gauges you set, an input display, and damage and combo counts. Select starts the fight again.
+  The pause has tabs: change either fighter's attacks in the middle of the fight; save the fight as it is and go
+  back to it; change the fighters, their assists, the stage and the rules; and set whether the opponent recovers in
+  the air or dodges in a chase ([guide](docs/port/training.md)).
+- **Cheats** on the menu's Cheats page: gil, KP, PP, AP, items, 10 Skills, battle cheats, Jecht timing, and PPSSPP
+  cheat files ([below](#cheats)).
 - **Save a Labyrinth run**: when you leave the Labyrinth, choose **Save run and exit**. The next time you choose
   Labyrinth you can continue the run where you left it, discard it and start a new one, or go back. A saved run is
   continued once ([notes](docs/port/labyrinth-save.md)).
@@ -113,6 +120,9 @@ Get **one file** from the [latest release](https://github.com/VCKing101/Dissidia
   the game's own menu pieces, read from your disc, like its Data Config page, with its menu sounds.
 - **Japanese voices** from your own Japanese disc image, with English text: choose the disc in the game's Options,
   under Voice ([below](#japanese-voices)).
+- **Battle videos** (Windows): turn on **Record battles** on the menu's Video page, then press Square on a battle's
+  results to keep it as an MP4 video. **Open videos folder**, on the same page, shows them
+  ([notes](docs/port/battle-video.md)).
 - **Update check**: when a new version is out, the title screen says so, and **Check for updates** on the menu's
   System page opens its download page ([below](#updates)).
 - **Discord status**: while Discord is open, your profile shows what you are playing, such as "Quick Battle,
@@ -173,9 +183,11 @@ Battle Mode has two new rows for two players on one PC, the second on a second c
   and after the last fight the winner of the party battle is shown.
 
 In battle the screen is split down the middle, each half from its player's own camera and at 60 fps, with the
-game's HUD across both and each player's own command prompts. Chases stay split; EX Bursts and the victory play full
-screen. A versus battle gives no rewards and leaves no records in the save. Either player can pause, and a
-controller that goes away pauses the battle until it comes back, also between the fights of a party battle
+game's HUD across both and each player's own command prompts. Screen effects, such as the afterimages of Lightning's
+Army of One, show in each half as that player sees them. Chases stay split; EX Bursts and the victory play full
+screen. In an EX Burst each player has their own instruction bar, tagged 1P or 2P, and player 2's bar is red. A
+versus battle gives no rewards and leaves no records in the save. Either player can pause, and a controller that
+goes away pauses the battle until it comes back, also between the fights of a party battle
 ([notes](docs/port/local-versus.md)).
 
 <p>
@@ -250,17 +262,16 @@ Both settings are kept in `settings.ini`, not in the game's save ([notes](docs/p
 ## Installing
 
 Pick your system's file from the [Download](#download) table, then follow its steps below. Every way needs your own
-copy of the game as an `.iso` file: the USA release (**ULUS10566**) or the European release (**ULES01505**). The game
-is made from it on your own machine, which takes a few minutes, once.
+copy of the game as an `.iso` file, a disc image (the whole game disc in one file): the USA release (**ULUS10566**)
+or the European release (**ULES01505**). The game is made from it on your own machine, which takes a few minutes,
+once.
 
 On Windows there are two choices. The setup installs the game with Start menu shortcuts, an uninstaller and updates
 from the game's menu. The portable version is a folder you unzip anywhere, such as a USB drive, and nothing is
-installed. Both play the same. The portable version comes with the release after 0.8.2; until then, use the setup.
+installed. Both play the same.
 
 The other files on the release page are not needed to play:
 
-- `Dissidia012-PC-<version>-Windows-x64.zip` (0.8.2 and earlier): for [RecompLauncher](https://recomplauncher.com/game/dissidia012-pc)
-  only. Started by itself, it says "The game's code is not compiled yet": use the Setup.exe.
 - `Dissidia012-BgmMaker-<version>-x86_64.AppImage`: the Battle BGM Maker for Linux, for making music mods. On
   Windows it comes with both downloads: `BgmMaker.exe` in the portable zip, or the setup's **Battle BGM Maker** box.
 - `SHA256SUMS` and `SHA256SUMS.sig`: to check the downloads.
@@ -279,15 +290,19 @@ Rather not install anything? Use the [portable version](#portable-version-window
 **2. Have your game ready:** your own USA disc image (**ULUS10566**) or European disc image (**ULES01505**), as an
 `.iso` file. The Japanese and Asian releases do not work.
 
-**3. Run the setup.** It is not code-signed, so Windows may say "Windows protected your PC": choose **More info**,
-then **Run anyway**. The wizard asks where to install (no administrator rights needed) and for your ISO, then sets the
-game up from it: it decrypts the game's program and compiles the game's code for your PC with the compiler that comes
-with it. That takes a few minutes (about 4 on a recent 8-core PC). Nothing is downloaded, and nothing made from your
-disc leaves your PC. Tick **Battle BGM Maker** if you want to make your own music mods.
+**3. Run the setup.** Windows does not know this program's publisher, so it may say "Windows protected your PC":
+choose **More info**, then **Run anyway**. The wizard asks where to install (no administrator rights needed) and for
+your ISO, then sets the game up from it: it decrypts the game's program and compiles the game's code for your PC with
+the compiler that comes with it. That takes a few minutes (about 4 on a recent 8-core PC). Nothing is downloaded, and
+nothing made from your disc leaves your PC. Tick the **Battle BGM Maker** box if you want to make your own music
+mods.
 
-**4. Play** with the "Dissidia 012 (PC port)" shortcut in the Start menu (and on the desktop, if you chose it). Esc,
-or L3 + R3 on a controller, opens the port's menu. Your saves are in `data\ms0` in the install folder, and mods go in
-`data\mods` (the Start menu has a shortcut to it).
+**4. Play** with the "Dissidia 012 (PC port)" shortcut in the Start menu (and on the desktop, if you chose it). Your
+saves are in `data\ms0` in the install folder, and mods go in `data\mods` (the Start menu has a shortcut to it).
+
+**The port's menu:** press Esc, or L3 + R3 together on a controller (both sticks pressed in). Choose **Settings**
+for its pages: Video, Audio, Controls, Network, Cheats, Disc mods and System. LB and RB (Q and W on the keyboard)
+go from page to page. This README calls them "the menu's Video page" and so on.
 
 **To update:** choose **Download and install** on the System page of the port's menu ([Updates](#updates)), or run the
 new release's setup and install into the same folder. Your saves, settings and mods stay, and the game's code is
@@ -295,20 +310,19 @@ compiled again only when the new version needs it.
 
 **If it crashes or freezes,** please [open an issue](https://github.com/VCKing101/Dissidia012-pc/issues/new/choose)
 and attach the log, `data\logs\D012Native.log` in the install folder. Starting the game again renames it to
-`D012Native-previous.log`, so attach that one if you have. A crash writes where it happened at the end of the log.
+`D012Native-previous.log`: if you started the game again after the crash, attach that one. A crash writes where it
+happened at the end of the log.
 
-**If the game says it can't start its graphics,** Windows found no working Vulkan driver. Install the current driver
-for your graphics card from AMD, NVIDIA or Intel, even if you have it already. If that doesn't help, open an issue
-with the log: it lists what Windows has for Vulkan.
+**If the game says it can't start its graphics,** your graphics driver has no working Vulkan, the graphics system
+the game draws with. Install the current driver for your graphics card from AMD, NVIDIA or Intel, even if you have
+it already. If that doesn't help, open an issue with the log: it lists what Windows has for Vulkan.
 
-You need Windows 10 or 11 (64-bit), a graphics driver with Vulkan (any GPU from about 2016 on) and about 2.5 GB of
-free disk space.
+You need Windows 10 or 11 (64-bit), a graphics card from about 2016 on with its current driver (the game needs its
+Vulkan support) and about 2.5 GB of free disk space.
 
 ## Portable version (Windows)
 
-**From the release after 0.8.2.** Releases up to 0.8.2 have `Dissidia012-PC-<version>-Windows-x64.zip` instead,
-which works only through RecompLauncher: unzipped and started by itself, it says "The game's code is not compiled
-yet". With those, use the setup.
+The whole game in one folder that you can keep anywhere. Nothing is installed.
 
 **1. Download** `Dissidia012-PC-<version>-Windows-x64-Portable.zip` from the
 [latest release](https://github.com/VCKing101/Dissidia012-pc/releases).
@@ -318,7 +332,8 @@ inside Program Files.
 
 **3. Start `D012Native.exe`** in that folder. Windows may say "Windows protected your PC": choose **More info**, then
 **Run anyway**. The first start asks for your ISO (drop it on the window or choose it), then makes the game's code
-for your PC, which takes a few minutes. Then **Play**. Later starts go straight to the game.
+for your PC, which takes a few minutes. Then **Play**. Later starts go straight to the game. Esc, or L3 + R3 on a
+controller, opens the port's menu (see "The port's menu" in [Quick start (Windows)](#quick-start-windows)).
 
 Your saves, settings and mods are in the folder's `data` folder, so they move with the folder. To remove the game,
 delete the folder. The Battle BGM Maker is `BgmMaker.exe` in the same folder.
@@ -335,8 +350,9 @@ To build the port yourself instead, see [Building from source](#building-from-so
 ## Quick start (Linux and Steam Deck)
 
 **1. Download** `Dissidia012-Setup-<version>-x86_64.AppImage` from the
-[latest release](https://github.com/VCKing101/Dissidia012-pc/releases). On a Steam Deck, switch to Desktop Mode
-first (hold the power button, **Switch to Desktop**).
+[latest release](https://github.com/VCKing101/Dissidia012-pc/releases). An AppImage is a program in one file: it
+runs where it is, with nothing to install first. On a Steam Deck, switch to Desktop Mode first (hold the power
+button, **Switch to Desktop**).
 
 **2. Have your game ready:** your own USA (**ULUS10566**) or European (**ULES01505**) disc image as an `.iso` file,
 anywhere on the machine or its SD card. The Japanese and Asian releases do not work.
@@ -344,16 +360,17 @@ anywhere on the machine or its SD card. The Japanese and Asian releases do not w
 **3. Run the setup.** Double-click it in the file manager (Dolphin on the Deck) and choose **Execute** if asked. If
 nothing happens, right-click it, **Properties**, **Permissions**, tick **Is executable**, and try again. It asks
 where to install (`~/Games/Dissidia012` unless you choose another folder, or `~/Games/Dissidia012-linux` when that
-folder already holds the Windows version), copies the game's program there and starts it. The game then asks for your ISO and whether to copy it into its folder, and sets itself up from it: it decrypts
-the game's program and compiles the game's code with the compiler that comes with it. That takes a few minutes
-(about 8 on a Steam Deck), and then the game starts. Nothing is downloaded, and nothing made from your disc leaves
-your machine.
+folder already holds the Windows version), copies the game's program there and starts it. The game then asks for
+your ISO and whether to copy it into its folder, and sets itself up from it: it decrypts the game's program and
+compiles the game's code with the compiler that comes with it. That takes a few minutes (about 8 on a Steam Deck),
+and then the game starts. Nothing is downloaded, and nothing made from your disc leaves your machine.
 
 **4. Add it to Steam.** The game is now in the application menu under **Games**. Right-click
 **Dissidia 012 (PC port)** and choose **Add to Steam**. It runs natively: leave the game's **Compatibility** setting
 in Steam on **Default**, not a Proton version. On the Deck, go back to Gaming Mode and play it from your library.
-Esc, or L3 + R3 on a controller, opens the port's menu. Your saves are in `data/ms0` in the install folder, and mods
-go in `data/mods`.
+Esc, or L3 + R3 on a controller, opens the port's menu: choose **Settings** for its pages (Video, Controls, System
+and the others); L1 and R1 go from page to page. Your saves are in `data/ms0` in the install folder, and mods go in
+`data/mods`.
 
 **To update:** choose **Download and install** on the System page of the port's menu ([Updates](#updates)), or run
 the new release's setup and choose the same folder. Your saves, settings and mods stay, and the game's code is
@@ -382,7 +399,7 @@ cannot open, it asks them in a terminal window. SteamOS has all of these.
 
 ## Quick start (Android)
 
-**1. Download** `Dissidia012-<version>-Android-arm64.apk` from the
+**1. Download** `Dissidia012-<version>-Android-arm64.apk`, the app's install file (an APK), from the
 [latest release](https://github.com/VCKing101/Dissidia012-pc/releases), on the phone or on a PC.
 
 **2. Copy your game to the phone:** your own USA (**ULUS10566**) or European (**ULES01505**) disc image as an `.iso`
@@ -397,7 +414,8 @@ app open and the phone charging. Nothing is downloaded, and nothing made from yo
 go straight to the game. The ISO in Download can be deleted afterwards.
 
 **5. Play** with the touch controls or a controller. The menu button at the top of the touch controls, Back, or
-L3 + R3 on a controller opens the port's menu. **System, Add content** there imports mods and DLC.
+L3 + R3 on a controller opens the port's menu; choose **Settings** for its pages. On its **System** page, **Add
+content** imports mods and DLC.
 
 **To update:** choose **Download and install** on the System page of the port's menu ([Updates](#updates)), or
 download the new release's APK and install it over the app. Your saves, settings and mods stay, and the game's code is
@@ -452,7 +470,9 @@ include or link to any. Put the DLC's files in a folder named after your disc in
 | Installed with | Put the files in |
 | --- | --- |
 | The Windows setup | `data\ms0\PSP\GAME\ULUS10566\` in the install folder |
+| The portable version (Windows) | `data\ms0\PSP\GAME\ULUS10566\` in its folder |
 | The Linux setup (Steam Deck included) | `data/ms0/PSP/GAME/ULUS10566/` in the install folder |
+| The Android app | Copy the DLC folder to the phone, then choose **Import DLC…** on the menu's System page and pick that folder |
 | `setup.ps1` (from source) | `build\port\data\ms0\PSP\GAME\ULUS10566\` |
 | The Steam Deck package (Proton) | `data/ms0/PSP/GAME/ULUS10566/` in its folder |
 
@@ -469,8 +489,8 @@ folder inside it.
 - **To check it:** the port's log (`data/logs/D012Native.log` in the install folder) says at the start
   `[dlc] 222 files in ...` when the game will find them, or `[dlc] none in ...`, and warns about DLC files in a folder
   with another name.
-- **Tested** with a decrypted copy of the USA DLC (13 music packs, 43 costumes). DLC still encrypted the way a PSP
-  stores it may not load; the log says how many files are.
+- **Decrypted DLC works**, such as the USA DLC's 13 music packs and 43 costumes. DLC still encrypted the way a PSP
+  stores it may not load; the log says how many of the files are encrypted.
 - DLC music takes room in the game's list of 256 tracks, so with all 43 of those tracks, mods can add 82 tracks
   rather than 125.
 
@@ -490,6 +510,7 @@ inside it:
 | Installed with | Put the pack in |
 | --- | --- |
 | The Windows setup | `data\textures\ULUS10566\` in the install folder |
+| The portable version (Windows) | `data\textures\ULUS10566\` in its folder |
 | The Linux setup (Steam Deck included) | `data/textures/ULUS10566/` in the install folder |
 | `setup.ps1` (from source) | `build\port\data\textures\ULUS10566\` |
 | The Steam Deck package (Proton) | `data/textures/ULUS10566/` in its folder |
@@ -557,8 +578,9 @@ early loses the HP attack.
 
 **PPSSPP cheat files** work too. Put the file in a `Cheats` folder in your memory stick folder's `PSP` folder,
 named after your disc: `data\ms0\PSP\Cheats\ULUS10566.ini` in the install folder (`data/ms0/PSP/Cheats/` on Linux;
-`ULES01505.ini` with the European disc), then choose **PPSSPP cheat file** on the same page to turn its cheats on and off. A cheat that changes the
-game's code is marked **Changes code**: that part of it does not work yet. The rest of it does.
+`ULES01505.ini` with the European disc), then choose **PPSSPP cheat file** on the same page to turn its cheats on and
+off. A cheat that changes the game's code is marked **Changes code**: that part of it does not work yet. The rest of
+it does.
 
 The usual PP cheat in PPSSPP cheat files (`0x20EB2DC0`) can make a battle close. Use the PP row on the Cheats page
 instead.
@@ -594,8 +616,8 @@ same "Dissidia 012 (PC port)" shortcut; saves are in `build/port/data/ms0` and m
 **To update:** `git pull`, then run `setup.ps1` again. It rebuilds only what changed. The first update from a setup
 made before 0.5.0 compiles the whole port once with clang ([setup.md](docs/port/setup.md#updating)).
 
-The source build's options, what each step does, and troubleshooting: [docs/port/setup.md](docs/port/setup.md). The manual build steps
-for developers are in [`port/README.md`](port/README.md). On a Steam Deck, use the
+The source build's options, what each step does, and troubleshooting: [docs/port/setup.md](docs/port/setup.md). The
+manual build steps for developers are in [`port/README.md`](port/README.md). On a Steam Deck, use the
 [Linux setup](#quick-start-linux-and-steam-deck); [docs/port/steam-deck.md](docs/port/steam-deck.md) covers the
 Windows build through Proton instead (`setup.ps1 -Deck` builds its package).
 

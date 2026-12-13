@@ -12,30 +12,33 @@ What Setup does
      minutes (about 4 on a recent 8-core PC, longer on a laptop) and uses about 2 GB of disk while it works.
   Nothing is downloaded, and nothing made from your disc leaves your PC.
 
-Unpacked the zip instead?
-  Start D012Native.exe in the folder. The first start asks for your .iso, then compiles the game's code as Setup
-  does. Setup also makes the Start menu shortcuts and an uninstaller.
+The portable zip
+  Nothing is installed: unzip it into a folder of its own (not inside Program Files) and start D012Native.exe
+  there. The first start asks for your .iso, then compiles the game's code as Setup does. Your saves, settings and
+  mods stay in the folder's data folder. Setup also makes Start menu shortcuts and an uninstaller.
 
 Playing
-  Start "Dissidia 012 (PC port)" from the Start menu or the desktop. Esc on the keyboard, or L3 + R3 on a
-  controller, opens the port's menu: video, controls and audio.
+  Start "Dissidia 012 (PC port)" from the Start menu or the desktop, or D012Native.exe in the portable folder.
+  Esc on the keyboard, or L3 + R3 on a controller, opens the port's menu. Choose Settings there for its pages:
+  Video, Audio, Controls, Network, Cheats, Disc mods and System. LB and RB (Q and W) go from page to page.
 
 Battle music mods
   Mods add music to the battle music selector; they never replace the game's own. Put a mod's folder in
-  data\mods (the Start menu has a "Mods folder" shortcut). To make your own, tick "Battle BGM Maker" in Setup
-  and start it from the Start menu: add tracks (MP3, OGG, FLAC, WAV, BRSTM and others), set where each one loops, and it writes the mod
-  for you and can start the game on a track to try it. It can also make a copy of your .iso with your mods'
-  tracks added, for PPSSPP or a PSP with custom firmware (Check & save, "Make a PSP / PPSSPP ISO").
+  data\mods (the Start menu has a "Mods folder" shortcut). To make your own, use the Battle BGM Maker: tick
+  "Battle BGM Maker" in Setup and start it from the Start menu, or start BgmMaker.exe in the portable folder. Add
+  tracks (MP3, OGG, FLAC, WAV, BRSTM and others) and set where each one loops; it writes the mod for you and can
+  start the game on a track to try it. It can also make a copy of your .iso with your mods' tracks added, for
+  PPSSPP or a PSP with custom firmware (Check & save, "Make a PSP / PPSSPP ISO").
 
 Downloadable content (DLC)
   The game's own DLC (music packs and costumes) works once you add it yourself; none comes with the port. Put
   its .edat files and PARAM.PBP in data\ms0\PSP\GAME\ULUS10566 (make the folders), or in
   data\ms0\PSP\GAME\ULES01505 with the European disc. The folder must have your disc's name: a copy with the
-  other name is never read until you rename it. DLC music joins
-  the battle music list under its own game; DLC costumes are "DLC 1", "DLC 2" under Look (Square) at character
-  select. The log in data\logs says at the start how many DLC files the game will find.
+  other name is never read until you rename it. DLC music joins the battle music list under its own game; DLC
+  costumes are "DLC 1", "DLC 2" under Look (Square) at character select. The log in data\logs says at the start
+  how many DLC files the game will find.
 
-Your files, in the install folder
+Your files, in the game's folder
   data\ms0\PSP\SAVEDATA   your saves (back this folder up)
   data\ms0\PSP\GAME\ULUS10566   DLC you added (ULES01505 with the European disc)
   data\settings.ini       your settings
@@ -43,13 +46,17 @@ Your files, in the install folder
   data\logs\              the last run's log, for bug reports
 
 Updating
-  Run the new Setup and install into the same folder. Your saves, settings and mods stay. The game's code is
-  compiled again only when the new version needs it.
+  When a new version is out, the title screen says so. If Setup installed the game, choose "Download and install"
+  on the System page of the port's menu, or run the new Setup and install into the same folder. For the portable
+  version, unzip the new version over its folder, replacing the files. Your saves, settings and mods stay. The
+  game's code is compiled again only when the new version needs it.
 
 Uninstalling
-  From Windows' Settings > Apps, or the Start menu. You are asked whether to keep your saves.
+  From Windows' Settings > Apps, or the Start menu. You are asked whether to keep your saves. To remove the
+  portable version, delete its folder.
 
-Help and bug reports: https://github.com/VCKing101/Dissidia012-pc/issues
+Help with setting up, and players to play online: https://discord.gg/9GrbdQwPbS
+Bug reports: https://github.com/VCKing101/Dissidia012-pc/issues
 
 Not affiliated with or endorsed by Square Enix or Sony. Use your own legally obtained copy of the game.
 The licences of the port and of the software that comes with it are in the licenses folder.
