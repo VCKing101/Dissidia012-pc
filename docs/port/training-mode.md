@@ -88,7 +88,7 @@ list holds seven rows at most (7.3 step 2), so pages open as lists of their own 
 | Movement | Still / Approach / Run away / Circle you / Random | Smash, Tekken (stand and approach) | R2 |
 | After blocking or being hit | Nothing / a chosen Bravery attack / HP attack / dodge / jump away / a recording slot; several picks with weights | Tekken 8, Fatal Fury | R2 |
 | Recovering after a knock-away | Off / Right away / Random (step 15: **Aerial recovery**) | all (wake-up, tech) | R2 |
-| In a chase | Nothing / Block / Dodge / Attack (clash) / Random | Dissidia | R2 |
+| In a chase | Nothing / Block / Dodge / Attack (clash) / Random (step 19: **Chase**, No dodge / Dodge / Random) | Dissidia | R2 |
 | EX Revenge | Off / Uses it when hit with a full EX gauge | Dissidia | R2 |
 | Assist | Off / Calls it like the CPU / Breaks your combo with it when it can | Dissidia | R2 |
 | EX Mode | Never / When the gauge is full / Always in EX Mode | SF6 and Strive character states | R2 |
@@ -899,6 +899,125 @@ rather than writes every frame.
       (1.64 ms); Retry, then Load state, went to the start (7,003) and back to the saved state. Not checked: a
       save during an attack, a knock-away or EX Mode; Change fighters dropping it; another track playing at
       the load; the Deck, Linux, Android.
+
+17. **Change assist.** Built 11 and 12 December (runs ac1 to ac12). The owner (11 December) asked for a quick way to
+    change the assist and start the battle again with it, then chose a list page like the attack picker, all 31
+    assists, the same for the opponent, and a box under the list with the assist's attacks.
+    - **The rows.** Pause tab, under Load state: **Change assist** (row 0x82). Opponent tab, under CPU type:
+      **Assist** (row 0x94), its value the opponent's assist now, Cross to open. Both open the assist page:
+      **None**, then the 31 assists in the game's order (assist.bin has no record for Chaos 23, Feral Chaos 32
+      or 34; `d012::training_assists` in `d012_training_rules.hpp`), each with its look (Normal, Alt 1, Alt 2;
+      left and right). The side's own fighter is left off its list (its set-up's +0x1058), as the game's
+      Customize menu does (the owner, 12 December), so a row's place is not its assist: the rows keep the
+      assist's id and the page reads it from the chosen row. The assist now is marked **now**, after its name
+      (the look and its arrows are at the right). Cross on another starts the fight again with it;
+      the cancel button goes back to the tab. Rows 0x600 on, helps 0x640 on (by side and look) and 0xBB, the
+      rows dim with "The assists cannot be changed in this battle." when no request entry is found.
+    - **The request.** The battle request (*0x089D8508) has a block per side (stride 0xEA8) of entries of
+      0x2E8: the source a halfword at +0x68 (4 a player, 5 the CPU), the arguments from +0x78 (character,
+      costume, assist, assist look). Which entry is in use is a byte per side, +0x2A05 + side * 0xD. Change
+      assist writes the assist and its look there.
+    - **The restart.** main 0x0888A578 (no arguments) ends the battle as the game's own "from the start" does:
+      the battle manager's +0x48 = 7 and exit slot 2, then main 0x0888B8FC builds the fight again from the
+      request, through the VS screen and Opponent Info, the stage the same (the start point can differ).
+      Training presses Cross on those screens, 3 reads in each 40, until the new fight's intro or start
+      (the fighters exist already on the VS screen, run ac1), 1,800 reads at most.
+    - **The CPU's set-up.** Player 1's set-up (0x09AFB8A0 + side * 0x1060) is made again from the request; the
+      CPU's is made without its assist (ac4 to ac6: the request had the new one, the set-up none four reads
+      after the teardown; source 5 in builder 0x0891CFC4 is skipped). So Training writes the side's set-up at
+      each read until the new fight: the set's +0xB8/+0xB9, the assist's object (main 0x088FB934 with the
+      assist flag; 0xFFFF for none) at +0xF3E, and +0x105A/+0x105B. Run ac7: written again at the teardown,
+      the fight's assist object 0x3E6, and the opponent's fighter linked to an assist (+0x1108).
+    - **Attacks and states.** The attacks Training set are kept through the restart when the build is the same.
+      The fight's snapshot and the saved state are dropped (Load state dims), and a new snapshot is taken, so
+      Retry keeps the new assist.
+    - **The box.** An assist fights with one of the game's builds (main 0x08888424 to 0x08888448): its
+      assist.bin record's u16 at +4 names a record of the builds table (*0x089D73B0's +4: a count at +4,
+      records of 0x5E from +8, the u16 id at +0; main 0x088BC798 finds one), which main 0x088BC17C copies into
+      the assist's set. A build has the character at +2 and three form rows of 0x1E from +4: the six Bravery
+      attacks 4 bytes each (the key, then its branch), then the six HP attacks a byte each. An assist has the
+      neutral four. Cecil's, Gabranth's and Lightning's are in a later form's row; Onion Knight's and Prishe's
+      Bravery attacks have a branch. The box shows "Bravery on the ground", "Bravery in the air", "HP on the
+      ground" and "HP in the air" with the game's names ("then" and the branch's name after it). A line too
+      long is drawn smaller, to 0.8. Nothing for None.
+    - Checked: Jecht left off your list (Tidus, then Shantotto) and Lightning off the opponent's (Vaan, then
+      Aerith), Jecht on the opponent's; Shantotto Alt 1 under the gap chosen for you (the set-up 0x15, look 2)
+      and Aerith Alt 1 for the opponent (0x21, look 2); each list reopened on its assist, marked **now** (ac11,
+      ac12). Your assist changed to Cloud and Cloud Alt 1 (VS screen, the call with LB+B), Onion Knight (the
+      call: two ice hits of 47, then two of 83, so the branch is used), Prishe, None (the set-up 0xFF) and Jecht
+      for Jecht (the call); Retry after the change kept Prishe; a saved state was dropped; the opponent's
+      changed to Squall (the set-up and the fight's assist object; with the CPU and a full gauge it called an
+      assist that hit); all 31 builds read from a dump of the table, and the box on screen for Squall, Onion
+      Knight, Cecil, Gabranth, Prishe, Lightning, Aerith and Jecht (before Jecht was taken off Jecht's list, a
+      Jecht assist for Jecht worked). Not checked: the opponent's Alt look on screen (only its set-up); what
+      the character select shows after Change fighters; Controller 2 with an assist; the assist
+      list limited to unlocked assists (all are offered but the fighter); the Deck, Linux, Android.
+    - The test route `build/port/training/to_training.txt` ends with Cross at read 4700, in the fight: scripted
+      runs must wait past it.
+    - Step 18 moved the assist page under the Battle Setup tab: Change assist (0x82) and the Opponent tab's
+      Assist row (0x94) are gone, and choosing an assist no longer starts the fight again by itself.
+
+18. **Battle Setup.** Built 13 December (runs bs2 to bs8, bd1 and bd2). The owner (13 December) asked for a tab
+    with the fight's choices (your fighter, your assist, the opponent, its assist, the stage, the rules and the
+    Judgment), **Apply and Reload** and **Reset to Current** rows, a yellow help saying changes wait for Apply
+    and Reload, and no Cross pressed for the player on the VS screen.
+    - **The tab.** Second, after Pause. Rows 0x700 to 0x708; helps 0x710 (yellow, the game's colour code: "Changes
+      are not applied until you choose Apply and Reload.") and 0x711 ("This battle cannot be set up again.", all
+      rows dim, when a side's request entry is not found). The tab keeps a draft and the fight's choices: a draft
+      value that differs is drawn yellow. Reset to Current reads the fight again into the draft. Your fighter and
+      Opponent open a fighter page, the assist rows the assist page of step 17 (for the draft's fighter); Stage,
+      Rules and Judgment step with left and right (`d012::training_setup` in `d012_training_rules.hpp`: names,
+      steps and looks, with tests).
+    - **The set-up screen's lists.** Its object (where +0x71C is 0x08AA87A8 in Training) is noted as the screen
+      starts (`d012_versus_menu.cpp`): +0x710 the six indices (stage, strength, level, type, Judgment, rules),
+      +0x716 their counts, the lists at +0x721 + k * 0x40 (bytes), and rules records r >= 1 at +0x8A4 +
+      (r - 1) * 0x154. Stages are entries of the stage table (main 0x089D6F54, 12-byte records {id, index,
+      unlock flag}; 0 Random), 35 names with the Ω forms at 20 to 34. A New Game save has 15 stages and one
+      Judgment, so its Judgment row is dim (bs8).
+    - **The fight's choices.** The battle request (*0x089D8508) gets the set-up screen's at Enter Battle: +0x1D98
+      the stage id (u16; Random is chosen then), +0x1D9A the Judgment (u16, 0 None, 1 Cosmos, 2 Chaos, 3 Double),
+      +0x1DAC the rules record (0x154 bytes; None is an empty name and the defaults), each side's summary at
+      +0x27E4 + side * 0x68 (+4 character, +5 level, +7 look). Rules are matched by record; the records' last
+      word differs between copies of the same rules, so it is not compared.
+    - **Looks.** The look a fighter or assist has on screen is its object's costume, not set-up +0x1059 (bs6: the
+      CPU's Lightning had look 4 there): the object at set-up +0xF3A (fighter) or +0xF3E (assist), its objentry
+      row by main 0x088470B8, +7 the costume. Costumes 4 to 12 are the DLC outfits ("DLC 1" to "DLC 9"). The
+      save's unlocked fighters (main 0x088D5AC8) carry a look mask that includes a DLC look when its files are
+      there; an assist's DLC looks are those with an object row with the assist flag (main 0x088470DC) whose model
+      is there (main 0x08844BC4). Without the DLC files the game shows Normal (the owner's report, bd1).
+    - **Apply and Reload.** Writes each side's request entry (character, look, assist, assist look), its summary
+      (character, look, the save's level of that character), the stage (Random chosen here), the Judgment (Random
+      likewise) and the rules record, then ends the battle as step 17 did (main 0x0888A578). The VS screen and
+      Opponent Info now wait for the player's Next; nothing is pressed for them. The CPU is built from the save
+      (run_build_cpu_side), so `d012_versus.cpp` sets the opponent's look after: its object (main 0x088FB934),
+      +0x1059, the record's costume +0x774 and the entry's +0x79. Training writes the assists into the set-ups
+      as step 17 does. In a mirror match with the same look the game's own second colour is left alone.
+    - Checked: the rows and their values for the fight (bs5 to bs7), yellow while changed; Cloud Alt 1 applied gave
+      object P_SEV100_2P (costume 2); your assist None gave no object; Random stage and Judgment resolved to
+      Crystal World and Chaos Judgment, as the VS screen showed; AST-Centric rules in the battle's copy; New Game:
+      15 stages, the Judgment row dim, 31 fighters with Normal looks; Circle from the fighter page back to the
+      tab. With the DLC (bd2): Lightning (DLC 1) on the tab; Cloud (DLC 1) with a Vaan (DLC 1) assist chosen for
+      the opponent, Reset to Current put every row back (white), and after Apply the fight had P_SEV100_4P and
+      P_GST120_4P_A; the owner checked the DLC looks and Reset to Current in their own runs. Not checked: the
+      mirror guard; Controller 2 after a reload; the Deck, Linux, Android.
+
+19. **Chase.** Built 13 December. The owner (13 December) saw the Dummy dodge in a chase and asked for a setting:
+    no dodge, always dodge and random.
+    - **The game.** From the owner's runs with the training trace on (scripts cannot time a chase): the chaser
+      is in motion 800 in pursuit, a chase attack is 810, 811 or 812 (not 10000 and up, as other attacks are),
+      back to 800, and 801 at the chase's end, then a fall (101). The one chased stays in 700 and 701 (704 after
+      an HP chase attack) unless it dodges: Cross, as the game's guide says, gives it motion 822, and then it was
+      in 800 and 801 itself (owner-chase-2.log). The dodging the owner saw was Training's own: Aerial recovery taps Cross while the dummy flies (701).
+    - **The row.** Opponent tab, under Aerial recovery: **Chase**, No dodge (default) / Dodge / Random, kept as
+      `training.chase`, row 0x94, helps 0x170 to 0x172. For the dummy only. While either fighter is in a chase
+      motion (800 to 899), only Chase presses for the dummy; Aerial recovery and Defence wait for the chase to
+      end. At each new chase attack of the player's (an 8xx motion but 800 and 801), Dodge taps Cross for 12 reads
+      (three down, three up), Random does so one time in two, No dodge never. The log says "chase on", each
+      motion, "your attack N, the dummy dodges" or "does not dodge", and "chase over".
+    - The first build looked for attacks of 10000 and up and so never dodged (owner-chase-1.log). Checked by the
+      owner (owner-chase-2.log): a chase attack dodged (822); Random let two attacks through in two chases and No
+      dodge five in one; in the first build's three chases No dodge never dodged, Aerial recovery on or off. Not checked: Random's split; a chase from behind; Controller 2 and the CPU (Chase does nothing for
+      them); the Deck, Linux, Android.
 
 ### 7.4 Risks
 

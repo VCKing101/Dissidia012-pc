@@ -573,6 +573,11 @@ void run_cursor(Guest *g, const decomp::CallState &in, GuestRegs &) {
     g_call1(g, kCursorClamp, cursor);
     if ((versus::active() || training::active()) && from(in, kSetupStart, kSetupStart + kSetupStartSize))
         show_player2_level(g, cursor);
+    // Training's Battle Setup tab offers the screen's stages, rules and
+    // Judgments again in the fight.
+    if (training::active() && from(in, kSetupStart, kSetupStart + kSetupStartSize) &&
+        g_ld32(g, cursor - 0x1DF0u + 0x71Cu) == 0x08AA87A8u)
+        training::note_setup(g, cursor - 0x1DF0u);
     // D012_TRACE_MENU_TABLES=1: each cursor set up, with its caller.
     static const bool trace = [] {
         const char *text = std::getenv("D012_TRACE_MENU_TABLES");

@@ -1111,6 +1111,8 @@ constexpr std::uint32_t kSideSetups = 0x09AFB8A0u;
 constexpr std::uint32_t kSideSetupSize = 0x1060u;
 constexpr std::uint32_t kSideController = 0xF34u;  // s16 type, s16, s16: 6 bytes
 constexpr std::uint32_t kRecordCostume = 0x774u;
+constexpr std::uint32_t kSideObject = 0xF3Au, kSideLook = 0x1059u;
+constexpr std::uint32_t kObjectOf = 0x088FB934u;  // (character, look, assist) -> object id, -1 none
 
 void run_build_cpu_side(Guest *g, const decomp::CallState &in, GuestRegs &) {
     GuestRegs regs = arguments(in);
@@ -1134,6 +1136,18 @@ void run_build_cpu_side(Guest *g, const decomp::CallState &in, GuestRegs &) {
     // stack argument less 0x80, takes the record's costume and none of those.
     const gaddr entry = g_ld32(g, in.gpr[29]) - 0x80u;
     g_st8(g, entry + 0x79u, g_ld8(g, setup + kRecordCostume));
+    // Training's Battle Setup: the opponent in the look chosen there, as
+    // the build makes it from the record's costume: its object (+0xF3A, main
+    // 0x088FB934 without the assist flag), +0x1059 and the record's costume
+    // (run bs6: the entry's costume alone left the object the record's).
+    if (const int look = training::opponent_look(); training::active() && look >= 0) {
+        const std::uint32_t object = g_call3(g, kObjectOf, static_cast<std::uint32_t>(static_cast<std::int8_t>(character)),
+                                             static_cast<std::uint32_t>(look), 0u);
+        if (object <= 0x7FFFu) g_st16(g, setup + kSideObject, static_cast<std::uint16_t>(object));
+        g_st8(g, setup + kSideLook, static_cast<std::uint8_t>(look));
+        g_st8(g, setup + kRecordCostume, static_cast<std::uint8_t>(look));
+        g_st8(g, entry + 0x79u, static_cast<std::uint8_t>(look));
+    }
     for (const std::uint32_t field : {0x88u, 0x8Au, 0x8Cu}) g_st16(g, entry + field, 0xFFFFu);
     g_st8(g, entry + 0x7Fu, 0xFFu);
     std::cout << (active() ? "[versus] player 2's " : "[training] the opponent's ") << character << " from player 1's save: level "

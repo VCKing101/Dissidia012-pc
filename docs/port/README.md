@@ -279,7 +279,10 @@ disassembler and the new `tools/port/` scripts cover the analysis.
   each form's attacks (Lightning's paradigms) and the chosen attack's description, and the pointing hand is the
   game's own (step 13). Branches, such as Onion Knight's Thunder > Thundaga, Flare, have a row of their own
   (step 14). The dummy can recover in the air by itself (Aerial recovery, step 15). Save state and Load state keep a
-  moment of the fight to go back to (step 16).
+  moment of the fight to go back to (step 16). Change assist starts the fight again with another assist, yours or
+  the opponent's, from a list with each assist's attacks (step 17). The Battle Setup tab changes the fighters,
+  assists (with DLC outfits), stage, rules and Judgment and starts the fight again with them (step 18). Chase sets
+  whether the dummy dodges in a chase (step 19).
 - [Training mode](training-mode.md): the feature set (what other fighting games offer, what Dissidia adds, the
   owner's decisions) and how R1 was built, step by step, with the game facts each step found.
 
