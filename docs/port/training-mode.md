@@ -1054,6 +1054,79 @@ rather than writes every frame.
       hand following the cursor down, nothing left when the pause closes, the frame bits gone. Not checked: a
       texture pack's hand; the other Pause sizes; Fill; the Deck, Linux, Android.
 
+22. **Training with Emendatus.** Built 14 and 15 December (runs em0 to em5, ft1, ft2, rt1 to rt3, st1 to st3). A player on Discord: with the Emendatus
+    patch the pause could not be moved through, and Training could not be left (the game stuck).
+    - **Why.** Emendatus asks for 64 MiB, and its stack, the pad buffer with it, is near the top: the game reads the
+      pad into `0x0BFBF9E0` (from main `0x08871EF4`). Training took only the first 32 MiB as the guest's memory
+      (`ram()`), so it never saw a button there: no D-pad or shoulder press reached the pause, Select did not start
+      the fight again, and the D-pad was not taken from the game's own list while the pause was open, so its
+      hidden cursor moved under Training's rows and Cross answered for a row the player did not see.
+    - **The fix.** `ram()` takes the guest's 64 MiB (`d012_profile.cpp`). The game's own blocks stay in the first
+      32, so the release disc is as before. `D012_TRAINING_TRACE_CTRL=1` logs each pad read Training sees (caller,
+      buffer, count, buttons).
+    - **Checked** with `Emendatus12.5.26.xdelta` (prepared in a scratch data folder; Training's test save, then the
+      100% test save in `ms0-patched` for Aerith): every tab moves and changes; Exit Training and Change fighters
+      (back to Battle Mode, Player Select), and Circle out of Player Select; Retry and Select; Save and Load state;
+      Apply and Reload with Aerith as the opponent (on the list only because she was in the fight: see Aerith in
+      Battle Setup below); Aerith's
+      attacks on the Moves tab, Firaga equipped there and hitting; L+R gives Aerith's field, again after a Retry.
+      The release disc (rt1): pause, tabs and Exit as before; `d012_tests` pass.
+    - **The pause in a fight's intro** (run ft1; the owner saw it: Emendatus's intros are long). Until the fight's
+      start is kept, the pause is drawn as the game's, its one row Return to Game, but Training still took the
+      D-pad and RB for its own rows: Down then Cross answered Retry, a row not shown, and the battle went back to
+      the VS screen. Now `run_status` drops those presses until the snapshot is there, so the cursor stays on
+      Return to Game (ft2 with Emendatus, rt2 on the release disc: Down, Down, RB, Cross went back to the fight).
+    - **Restore defaults left Chase** (ft2): step 19 had not put the row in the Opponent tab's defaults. It is now
+      (rt2: Dodge, Restore defaults, No dodge).
+    - **Every tab with Emendatus** (ft2, the 100% test save, Aerith then Cloud against Lightning): Load state takes
+      Aerith back; Battle Setup's assist picker (Cloud, Alt 1, his attacks), the opponent's assist, stage, rules and
+      Judgment, Apply and Reload (the VS screen shows them), Reset to Current, Your fighter Cloud in Alt 1 (it
+      clears the assist when that was Cloud); the Gauges rows, Square's value before, Restore defaults, the values
+      in the fight; both assists called (Brave and HP); Opponent: Jump and Stand, Block (Lightning guards
+      Firaga), CPU (High, Tactician: it fights), Start Swapped on Retry, Aerial recovery Right away (recovers in
+      the air), Off and Random (no recovery this time), Controller 2, Restore defaults; Display: the opponent's
+      inputs and both, Pause size Large, Restore defaults; Moves: Square for the opponent's (Lightning's
+      paradigms and branch rows), an attack equipped and used, Triangle's Default moveset; a 9,999 HP attack
+      filled again with HP on Normal, and with a set maximum; Exit Training to Battle Mode.
+    - **Aerith in Battle Setup** (st1, 15 December). Emendatus makes Aerith a fighter: its hook at the end of the
+      fighter list (main `0x088D5AC8`, at `0x088D5CB8`) adds her, as on its Player Select. Step 18's `read_fighters`
+      dropped character 33, so she was on the fighter pages only when she was already in the fight. While a disc
+      mod plays she is now kept (st3: 32 fighters, Aerith last; st2: chosen as your fighter, Apply and Reload gave
+      her with her assist). The release disc's list does not have her and the code still drops her there (rt3: 31
+      fighters). Chaos (23) stays off: Emendatus offers him on Player Select, but a battle with him stops the game
+      ([disc-mods.md](disc-mods.md)), and the list is asked for without him.
+    - **With the mod's own save** (st1 to st3, 15 December). The runs above used the 100% test save, made on the
+      release disc. The owner pointed to the 100% save in Emendatus's starter pack, with its builds and its official
+      and fan DLC (364 files in `ms0-patched/PSP/GAME/ULUS10566`, in a scratch data folder). Everything again,
+      Cloud against Lightning (assist Aerith) on Empyreal Paradox: the save's Lv100 builds on the Moves tab, Square
+      for Lightning's paradigms, Default moveset; Save and Load state; DLC looks on the fighter pages (Cloud:
+      Normal, Alt 1, Alt 2, DLC 1, 5 and 9), Cloud in DLC 1 through Apply and Reload with another stage, Off.
+      (Skill) and Chaos Judgment (VS screen and fight); Aerith from Battle Setup, her L+R field and Moves tab; the
+      intro pause (Down, Down, RB, Cross: back to the fight); Gauges: HP Infinite (the CPU's hits held at 0),
+      Bravery 9,999, EX Full and EX Mode, Assist Full and the assist called, Refill Combo end, the opponent's Max HP
+      1,000 filled again after each HP hit; Opponent: CPU, Dodge, Chase set to Dodge, Controller 2 (a second pad
+      moves Lightning and her attack hits), Start Swapped on Retry; Display: Input display Off, Damage info Off,
+      Pause size Small; each tab's Restore defaults (the settings line all defaults); Change fighters and back;
+      Exit Training to Battle Mode.
+    - **Cloud's neutral ground Bravery attack** does nothing with either save. Both builds keep attack 01, Sonic
+      Break, there, and in 12.5.26 Sonic Break is an HP attack: the Moves tab's lists (the game's own) have it in
+      the ground HP list and not the Bravery one, and equipped in the ground ↑ HP slot it comes out and hits. A
+      plain Quick Battle does the same (st2: Cloud standing, Lightning away, Circle does nothing), so it is the
+      save's build against the new patch, not Training. (ft2 put it down to the release-disc save; the starter
+      save shows otherwise.)
+    - **Dodge can be caught** (st2, rt3). The dummy dodges on the read after an attack starts (motion 400), and an
+      attack that follows it, Cloud's ↑ Circle, can still hit it after the roll: with Emendatus every time (three
+      of three), on the release disc two of three. The same on both discs, so not the mod's; step 3's "every
+      attack missed" was against other attacks.
+    - **Not reached:** a chase (Cloud did not knock Lightning into one in the scripted runs, with either save), so
+      Chase's Dodge is checked only as a setting.
+    - **Seen, not changed:** the damage info lines (top right) are drawn over the pause's value column when they
+      are long (Opponent, Moves, Display tabs). This is Training's layout, not Emendatus's.
+    - **Left as the mod's.** A CPU Aerith stands still and Opponent Info shows no name for her, as in Quick Battle
+      (aerith addon notes). There is no one-button L+R control: L and R are pressed together, which works. With
+      the starter save, Cloud's neutral Circle (above).
+    - Not checked: Emendatus on the Deck, Linux or Android; a mod's learned code compiled (the runs interpreted it).
+
 ### 7.4 Risks
 
 - **Defence timing** (step 3) may need the CPU-guard fallback.

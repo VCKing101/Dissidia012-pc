@@ -239,6 +239,11 @@ patch was made against a disc named `EditedBaseSourceUSEME.iso`: 209 of its 210 
 the first (the disc's directory and the executable) fails its checksum, though the executable it gives decodes
 correctly.
 
+`Emendatus12.5.26.xdelta` (December 2026) prepares the same way: 210 windows, the first again failing its checksum,
+43,152 sectors changed (21,374 emptied), a 43 MB layer. Its stack, and the pad buffer the game reads into, is above
+the classic 32 MiB (`0x0BFBF9E0`): port code that takes a guest address as the first 32 MiB only skips it, as
+Training's pause did until 14 December ([training-mode.md](training-mode.md), step 22).
+
 A modded ISO made with the mod's patch and pointed at as the port's own disc image does not work: the release's
 executable and recompiled overlays then run beside the mod's data and code (I: what the Discord report of broken
 story scenes and saves was), and since the Japanese voices change (v0.5.3) the mod's code past the index read as
