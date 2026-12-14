@@ -732,7 +732,7 @@ rather than writes every frame.
     - **One call draws it.** Main 0x088CEE0C(screen) draws the second layer of the battle's 2D screen, and while the
       pause list is not shut that is the whole pause: PAUSED, the bars, the cursor, the rows' texts, the help band
       and its line (dt1 to dt3, every layout draw and text draw in order). The first layer, 0x088CED50, has the
-      HUD's tip ("attack can win it!"), and the dimmed fight and the HUD are drawn before both. The list's state is 3
+      HUD's tip ("attack can win it!") and, as step 20 found, the HUD itself; the dimmed fight is drawn before both. The list's state is 3
       as it opens and 5 as it closes (five frames each), then 0: the pause is drawn smaller from its first frame
       to its last, so it does not jump in size as it comes and goes.
     - **Port markers.** Training's override of 0x088CEE0C writes a port marker into the display list before and
@@ -773,7 +773,7 @@ rather than writes every frame.
       about the middle of its letters (y 49; 40 to 58) and moved to the top (to 8 + 9.5 x the size); the help band
       as in step 11; anything the game draws with its middle from y 62 to 218 (the one row's bar, label and cursor)
       is left out. Original moves PAUSED too. The battle tip (the first layer, main 0x088CED50) is not drawn while
-      Training's pause is up, as the tabs are where it was.
+      Training's pause is up, as the tabs are where it was (until step 20 the whole first layer, the HUD with it).
     - **The overlay** draws a rule under PAUSED, the tabs, the column titles and the rows (`panel_layout`,
       `draw_rows`), after NT's: dark bars with a thin edge, the chosen one blue with a white glove pointing at it
       (step 13: the game's own hand); a setting's name at the left and value at the right (arrows either side on the chosen row), two columns on
@@ -1018,6 +1018,41 @@ rather than writes every frame.
       owner (owner-chase-2.log): a chase attack dodged (822); Random let two attacks through in two chases and No
       dodge five in one; in the first build's three chases No dodge never dodged, Aerial recovery on or off. Not checked: Random's split; a chase from behind; Controller 2 and the CPU (Chase does nothing for
       them); the Deck, Linux, Android.
+
+20. **The HUD under the pause.** Fixed 13 December (runs pz1 to pz5). The owner (13 December, after 0.10.1): with
+    the game paused, nearly all of the interface under the pause was gone.
+    - **Only Training.** v0.10.1 (build of 56a2614b): Quick Battle's pause showed the HUD dimmed under it, as the
+      game does (pz2); Training's showed only the two Bravery numbers (pz1). Step 12 left the first layer (main
+      0x088CED50, the menu manager's sprite list 0) out under Training's pause for the battle tip, but that list
+      also holds the HUD (docs/port/local-versus.md): the portraits, gauges, timer, Lv marker and lock-on ring.
+    - **The fix.** The first layer is drawn, all but the battle guide's lines at the top left (the HUD, FIELD
+      +0x7A4, +0xA8C, the player's half at +0x124 + 0x1C, its lines from +0x810, a line's sprite at +0x10, as
+      the Jecht guide reads them). For the draw each line's sprite is moved off the screen (y -1000) and put back
+      after, which takes its picture and rule away; its text the sprite-list renderer draws for the sprite node
+      at the place it had (pz4: 0x088D9E48 with that node, return 0x088D2930), so Training's override of
+      0x088D9E48 skips a moved sprite's text.
+    - Checked (pz5, New Game, Jecht against Lightning, Medium): under the pause and on Battle Setup the portraits,
+      Lv x1.5, the frames and the Bravery numbers show (the timer and gauges under the help band, as under the
+      game's own pause), "A X attack can win it!" does not; after the pause it is back with its rule. Not
+      checked: two guide lines at once; the other Pause sizes; the Deck, Linux, Android.
+
+21. **The hand over the rows.** Built 13 December (runs ph1 to ph4). The owner (13 December): the pointing hand
+    was drawn under the rows; it should be over them, with everything else still under them.
+    - **Why it was under.** The hand is the game's own (step 13), drawn into the game's frame where the pin puts
+      it; the rows are the port's, drawn with ImGui over the finished frame, so anything of the game's lies
+      under them.
+    - **PortableKit patch 0152.** `InterfaceZoom::pin_by_profile`: a pinned draw is not drawn into the frame; the
+      renderer keeps its texture (the descriptor set, which ImGui's Vulkan backend takes as an ImTextureID: the
+      game's texture descriptors have ImGui's layout, one combined image sampler at binding 0; a texture pack's
+      picture when one is drawn), its texture coordinates at two corners, its colour (doubled with the draw's
+      colour doubling) and its place by the pin, up to 16 a frame, for `VulkanRenderer::pinned_parts()`.
+    - **Training** sets it and draws the parts after the rows (`draw_hand`), so the hand lies over them and under
+      nothing else of the pause; it fades with the pause. The pin's box also takes bits of the game's list frame,
+      3 pixels a side (ph2), which lay under the rows before; only a part 8 pixels across or more is drawn (the
+      hand is 22). `D012_TRAINING_HAND_IN_FRAME=1` draws the hand in the frame, under the rows, as before.
+    - Checked (ph3, ph4, Medium): the fingertip over the chosen row's bar on Pause, Battle Setup and Moves, the
+      hand following the cursor down, nothing left when the pause closes, the frame bits gone. Not checked: a
+      texture pack's hand; the other Pause sizes; Fill; the Deck, Linux, Android.
 
 ### 7.4 Risks
 
