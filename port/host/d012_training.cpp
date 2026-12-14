@@ -50,6 +50,7 @@
 #include "d012_manikin_rules.hpp"
 #include "d012_package_index.hpp"
 #include "d012_versus.hpp"
+#include "patched_edition.hpp"
 #include "fonts/game_font.hpp"
 #include "hle/hle_common.hpp"
 #include "portablekit/hle_extension.hpp"
@@ -105,7 +106,11 @@ constexpr std::uint32_t kWinnerDecision = 0x08B09D88u;
 constexpr std::uint32_t kMotion = 0x180u;
 constexpr std::int32_t kIntroPose = 1110;
 
-bool ram(std::uint32_t a) { return a >= 0x08800000u && a < 0x0A000000u; }
+// The guest's 64 MiB (d012_profile.cpp). The game's own blocks are in the
+// first 32, but a disc mod that asks for 64 (Emendatus) has its stack, the
+// pad buffer with it, near the top: with 32 here Training never saw a press
+// in its pause there (14 December, run em2).
+bool ram(std::uint32_t a) { return a >= 0x08800000u && a < 0x0C000000u; }
 
 bool env_on(const char *name) {
     const char *v = std::getenv(name);
@@ -1841,11 +1846,19 @@ void load_draft(Guest *g, State &t) {
 // a fight's own fighters too, should the list not have them.
 void read_fighters(Guest *g, State &t) {
     t.fighters.clear();
-    const std::uint32_t count = std::min(g_call4(g, kUnlocked, kTextString, kMostFighters, 0u, 0u), kMostFighters);
+    // Aerith (33) is the release disc's assist only, so she stays off the
+    // page there. Emendatus makes her a fighter: its hook at the end of this
+    // list (0x088D5CB8) adds her, as on its Player Select, and while a disc
+    // mod plays she is kept (15 December: run st1 had 31 fighters and no
+    // Aerith, st3 32). Chaos (23) stays off: a battle with him stops the game
+    // under Emendatus (disc-mods.md), and the list leaves him out anyway.
+    const bool mod = portablekit::patched::active();
+    const std::uint32_t count =
+        std::min(g_call4(g, kUnlocked, kTextString, kMostFighters, 0u, 0u), kMostFighters);
     for (std::uint32_t i = 0; i < count; ++i) {
         const gaddr entry = kTextString + i * kUnlockedEntry;
         const std::int32_t character = g_ld32s(g, entry);
-        if (character <= 0 || character > 34 || character == 23 || character == 33) continue;
+        if (character <= 0 || character > 34 || character == 23 || (character == 33 && !mod)) continue;
         FighterChoice c;
         c.character = static_cast<std::uint8_t>(character);
         c.looks = ld16(g, entry + kUnlockedLooks);
@@ -2823,6 +2836,7 @@ void restore_defaults(Page page) {
         s.stance = defaults.stance;
         s.defence = defaults.defence;
         s.recovery = defaults.recovery;
+        s.chase = defaults.chase;  // (14 December, run ft2: step 19 had left it out)
         s.strength = defaults.strength;
         s.type = defaults.type;
         s.start = defaults.start;
@@ -3021,6 +3035,16 @@ void run_status(Guest *g, const decomp::CallState &in, GuestRegs &out) {
     State &t = state();
     const std::int32_t status = static_cast<std::int32_t>(regs.v0);
     if (status == 0) {
+        // Before the fight's start is kept (its intro, which Emendatus makes
+        // long), the pause is drawn as the game's, its one row Return to
+        // Game (pause_zoomed): Training's cursor stays there, or Cross would
+        // answer a row not shown (run ft1, 14 December: Down then Cross
+        // started the battle again from the VS screen).
+        if (t.start == nullptr) {
+            t.panel_pressed = 0u;
+            t.panel_steps = 0;
+            return;
+        }
         panel_input(g, list, t);
         return;
     }
@@ -5689,7 +5713,15 @@ void install(portablekit::HleRegistrar &hle) {
     hle.bind("sceCtrl", kSceCtrlReadBufferPositive, [previous](psprecomp::Runtime &rt, psprecomp::AllegrexContext &ctx) {
         const std::uint32_t buffer = ctx.gpr[4];
         const std::uint32_t count = ctx.gpr[5] < 1u ? 1u : (ctx.gpr[5] > 64u ? 64u : ctx.gpr[5]);
+        const std::uint32_t from = ctx.gpr[31];
         previous(rt, ctx);
+        static const bool trace_ctrl = env_on("D012_TRAINING_TRACE_CTRL");
+        if (trace_ctrl) {
+            static std::uint64_t calls = 0u;
+            const std::uint32_t b = ram(buffer) ? rt.memory().load32(buffer + 4u) : 0u;
+            if (b != 0u || ++calls % 60u == 0u)
+                std::printf("[training] ctrl read from %08X buffer %08X count %u buttons %08X\n", from, buffer, count, b);
+        }
         update(rt.memory(), buffer, count);
     });
 #if defined(PORTABLEKIT_HAS_RENDERER)
