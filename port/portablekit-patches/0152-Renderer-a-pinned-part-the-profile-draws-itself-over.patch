@@ -1,0 +1,187 @@
+From 8781fcebe7d4fbc67071043fe429e27213523412 Mon Sep 17 00:00:00 2001
+From: VCKing101 <59761021+VCKing101@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 17:49:39 +1030
+Subject: [PATCH] Renderer: a pinned part the profile draws itself, over its
+ own overlay
+
+InterfaceZoom::pin_by_profile: with a pin set, a pinned through-mode draw is
+not drawn into the frame. Its texture (the descriptor set, which ImGui's
+Vulkan backend takes as an ImTextureID; a texture pack's picture when one is
+drawn), its texture coordinates at two corners, its colour (doubled with the
+draw's colour doubling) and where the pin put it are kept, up to 16 a frame,
+and VulkanRenderer::pinned_parts() returns the last whole frame's. A profile
+that draws rows of its own with ImGui can so draw a game cursor over them,
+which in the frame lies under anything ImGui draws. Off unless set.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ host/gpu/vulkan_renderer.cpp | 63 +++++++++++++++++++++++++++++++++++-
+ host/gpu/vulkan_renderer.hpp | 26 +++++++++++++--
+ 2 files changed, 86 insertions(+), 3 deletions(-)
+
+diff --git a/host/gpu/vulkan_renderer.cpp b/host/gpu/vulkan_renderer.cpp
+index 0cd30b2..ff664e2 100644
+--- a/host/gpu/vulkan_renderer.cpp
++++ b/host/gpu/vulkan_renderer.cpp
+@@ -101,6 +101,8 @@ constexpr std::uint32_t kSettleFrames = 12u;
+ // a fade, a backdrop or a copy of the picture, which spreads with the 3D view
+ // instead of keeping the interface's proportions.
+ constexpr float kScreenWideDraw = 470.0f;
++// The most pinned parts a frame keeps for the profile (pinned_parts()).
++constexpr std::size_t kMostPinnedParts = 16u;
+ // One also at least this tall covers the whole screen (a zoom leaves it be).
+ constexpr float kScreenTallDraw = 262.0f;
+ // Room for one frame's vertices. With frame interpolation a frame cannot reuse
+@@ -1209,6 +1211,10 @@ struct VulkanRenderer::Impl {
+     // far, and the last whole frame's.
+     std::vector<std::array<float, 4>> interface_rects_building;
+     std::vector<std::array<float, 4>> interface_rects_shown;
++    // The pinned parts left out of the frame (pinned_parts()): this frame's
++    // so far, and the last whole frame's.
++    std::vector<PinnedPart> pinned_building;
++    std::vector<PinnedPart> pinned_shown;
+     bool shown_drawn{};  // this frame drew into the shown framebuffer
+     // The interface's zoom (set_interface_zoom), and whether the draws now
+     // are between its markers.
+@@ -8991,8 +8997,12 @@ void VulkanRenderer::begin_frame() {
+     const Impl::Guard guard(impl);
+     if (impl.recording) return;
+     // A frame that drew nothing shown (the game paused) keeps the last.
+-    if (impl.shown_drawn) impl.interface_rects_shown.swap(impl.interface_rects_building);
++    if (impl.shown_drawn) {
++        impl.interface_rects_shown.swap(impl.interface_rects_building);
++        impl.pinned_shown.swap(impl.pinned_building);
++    }
+     impl.interface_rects_building.clear();
++    impl.pinned_building.clear();
+     impl.shown_drawn = false;
+     impl.zooming = impl.zooming_across = false;
+     // The next slot: its fence is the frame slot_count frames back.
+@@ -9942,6 +9952,8 @@ void VulkanRenderer::submit(const DrawCall &call, const GuestMemory &memory) {
+     // markers) is placed the same way, before the fit.
+     Impl::PlaneFit place;
+     bool fitted = false;
++    // A pinned part the profile draws itself: where the game put it.
++    std::optional<std::array<float, 4>> pinned_rect;
+     if (call.through && !call.clear_mode && framebuffer_source.target == nullptr && !impl.scratch.empty() &&
+         impl.shows(call.target.color_address) && impl.places_interface()) {
+         if (text_descriptor != VK_NULL_HANDLE) {
+@@ -9957,6 +9969,8 @@ void VulkanRenderer::submit(const DrawCall &call, const GuestMemory &memory) {
+                 bottom = std::max(bottom, vertex.y);
+             }
+             if (impl.interface_hidden(left, top, right, bottom)) return;
++            if (impl.zoom.pin_by_profile && impl.interface_pinned(left, top, right, bottom))
++                pinned_rect = std::array<float, 4>{left, top, right, bottom};
+             place = impl.interface_place(left, top, right, bottom);
+         }
+         fitted = place.moves();
+@@ -10268,6 +10282,46 @@ void VulkanRenderer::submit(const DrawCall &call, const GuestMemory &memory) {
+         }
+     }
+ 
++    // A pinned part the profile draws itself (InterfaceZoom::pin_by_profile)
++    // is kept for pinned_parts() and not drawn: its texture, the texture
++    // coordinates at its top-left and bottom-right corners and its colour,
++    // placed by the pin alone.
++    if (pinned_rect && text_descriptor == VK_NULL_HANDLE && framebuffer_source.target == nullptr &&
++        call.texture.enabled && texture_descriptor != impl.white_texture.descriptor) {
++        if (impl.pinned_building.size() >= kMostPinnedParts) return;
++        const GpuVertex *first = &impl.scratch.front(), *last = first;
++        for (const GpuVertex &vertex : impl.scratch) {
++            if (vertex.x <= first->x && vertex.y <= first->y) first = &vertex;
++            if (vertex.x >= last->x && vertex.y >= last->y) last = &vertex;
++        }
++        const std::array<float, 4> &uv = push.uv_transform;
++        const InterfaceZoom &zoom = impl.zoom;
++        const auto pinned_x = [&](float x) { return zoom.pin_to_x + (x - zoom.pin_from_x) * zoom.pin_scale; };
++        const auto pinned_y = [&](float y) { return zoom.pin_to_y + (y - zoom.pin_from_y) * zoom.pin_scale; };
++        PinnedPart part;
++        // VkDescriptorSet is a pointer on 64-bit builds and a 64-bit integer
++        // on 32-bit ones; ImGui's Vulkan backend casts it so too.
++        part.texture = (std::uint64_t)texture_descriptor;  // NOLINT(cppcoreguidelines-pro-type-cstyle-cast)
++        part.left = pinned_x((*pinned_rect)[0]);
++        part.top = pinned_y((*pinned_rect)[1]);
++        part.right = pinned_x((*pinned_rect)[2]);
++        part.bottom = pinned_y((*pinned_rect)[3]);
++        part.u0 = first->u * uv[0] + uv[2];
++        part.v0 = first->v * uv[1] + uv[3];
++        part.u1 = last->u * uv[0] + uv[2];
++        part.v1 = last->v * uv[1] + uv[3];
++        std::uint32_t color = first->color;
++        if (call.texture.color_double) {
++            std::uint32_t doubled = color & 0xFF000000u;
++            for (std::uint32_t shift = 0u; shift < 24u; shift += 8u)
++                doubled |= std::min(((color >> shift) & 0xFFu) * 2u, 0xFFu) << shift;
++            color = doubled;
++        }
++        part.color = color;
++        impl.pinned_building.push_back(part);
++        return;
++    }
++
+     // A clear of one sprite over the whole screen writes every pixel of what
+     // it clears.
+     const bool clears_screen = [&] {
+@@ -12515,6 +12569,13 @@ std::vector<std::array<float, 4>> VulkanRenderer::interface_rects() const {
+     return impl.interface_rects_shown;
+ }
+ 
++std::vector<VulkanRenderer::PinnedPart> VulkanRenderer::pinned_parts() const {
++    if (!impl_) return {};
++    Impl &impl = *impl_;
++    const Impl::Guard guard(impl);
++    return impl.pinned_shown;
++}
++
+ bool VulkanRenderer::read_frame(std::vector<std::uint8_t> &out, std::uint32_t &out_width,
+                                 std::uint32_t &out_height) {
+     Impl &impl = *impl_;
+diff --git a/host/gpu/vulkan_renderer.hpp b/host/gpu/vulkan_renderer.hpp
+index 3b7d4ae..d07977a 100644
+--- a/host/gpu/vulkan_renderer.hpp
++++ b/host/gpu/vulkan_renderer.hpp
+@@ -196,8 +196,12 @@ public:
+     // `pin`, a draw whose middle is in the pin's box (pin_left..pin_right x
+     // pin_top..pin_bottom, where the game put it) is never hidden and is drawn
+     // at `pin_scale` of its size with its point (pin_from_x, pin_from_y) at
+-    // (pin_to_x, pin_to_y): a game part the profile places itself. Text is
+-    // drawn at the size it is shown at.
++    // (pin_to_x, pin_to_y): a game part the profile places itself. With
++    // `pin_by_profile` too, the pinned part is not drawn into the frame at
++    // all: its texture, the part of it drawn, its colour and where the pin
++    // put it are kept for pinned_parts(), for the profile to draw over its
++    // own overlay (a game cursor over rows the profile draws). Text is drawn
++    // at the size it is shown at.
+     struct InterfaceZoom {
+         float scale = 1.0f;
+         float anchor_x = 240.0f, anchor_y = 136.0f;
+@@ -209,8 +213,26 @@ public:
+         float pin_left = 0.0f, pin_top = 0.0f, pin_right = 0.0f, pin_bottom = 0.0f;
+         float pin_from_x = 0.0f, pin_from_y = 0.0f, pin_to_x = 0.0f, pin_to_y = 0.0f;
+         float pin_scale = 1.0f;
++        bool pin_by_profile = false;
+     };
+     void set_interface_zoom(const InterfaceZoom &zoom);
++    // A pinned part left out of the frame (InterfaceZoom::pin_by_profile).
++    struct PinnedPart {
++        // The texture it samples, as the ImTextureID ImGui's Vulkan backend
++        // takes (its descriptor set, a texture pack's picture when one is
++        // drawn); it lasts while the game draws the part each frame.
++        std::uint64_t texture = 0u;
++        // Where the pin put it, in the PSP's 480x272 pixels (before Fill's
++        // fit), and its texture coordinates at (left, top) and (right, bottom).
++        float left = 0.0f, top = 0.0f, right = 0.0f, bottom = 0.0f;
++        float u0 = 0.0f, v0 = 0.0f, u1 = 1.0f, v1 = 1.0f;
++        // Its colour as ImGui takes it (IM_COL32), doubled when the draw
++        // doubles the textured colour.
++        std::uint32_t color = 0xFFFFFFFFu;
++    };
++    // The pinned parts the last whole frame left out, in the order drawn (at
++    // most 16).
++    [[nodiscard]] std::vector<PinnedPart> pinned_parts() const;
+     // Writes the framebuffer shown a frame or two ago back to guest VRAM, in
+     // the guest's pixel format at 480x272, so game code that copies a frame
+     // out of VRAM with the CPU or DMA finds the picture instead of stale
+-- 
+2.53.0.windows.1
+

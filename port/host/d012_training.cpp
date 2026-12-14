@@ -3267,6 +3267,17 @@ bool hand_probe() {
     return on;
 }
 
+// The hand over the port's rows (step 21; the owner, 13 December): the
+// renderer leaves the pinned hand out of the frame (InterfaceZoom::
+// pin_by_profile) and hands over its texture, the part of it drawn and its
+// place, which draw_hand draws after the rows, so it lies over them and under
+// nothing else of the pause. D012_TRAINING_HAND_IN_FRAME=1 draws it in the
+// game's frame as before, under the rows.
+bool hand_in_frame() {
+    static const bool on = env_on("D012_TRAINING_HAND_IN_FRAME");
+    return on;
+}
+
 // Where the port wants the game's hand: its fingertip at the chosen row's
 // left edge, at the Pause size `s` (none when the row is not shown).
 struct HandPin {
@@ -3339,6 +3350,7 @@ void set_renderer_zoom(float scale, const HandPin &pin) {
         zoom.pin_to_x = pin.x;
         zoom.pin_to_y = pin.y;
         zoom.pin_scale = pin.scale;
+        zoom.pin_by_profile = !hand_in_frame();
     }
     static portablekit::gpu::VulkanRenderer::InterfaceZoom told{};
     static bool any = false;
@@ -3397,18 +3409,64 @@ void run_pause_layer(Guest *g, const decomp::CallState &in, GuestRegs &) {
     if (hand != 0u) g_st32(g, hand + kPartY, as_bits(hand_y));
 }
 
-// main 0x088CED50(screen), the battle 2D screen's first layer: the HUD's tip
-// ("An HP attack can win it!"), at the top left. Not drawn under Training's
-// pause, whose tabs are where it is.
+// main 0x088CED50(screen), the battle 2D screen's first layer: the HUD (the
+// portraits, gauges, timer and lock-on ring; docs/port/local-versus.md) and
+// the battle guide's lines at the top left ("An HP attack can win it!"). Under
+// Training's pause the guide's lines are where its tabs are, so for this draw
+// each line's sprite is moved off the screen and put back after, as the hand
+// is (run_pause_layer), and its text is not drawn (run_node_texts: the
+// sprite-list renderer, return 0x088D2930, draws a line's text for its sprite
+// node, at the place it had; run pz4); the rest of the HUD is drawn as under
+// the game's own pause. Until 13 December the whole layer was left out there, and the HUD
+// with it (the owner, after 0.10.1). The guide: the HUD (FIELD +0x7A4)
+// +0xA8C, the player's half at +0x124 + 0x1C, its lines from +0x810 (+0 the
+// next, +0x10 its sprite, the sprite's place at +0x10 and +0x14), as
+// d012_jecht_timing.cpp reads them.
 constexpr std::uint32_t kTipLayerDraw = 0x088CED50u;
+constexpr std::uint32_t kFieldHud = 0x7A4u, kHudGuideHalf = 0xA8Cu + 0x124u + 0x1Cu;
+constexpr std::uint32_t kGuideLines = 0x810u, kLineSprite = 0x10u;
+constexpr std::size_t kMostGuideLines = 16u;
+constexpr float kGuideAway = -1000.0f;  // a y above the screen
+
+// The guide's line sprites moved away for the first layer's draw now (none
+// outside it).
+struct GuideAway {
+    std::array<std::pair<gaddr, std::uint32_t>, kMostGuideLines> moved{};  // each sprite and its y
+    std::size_t count = 0;
+};
+
+GuideAway &guide_away() {
+    static GuideAway a;
+    return a;
+}
 
 void run_tip_layer(Guest *g, const decomp::CallState &in, GuestRegs &) {
-    if (pause_zoomed(g)) return;
+    GuideAway &away = guide_away();
+    auto &moved = away.moved;
+    std::size_t count = 0;
+    if (pause_zoomed(g)) {
+        const gaddr field = g_ld32(g, kBattleManager);
+        const gaddr hud = ram(field) ? g_ld32(g, field + kFieldHud) : 0u;
+        gaddr line = ram(hud) ? g_ld32(g, hud + kHudGuideHalf + kGuideLines) : 0u;
+        for (std::size_t n = 0; ram(line) && n < 2u * kMostGuideLines && count < moved.size(); line = g_ld32(g, line), ++n) {
+            const gaddr sprite = g_ld32(g, line + kLineSprite);
+            if (!ram(sprite)) continue;
+            moved[count++] = {sprite, g_ld32(g, sprite + kPartY)};
+            g_st32(g, sprite + kPartY, as_bits(kGuideAway));
+        }
+    }
     GuestRegs regs = regs_of(in);
+    away.count = count;
     decomp::call_original(g, kTipLayerDraw, regs);
+    away.count = 0;
+    for (std::size_t i = count; i-- > 0;) g_st32(g, moved[i].first + kPartY, moved[i].second);
 }
 
 void run_node_texts(Guest *g, const decomp::CallState &in, GuestRegs &) {
+    // A guide line's text under Training's pause (run_tip_layer).
+    const GuideAway &away = guide_away();
+    for (std::size_t i = 0; i < away.count; ++i)
+        if (in.gpr[4] == away.moved[i].first) return;
     const bool across = in_zoomed_layer();
     if (across) emit_marker(g, kMarkerZoomAcrossBegin);
     GuestRegs regs = regs_of(in);
@@ -4987,6 +5045,22 @@ Canvas pause_canvas(const Canvas &c, float s, float from, float place) {
     return z;
 }
 
+// The game's hand, as the renderer left it out of the frame (hand_in_frame):
+// its texture's part at the place the pin gave it. The pin's box also takes
+// bits of the game's list frame, 3 pixels a side (run ph2), drawn under the
+// rows before and now not at all: only a part at least kHandLeast across is
+// the hand (22).
+constexpr float kHandLeast = 8.0f;
+
+void draw_hand(const Canvas &c) {
+    portablekit::ui::Layer &layer = portablekit::ui::Layer::get();
+    if (hand_in_frame() || !layer.attached()) return;
+    for (const portablekit::gpu::VulkanRenderer::PinnedPart &part : layer.renderer().pinned_parts())
+        if (std::fabs(part.right - part.left) >= kHandLeast)
+            c.draw->AddImage(ImTextureRef(static_cast<ImTextureID>(part.texture)), {c.x(part.left), c.y(part.top)},
+                             {c.x(part.right), c.y(part.bottom)}, {part.u0, part.v0}, {part.u1, part.v1}, part.color);
+}
+
 void draw_pause(const Canvas &whole, const PauseView &v) {
     ImDrawList *draw = whole.draw;
     const int from = draw->VtxBuffer.Size;
@@ -4996,6 +5070,7 @@ void draw_pause(const Canvas &whole, const PauseView &v) {
     const Columns k = columns_of(whole, v, l);
     if (!v.titles.empty()) draw_titles(whole, v, l, k);
     draw_rows(whole, v, l, k);
+    draw_hand(whole);
     if (v.info) draw_info(whole, v, l);
     draw_prompts(pause_canvas(whole, v.scale, kBandAnchorY, kBandAnchorY), v.prompts);
     // Faded as the pause opens and closes.
