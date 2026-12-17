@@ -1,7 +1,7 @@
 # Native dialogs
 
 The game asks the PSP for three dialogs: messages (`sceUtilityMsgDialog`, the autosave notice and the questions
-about saving), the save-data list (`sceUtilitySavedata` LISTLOAD, LISTSAVE and LISTDELETE) and the keyboard
+about saving), the save-data list (`sceUtilitySavedata` LISTLOAD, LISTSAVE and LISTALLDELETE) and the keyboard
 (`sceUtilityOsk`, the player name). A PSP draws them in its own system look, and PortableKit draws them in its
 interface's look. Since 6 November 2026 the port draws them like the game's own Data Config page instead:
 
@@ -95,7 +95,8 @@ Driven by input scripts with window captures (`tools/port/gfx_tour.py --script`)
 - The hand's poke, in frame captures of the load list: 8 to 16 window pixels at 4x (2 to 4 PSP pixels).
 
 Not verified: clicking with the mouse, a disc whose pictures could not be read (the fallback), deleting from the list
-(LISTDELETE), the symbols page and Shift on the keyboard, the European disc, and the Steam Deck.
+(checked on 17 December 2026, below), the symbols page and Shift on the keyboard, the European disc, and the Steam
+Deck.
 
 ## The blank menu (fixed by patch 0084)
 
@@ -106,3 +107,26 @@ atlas grew for the text of another page it had none, and everything drawn from i
 `D012_NO_NATIVE_DIALOGS=1` made the pages draw again, which is how it was found. Patch 0084 gives the interface room
 for 256; with it every page draws with the dialogs on (Windows, 6 November 2026). The run's own `shot` captures do
 not show the menu, so the menu was checked in captures of the window.
+
+## The Delete screen (fixed by patch 0153)
+
+Options > Data Management > Delete, and No to "Proceed to save?" after a save is abandoned, open the game's deletion
+screen. The game asks for it as `sceUtilitySavedata` mode 7 (traced with `D012_TRACE_SAVEDATA=1`: save name
+`GameData*`, focus 1). On a PSP mode 7 is LISTALLDELETE, the list for freeing space: every save on the memory stick,
+of any game, whatever the request names; the player deletes as many as they like and backs out. PortableKit took mode 7
+for a delete of the one named save, so it asked "Delete this data?" about a save called `GameData*`, which never
+exists: "New data", and neither answer deleted anything (reported on Discord, 17 December 2026).
+
+Patch 0153 lists every save folder of `ms0/PSP/SAVEDATA` (in name order, with each save's icon, title and detail),
+deletes a save as soon as the player answers Yes, says "The data was deleted.", and shows the list again without it.
+Backing out reports the cancel result (1); once no save is left the list says "There is no saved data." and reports
+"no data" (`0x80110347`), as PPSSPP does. The game's message before the screen has a control byte (0x13) before the
+number of kilobytes, which the interface drew as "?"; the patch leaves control bytes other than a line break out of
+message text.
+
+Verified on Windows (clang build, USA disc, a scratch data folder with three saves, one of them a stand-in for another
+game's): the list shows all three; a save deleted from the end and from the start, the selection moving to the
+nearest save left; the last one deleted, then "There is no saved data." and the game back on Options; a save made
+after that; the screen reached again through Save, Back and No. With `D012_NO_NATIVE_DIALOGS=1` PortableKit's own
+list does the same (a save deleted, the notice, the list again, Back). Not verified: the European disc, Linux, Android
+and the Steam Deck, and the mouse on the list.
