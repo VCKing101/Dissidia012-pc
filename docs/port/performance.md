@@ -9,6 +9,10 @@
 > 22 October 2026: section 9 adds the real fix, presents on a thread of their own: the 99th percentile of the time
 > between presents is 17.3-17.5 ms in every 3D scene and the delay back at 19.2 ms.
 >
+> 17 December 2026: section 11, players' reports of a lasting slowdown after alt-tab or a Discord stream: not
+> reproduced here; video memory priorities and pageable memory (patch 0155), and the budget and any overlay programs
+> shown.
+>
 > PortableKit: four commits on branch `perf` in the worktree `tools/local/port/PortableKit-perf` (from `dissidia` at
 > `cb3f376`), not merged. Recompiled build: `tools/local/port/build-d012-perf` (the options of `build-d012-recomp`, plus
 > `/DEBUG:FULL` at link time for the stall sampler's names). Data: `build/port/data-perf`, a copy of `build/port/data`
@@ -550,3 +554,61 @@ The scripted route rushes through the menus, so the read-through ended just afte
 the title screen and the menus take longer than that. Not checked: the Steam Deck (no lower I/O priority there; a
 microSD card reads 1.7 GB in about 20 s), and how much it slows the first loading screens on a hard drive (the whole
 run took 1.2 s longer).
+
+## 11. Slow after alt-tab or a Discord stream (17 December 2026)
+
+**The report** (Discord, 12 December): TEEMAD's game "went from 144 to 30, to 16fps" after alt-tabbing or streaming
+it in Discord, and stayed there with the stream off, with the audio stuttering, until the game was restarted. A second
+player said the same. Their overlay, in the menus and in a battle (FIFO, 144 Hz, 2560x1440):
+
+| | FPS | SPD | FRAME / MAX | GPU | GUEST | RENDER | WAIT |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Menu | 14.2 | 50% | 68.0 / 92.3 | 62.3 | 2.3 | 3.6 | 60.2 |
+| Menu | 23.8 | 80% | 42.2 / 51.0 | 41.0 | 1.8 | 2.9 | 37.3 |
+| Battle | 10.6 | 35% | 98.1 / 201.5 | 87.0 | 14.6 | 3.0 | 76.4 |
+
+The CPU side is small; the GPU takes 40-90 ms a frame, and everything else waits for it. The GPU figure is the time
+between timestamps at the start and the end of the frame's commands, so it counts time the GPU spent on something
+else in between, as well as a slow frame. Discord's voice overlay is on in all three pictures. TEEMAD's PC (from an
+earlier report): RTX 3060 Laptop GPU, 6 GB, 1440p, the 2,324-texture HD pack.
+
+**Two likely causes**, from the figures and from other games' reports (none authoritative):
+
+- *Video memory moved out.* When another program needs video memory (a stream's encoder, a browser), Windows moves
+  some of a program's memory out to main memory, where the GPU reads it across the bus, many times slower. Some
+  drivers do not move it back while the program runs. On a 6 GB card with an HD pack at 1440p that is easy to reach.
+  DXVK and vkd3d-proton turn on `VK_EXT_pageable_device_local_memory` for this.
+- *An overlay or capture hook in the game's process.* Discord's overlay (`DiscordHook64.dll`) draws into every
+  picture the game presents; its capture copies them. Either works on the game's GPU queue, and a hook left in a bad
+  state would last until the game restarts.
+
+**Not reproduced on the PC** (RX 9070 XT, 16 GB; build `tools/local/port/build-d012-vram`; Quick Battle paused in the
+fight by a scripted run; Windows' `GPU Process Memory` counters beside the `[perf]` line):
+
+- 15 GB asked for by a test program while the battle ran (it got 12 GB): one second at 15 fps, then 45 for about 30 s
+  from the rate governor, then 60 again; GPU 2.4-2.9 ms a frame throughout.
+- 13 GB taken before the game started, with the HD pack at 120 fps: Windows moved the other program's memory out, not
+  the game's (1,069 MB dedicated, 148 MB shared); 118-120 fps, GPU 3.5-4.9 ms, the same after it was freed.
+- The window minimised and restored in the battle: 120 fps and 3.3-4.0 ms of GPU before and after.
+
+**What changed** (patch 0155, PortableKit `Renderer: video memory priorities, pageable memory, and its budget shown`):
+
+- The device is created with `VK_EXT_memory_priority` and, where offered, `VK_EXT_pageable_device_local_memory`, so
+  the system can move the game's memory out and back as other programs need it. The render targets (the frame-sized
+  pictures every frame draws into) have the highest priority and go last. `D012_NO_PAGEABLE_MEMORY` turns both off.
+- `VK_EXT_memory_budget` is read once a second. The `[perf]` line gains `vram <used> of <budget> MB, shared <MB>`; the
+  overlay a fifth line, `VRAM 1.0/15.1 GB SHARED 0.1` (main memory used through the GPU). A used figure at the budget
+  with shared growing means the system has moved some of the game out. The log reports it at the first reading and
+  past 95% of the budget.
+- The log names each overlay or capture program loaded into the game (Discord, OBS, Steam, RivaTuner, NVIDIA), checked
+  once a second since Discord's arrives after the game starts.
+
+Measured with the change (same PC, HD pack, scale 6, 120 fps): `budget reported, priorities on, pageable on`; the
+`[perf]` figures match Windows' counters (shared 148 MB both; 1,002 MB used against 1,069 MB dedicated); 120 fps and
+4.0 ms of GPU, as before. With 12 GB held by another program, the game's budget read 11.2-11.5 GB and 15.4 GB again
+once it was freed. With the switch: `priorities off, pageable off`. OBS's capture layer, installed here, was named.
+
+**Not known**: whether this fixes the report, since it did not happen here. Not run: NVIDIA, a laptop's switchable
+graphics, 6 GB or less, Discord's overlay or stream, the 95% log line, Linux and the Deck, Android. What would
+settle it: from a player who has it, the overlay's VRAM line before and after the slowdown, the log's `[render]`
+lines, and whether it happens with Discord's overlay off.

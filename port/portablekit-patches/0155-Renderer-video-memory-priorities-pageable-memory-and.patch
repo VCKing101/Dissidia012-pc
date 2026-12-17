@@ -1,0 +1,485 @@
+From 9915dc54c1a9c376f69d13e00f8cb8cb251d6786 Mon Sep 17 00:00:00 2001
+From: VCKing101 <59761021+VCKing101@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 11:44:03 +1030
+Subject: [PATCH] Renderer: video memory priorities, pageable memory, and its
+ budget shown
+
+Players reported a port dropping from 144 fps to 30 and then 16 after
+alt-tabbing or streaming the game in Discord, with the audio stuttering,
+until the game was restarted; their overlay showed the GPU time of a frame
+grown from a few milliseconds to 40-90. The port had no way to show what
+the system was doing with its video memory, and none of what was loaded
+into its process.
+
+Video memory: when another program needs video memory, Windows moves some
+of a program's memory out to main memory, where the GPU reads it across
+the bus. A driver may not move it back while the game runs. The device is
+now created with VK_EXT_memory_priority and, where offered,
+VK_EXT_pageable_device_local_memory (as DXVK and vkd3d-proton do): the
+system then moves memory out and back in as needed, and the render
+targets, the frame-sized pictures every frame draws into, have the
+highest priority, so they are the last to go. <PREFIX>_NO_PAGEABLE_MEMORY
+leaves both off, as before.
+
+What is shown: VK_EXT_memory_budget is read once a second. The [perf] line
+gives "vram <used> of <budget> MB, shared <MB>" and the perf overlay has a
+fifth line, "VRAM used/budget GB SHARED x" (main memory used through the
+GPU). The log reports video memory at the first reading, when the game
+passes 95% of its budget and when it is back under 85%. On Windows the log
+names each overlay or capture program found loaded into the game
+(Discord's overlay, OBS game capture, Steam's overlay, RivaTuner, NVIDIA's
+overlay), checked once a second since Discord's is loaded after the game
+starts.
+
+Tested: Windows, clang, in a port (Dissidia 012 Duodecim, USA disc), RX
+9070 XT (16 GB, AMD 26.12.1) at 1440x816, internal scale 6, 120 fps, a
+2,324-texture HD pack, a scripted Quick Battle paused in the fight: the
+device reports "budget reported, priorities on, pageable on"; the perf
+line's figures match Windows' own counters for the process (shared 148 MB
+both; video 1,002 MB against 1,069 MB dedicated); the overlay's fifth line
+drawn under the others, the graph below it; 120 fps and 4 ms of GPU a
+frame, as before. With 12 GB of video memory taken by another program
+before the game started, the game's budget showed 11.2-11.5 GB and came
+back to 15.4 GB once it was freed; the frame rate held throughout. With
+<PREFIX>_NO_PAGEABLE_MEMORY=1 the device reports "priorities off, pageable
+off". OBS's capture layer, installed on that PC, was named in the log.
+frame_stats.cpp and perf_overlay.cpp compile with MSVC.
+
+Not reproduced: the reported slowdown, on that PC, by taking video memory
+before or during a battle or by minimising and restoring the window; so
+whether this change fixes it is not known. Not run: NVIDIA, a laptop's
+switchable graphics, a card with 6 GB or less, Discord's overlay or a
+Discord stream, the 95% log line, Linux and the Steam Deck (RADV), Android.
+Not built: the framework's own build and portablekit_host_check.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ docs/BRINGING_UP_A_GAME.md   |   1 +
+ host/gpu/vulkan_renderer.cpp | 140 +++++++++++++++++++++++++++++++++--
+ host/perf/frame_stats.cpp    |  54 ++++++++++++++
+ host/perf/frame_stats.hpp    |  19 +++++
+ host/perf/perf_overlay.cpp   |  11 ++-
+ host/perf/perf_overlay.hpp   |   2 +-
+ 6 files changed, 218 insertions(+), 9 deletions(-)
+
+diff --git a/docs/BRINGING_UP_A_GAME.md b/docs/BRINGING_UP_A_GAME.md
+index bd7de3e..6c5f629 100644
+--- a/docs/BRINGING_UP_A_GAME.md
++++ b/docs/BRINGING_UP_A_GAME.md
+@@ -99,6 +99,7 @@ Every one of these takes the profile's own prefix, so `TENKAWA_TRACE_KERNEL` for
+ | `<PREFIX>_TEST_GUEST_SPIN_MS=N` | Test only: after every flip the emulation thread spins N ms (at most 30), polling for presents due each millisecond, as a slower CPU's game code would; for trying the pacing as on a handheld PC |
+ | `<PREFIX>_NO_SAVEDATA_REPAIR` | Leave a save that an earlier build padded to 16 bytes as it is when the game loads it, instead of writing it again at the length the game asks for (`do_load()` in `host/hle/hle_savedata.cpp`) |
+ | `<PREFIX>_NO_FAST_HLE_COPIES` | `sceKernelMemcpy`, `sceKernelMemset` and `sceDmacMemcpy` copy a byte at a time through the checked accessors, as before, instead of one host copy |
++| `<PREFIX>_NO_PAGEABLE_MEMORY` | Create the Vulkan device without `VK_EXT_memory_priority` and `VK_EXT_pageable_device_local_memory`, as before: no priorities on video memory (render targets highest), and the system may not move the game's memory out and back as other programs need video memory. The budget (`VK_EXT_memory_budget`) is still read once a second: the log gives video memory used, the budget and main memory used through the GPU at the first reading and when the game nears its budget, the `[perf]` line and the overlay give them every second, and on Windows the log names each overlay or capture program found loaded into the game (`VulkanRenderer::Impl::sample_video_memory`) |
+ | `<PREFIX>_NO_BUSY_CLOCK` | Keep emulated time still for a thread that never waits, as before the busy clock (`Kernel::charge_busy_time`) |
+ | `PSPRECOMP_NO_INTERPRETER=1` | Turn the interpreter off. Nothing runs without a corpus; with one, the runtime stops at the first address the recompiler missed and names it |
+ | `PSPRECOMP_MAX_DISPATCHES` | Stop after this many dispatches, for a bounded run |
+diff --git a/host/gpu/vulkan_renderer.cpp b/host/gpu/vulkan_renderer.cpp
+index ff664e2..e94cf62 100644
+--- a/host/gpu/vulkan_renderer.cpp
++++ b/host/gpu/vulkan_renderer.cpp
+@@ -155,6 +155,15 @@ void report_frame_space_full(const char *what) {
+                   << " so far)\n" << std::flush;
+ }
+ constexpr std::size_t kMaxCachedTextures = 1024u;
++// Priorities of video memory allocations (VK_EXT_memory_priority, 0 to 1):
++// when another program needs video memory, the system moves the game's
++// lowest out to main memory first, so the targets every frame draws into
++// stay. 0.5 is what an allocation without one gets.
++constexpr float kTargetMemoryPriority = 1.0f;
++constexpr float kDefaultMemoryPriority = 0.5f;
++// Video memory used above this share of the system's budget is reported
++// (sample_video_memory()): past the budget the system may move memory out.
++constexpr double kVideoMemoryWarnShare = 0.95;
+ // Evicted textures a frame slot holds before it waits for the presents that
+ // may still draw them (release_frame_uploads()). The descriptor pool keeps
+ // their sets until then and has room for kMaxCachedTextures of them in all.
+@@ -1121,6 +1130,21 @@ struct VulkanRenderer::Impl {
+     }
+     // After the fence of the frame that wrote them: adds that frame's GPU time.
+     void collect_gpu_time(std::uint32_t from);
++    // Video memory: VK_EXT_memory_budget (the system's budget for the game
++    // and what it uses, read once a second), VK_EXT_memory_priority
++    // (create_image()'s priority) and VK_EXT_pageable_device_local_memory.
++    bool memory_budget{};
++    bool memory_priority{};
++    bool pageable_memory{};
++    std::chrono::steady_clock::time_point video_memory_sampled{};
++    bool video_memory_sampled_once{};
++    bool video_memory_over{};      // reported as near or over the budget
++    std::uint32_t hooks_reported{};  // a bit per perf::overlay_hook_name() already logged
++    // Once a second: the video memory figures for the perf line and overlay,
++    // a log line when the game nears or passes its budget or comes back under
++    // it, and (Windows) a log line for each overlay or capture program found
++    // drawing into the game.
++    void sample_video_memory();
+     // Signalled by the presentation engine for each swapchain image a frame
+     // or a present between flips acquires, one per command buffer that
+     // presents (see acquire_semaphore()); and signalled by a submission for
+@@ -2750,9 +2774,12 @@ struct VulkanRenderer::Impl {
+         return 0u;
+     }
+ 
++    // `priority`: where the device has VK_EXT_memory_priority, how long the
++    // image stays in video memory when it runs short (kTargetMemoryPriority
++    // for what frames draw into).
+     bool create_image(std::uint32_t width, std::uint32_t height, VkFormat format, VkImageUsageFlags usage,
+                       VkImage &image, VkDeviceMemory &memory, VkImageView &view, VkImageAspectFlags aspect,
+-                      std::string &error) {
++                      std::string &error, float priority = kDefaultMemoryPriority) {
+         VkImageCreateInfo info{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+         info.imageType = VK_IMAGE_TYPE_2D;
+         info.format = format;
+@@ -2771,6 +2798,9 @@ struct VulkanRenderer::Impl {
+         VkMemoryAllocateInfo allocate{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+         allocate.allocationSize = requirements.size;
+         allocate.memoryTypeIndex = find_memory_type(requirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
++        VkMemoryPriorityAllocateInfoEXT priority_info{VK_STRUCTURE_TYPE_MEMORY_PRIORITY_ALLOCATE_INFO_EXT};
++        priority_info.priority = priority;
++        if (memory_priority) allocate.pNext = &priority_info;
+         if (!check(vkAllocateMemory(device, &allocate, nullptr, &memory), "vkAllocateMemory", error)) return false;
+         vkBindImageMemory(device, image, memory, 0u);
+ 
+@@ -3149,6 +3179,51 @@ void VulkanRenderer::Impl::collect_gpu_time(std::uint32_t from) {
+     if (any) perf::add_gpu_time(static_cast<double>(ticks) * gpu_timer_ns_per_tick / 1.0e6);
+ }
+ 
++void VulkanRenderer::Impl::sample_video_memory() {
++    const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
++    if (now - video_memory_sampled < std::chrono::seconds(1)) return;
++    video_memory_sampled = now;
++    // Overlays and capture hooks are loaded while the game runs (Discord's
++    // when it notices the game), so they are looked for every second.
++    const std::uint32_t hooks = perf::overlay_hooks_loaded() & ~hooks_reported;
++    for (std::uint32_t i = 0; hooks != 0u && perf::overlay_hook_name(i) != nullptr; ++i)
++        if ((hooks & (1u << i)) != 0u)
++            std::cout << "[render] " << perf::overlay_hook_name(i)
++                      << " is loaded into the game; while in use it draws into or copies each picture the game shows\n";
++    hooks_reported |= hooks;
++    if (!memory_budget) return;
++    VkPhysicalDeviceMemoryBudgetPropertiesEXT budget{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT};
++    VkPhysicalDeviceMemoryProperties2 properties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2};
++    properties.pNext = &budget;
++    vkGetPhysicalDeviceMemoryProperties2(physical_device, &properties);
++    const VkPhysicalDeviceMemoryProperties &heaps = properties.memoryProperties;
++    std::uint64_t used = 0u, limit = 0u, shared = 0u;
++    for (std::uint32_t i = 0; i < heaps.memoryHeapCount && i < VK_MAX_MEMORY_HEAPS; ++i) {
++        if ((heaps.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) != 0u) {
++            used += budget.heapUsage[i];
++            limit += budget.heapBudget[i];
++        } else {
++            shared += budget.heapUsage[i];
++        }
++    }
++    perf::set_video_memory(used, limit, shared);
++    if (limit == 0u) return;
++    constexpr std::uint64_t kMib = 1024u * 1024u;
++    const double share = static_cast<double>(used) / static_cast<double>(limit);
++    const bool first = !std::exchange(video_memory_sampled_once, true);
++    // Reported at the first reading, when the game nears its budget and when
++    // it is well back under.
++    if (first || (!video_memory_over && share > kVideoMemoryWarnShare) ||
++        (video_memory_over && share < kVideoMemoryWarnShare - 0.1)) {
++        video_memory_over = share > kVideoMemoryWarnShare;
++        std::cout << "[render] video memory: " << used / kMib << " MB used of a " << limit / kMib
++                  << " MB budget, " << shared / kMib << " MB of main memory through the GPU";
++        if (video_memory_over)
++            std::cout << "; at the budget the system moves memory out to main memory, where the GPU reads it slowly";
++        std::cout << "\n";
++    }
++}
++
+ VulkanRenderer::VulkanRenderer() : impl_(std::make_unique<Impl>()) {}
+ VulkanRenderer::~VulkanRenderer() { shutdown(); }
+ 
+@@ -3321,6 +3396,7 @@ bool VulkanRenderer::initialize(const RendererConfig &config, std::string &error
+                                          device_extensions.data());
+     std::vector<const char *> enabled_device_extensions{VK_KHR_SWAPCHAIN_EXTENSION_NAME};
+     const bool want_breadcrumbs = portablekit::env("GPU_BREADCRUMBS") != nullptr;
++    bool has_budget = false, has_priority = false, has_pageable = false;
+     for (const VkExtensionProperties &extension : device_extensions) {
+         if (std::strcmp(extension.extensionName, "VK_KHR_portability_subset") == 0)
+             enabled_device_extensions.push_back("VK_KHR_portability_subset");
+@@ -3328,7 +3404,43 @@ bool VulkanRenderer::initialize(const RendererConfig &config, std::string &error
+             enabled_device_extensions.push_back(VK_AMD_BUFFER_MARKER_EXTENSION_NAME);
+             impl.breadcrumbs.available = true;
+         }
+-    }
++        has_budget = has_budget || std::strcmp(extension.extensionName, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME) == 0;
++        has_priority = has_priority || std::strcmp(extension.extensionName, VK_EXT_MEMORY_PRIORITY_EXTENSION_NAME) == 0;
++        has_pageable = has_pageable ||
++                       std::strcmp(extension.extensionName, VK_EXT_PAGEABLE_DEVICE_LOCAL_MEMORY_EXTENSION_NAME) == 0;
++    }
++    // Video memory shared with other programs (a browser, Discord streaming
++    // the game): the budget the system gives the game is read once a second
++    // (sample_video_memory), and where the driver offers it, the system may
++    // move the game's memory out to main memory while another program needs
++    // video memory and back again once it is free, the frame's targets last
++    // to go. Without that, a driver may leave memory it moved out in main
++    // memory, where every draw reads it across the bus, for as long as the
++    // game runs. <prefix>_NO_PAGEABLE_MEMORY leaves both off, as before.
++    VkPhysicalDeviceProperties device_properties{};
++    vkGetPhysicalDeviceProperties(impl.physical_device, &device_properties);
++    const bool features2 = device_properties.apiVersion >= VK_API_VERSION_1_1;
++    VkPhysicalDeviceMemoryPriorityFeaturesEXT priority_features{
++        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PRIORITY_FEATURES_EXT};
++    VkPhysicalDevicePageableDeviceLocalMemoryFeaturesEXT pageable_features{
++        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PAGEABLE_DEVICE_LOCAL_MEMORY_FEATURES_EXT};
++    if (features2 && has_priority && portablekit::env("NO_PAGEABLE_MEMORY") == nullptr) {
++        VkPhysicalDeviceFeatures2 query{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
++        query.pNext = &priority_features;
++        if (has_pageable) priority_features.pNext = &pageable_features;
++        vkGetPhysicalDeviceFeatures2(impl.physical_device, &query);
++        impl.memory_priority = priority_features.memoryPriority == VK_TRUE;
++        // VK_EXT_pageable_device_local_memory needs VK_EXT_memory_priority.
++        impl.pageable_memory =
++            impl.memory_priority && has_pageable && pageable_features.pageableDeviceLocalMemory == VK_TRUE;
++        // The chain the device is made with: only what is enabled.
++        priority_features.pNext = impl.pageable_memory ? &pageable_features : nullptr;
++        pageable_features.pNext = nullptr;
++        if (impl.memory_priority) enabled_device_extensions.push_back(VK_EXT_MEMORY_PRIORITY_EXTENSION_NAME);
++        if (impl.pageable_memory) enabled_device_extensions.push_back(VK_EXT_PAGEABLE_DEVICE_LOCAL_MEMORY_EXTENSION_NAME);
++    }
++    impl.memory_budget = has_budget && features2;
++    if (impl.memory_budget) enabled_device_extensions.push_back(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
+     if (want_breadcrumbs && !impl.breadcrumbs.available)
+         std::cout << "[render] " << portablekit::env_name("GPU_BREADCRUMBS") << " needs VK_AMD_buffer_marker, which this device lacks\n";
+ 
+@@ -3359,7 +3471,15 @@ bool VulkanRenderer::initialize(const RendererConfig &config, std::string &error
+         enabled_features.robustBufferAccess = VK_TRUE;
+     std::cout << "[render] robust buffer access " << (enabled_features.robustBufferAccess ? "on" : "off") << "\n";
+     VkDeviceCreateInfo device_info{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
+-    device_info.pEnabledFeatures = &enabled_features;
++    VkPhysicalDeviceFeatures2 enabled_features2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
++    if (impl.memory_priority) {
++        // Extension features go in a chain, with the core ones at its head.
++        enabled_features2.features = enabled_features;
++        enabled_features2.pNext = &priority_features;
++        device_info.pNext = &enabled_features2;
++    } else {
++        device_info.pEnabledFeatures = &enabled_features;
++    }
+     device_info.queueCreateInfoCount = 1u;
+     device_info.pQueueCreateInfos = &queue_info;
+     device_info.enabledExtensionCount = static_cast<std::uint32_t>(enabled_device_extensions.size());
+@@ -3367,6 +3487,9 @@ bool VulkanRenderer::initialize(const RendererConfig &config, std::string &error
+     if (!check(vkCreateDevice(impl.physical_device, &device_info, nullptr, &impl.device), "vkCreateDevice", error))
+         return false;
+     vkGetDeviceQueue(impl.device, impl.queue_family, 0u, &impl.queue);
++    std::cout << "[render] video memory: budget " << (impl.memory_budget ? "reported" : "not reported")
++              << ", priorities " << (impl.memory_priority ? "on" : "off") << ", pageable "
++              << (impl.pageable_memory ? "on" : "off") << "\n";
+     if (impl.breadcrumbs.available) {
+         Impl::Breadcrumbs &b = impl.breadcrumbs;
+         VkBufferCreateInfo marker_info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+@@ -4970,12 +5093,13 @@ bool VulkanRenderer::Impl::create_target(Target &target, std::string &error) {
+                       VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+                           VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+                       target.color,
+-                      target.color_memory, target.color_view, VK_IMAGE_ASPECT_COLOR_BIT, error))
++                      target.color_memory, target.color_view, VK_IMAGE_ASPECT_COLOR_BIT, error, kTargetMemoryPriority))
+         return false;
+     if (!create_image(target_extent.width, target_extent.height, depth_format,
+                       VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT |
+                           (shared_depth ? VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT : 0u),
+-                      target.depth, target.depth_memory, target.depth_view, depth_aspect(), error))
++                      target.depth, target.depth_memory, target.depth_view, depth_aspect(), error,
++                      kTargetMemoryPriority))
+         return false;
+     const std::array<VkImageView, 2> views{target.color_view, target.depth_view};
+     VkFramebufferCreateInfo info{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
+@@ -6807,7 +6931,8 @@ VkDescriptorSet VulkanRenderer::Impl::framebuffer_descriptor(Target &target, boo
+         std::string error;
+         if (!create_image(target_extent.width, target_extent.height, VK_FORMAT_R8G8B8A8_UNORM,
+                           VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, target.copy,
+-                          target.copy_memory, target.copy_view, VK_IMAGE_ASPECT_COLOR_BIT, error)) {
++                          target.copy_memory, target.copy_view, VK_IMAGE_ASPECT_COLOR_BIT, error,
++                          kTargetMemoryPriority)) {
+             std::cout << "[render] cannot sample a render target: " << error << "\n";
+             return VK_NULL_HANDLE;
+         }
+@@ -8411,7 +8536,7 @@ void VulkanRenderer::hold_frame(bool hold) {
+                            VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+                                VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+                            impl.held.color, impl.held.color_memory, impl.held.color_view, VK_IMAGE_ASPECT_COLOR_BIT,
+-                           error)) {
++                           error, kTargetMemoryPriority)) {
+         std::cerr << "Renderer: cannot hold the frame (" << error << ")\n";
+         impl.destroy_target(impl.held);
+         impl.held = {};
+@@ -9023,6 +9148,7 @@ void VulkanRenderer::begin_frame() {
+     impl.collect_writeback(impl.slot, false);
+     impl.collect_video_picture(impl.slot);
+     impl.report_pipelines(false);
++    impl.sample_video_memory();
+     impl.apply_texture_pack();
+     impl.apply_texture_dump();
+     impl.apply_texture_edits();
+diff --git a/host/perf/frame_stats.cpp b/host/perf/frame_stats.cpp
+index fa53a59..2579a19 100644
+--- a/host/perf/frame_stats.cpp
++++ b/host/perf/frame_stats.cpp
+@@ -158,6 +158,9 @@ struct State {
+     std::uint32_t width{};
+     std::uint32_t height{};
+     float refresh_hz{};
++    std::uint64_t video_used{};
++    std::uint64_t video_budget{};
++    std::uint64_t video_shared{};
+     std::array<float, kHistoryFrames> history{};
+     std::size_t cursor{};
+ };
+@@ -200,6 +203,9 @@ void print(const Summary &s) {
+         else
+             length += std::snprintf(line + length, sizeof(line) - length, " | gpu n/a");
+     }
++    if (s.video_budget_mib > 0.0 && length > 0 && static_cast<std::size_t>(length) < sizeof(line))
++        length += std::snprintf(line + length, sizeof(line) - length, " | vram %.0f of %.0f MB, shared %.0f MB",
++                                s.video_used_mib, s.video_budget_mib, s.video_shared_mib);
+     if (s.frame_rate > 0.0 && length > 0 && static_cast<std::size_t>(length) < sizeof(line)) {
+         if (s.requested_rate > s.frame_rate + 0.5)
+             length += std::snprintf(line + length, sizeof(line) - length, " | interpolation %.0f of %.0f", s.frame_rate,
+@@ -470,6 +476,50 @@ void set_display_info(const std::string &present_mode, std::uint32_t width, std:
+     s.refresh_hz = refresh_hz;
+ }
+ 
++void set_video_memory(std::uint64_t used, std::uint64_t budget, std::uint64_t shared) {
++    const Guard guard(stats_mutex());
++    State &s = state();
++    s.video_used = used;
++    s.video_budget = budget;
++    s.video_shared = shared;
++}
++
++namespace {
++
++// Modules that programs drawing over games load into the game's process (some
++// as an implicit Vulkan layer, loaded whether or not the program is in use):
++// an overlay draws into each picture the game presents, a capture hook copies
++// it. Either adds work on the game's GPU queue, so a log that names them helps
++// tell a slowdown they cause from one the game causes.
++struct OverlayHook {
++    const wchar_t *module;
++    const char *name;
++};
++constexpr std::array<OverlayHook, 5> kOverlayHooks{{
++    {L"DiscordHook64.dll", "Discord's overlay (DiscordHook64.dll)"},
++    {L"graphics-hook64.dll", "OBS game capture (graphics-hook64.dll)"},
++    {L"GameOverlayRenderer64.dll", "Steam's overlay (GameOverlayRenderer64.dll)"},
++    {L"RTSSHooks64.dll", "RivaTuner Statistics Server (RTSSHooks64.dll)"},
++    {L"nvspcap64.dll", "NVIDIA's overlay and capture (nvspcap64.dll)"},
++}};
++
++} // namespace
++
++std::uint32_t overlay_hooks_loaded() {
++#if defined(_WIN32)
++    std::uint32_t loaded = 0u;
++    for (std::size_t i = 0; i < kOverlayHooks.size(); ++i)
++        if (GetModuleHandleW(kOverlayHooks[i].module) != nullptr) loaded |= 1u << i;
++    return loaded;
++#else
++    return 0u;
++#endif
++}
++
++const char *overlay_hook_name(std::uint32_t index) {
++    return index < kOverlayHooks.size() ? kOverlayHooks[index].name : nullptr;
++}
++
+ namespace {
+ 
+ // CPU time the calling thread has used, in milliseconds; tells a frame the
+@@ -1018,6 +1068,10 @@ void end_frame(std::uint64_t virtual_us, bool presented) {
+     out.width = s.width;
+     out.height = s.height;
+     out.refresh_hz = s.refresh_hz;
++    constexpr double kMib = 1024.0 * 1024.0;
++    out.video_used_mib = static_cast<double>(s.video_used) / kMib;
++    out.video_budget_mib = static_cast<double>(s.video_budget) / kMib;
++    out.video_shared_mib = static_cast<double>(s.video_shared) / kMib;
+     out.frame_rate = s.frame_rate;
+     out.requested_rate = s.requested_rate;
+     if (options().log) print(out);
+diff --git a/host/perf/frame_stats.hpp b/host/perf/frame_stats.hpp
+index 8b22aef..c244b44 100644
+--- a/host/perf/frame_stats.hpp
++++ b/host/perf/frame_stats.hpp
+@@ -123,6 +123,21 @@ void restart_measurement();
+ // display's refresh rate (0 when SDL cannot tell).
+ void set_display_info(const std::string &present_mode, std::uint32_t width, std::uint32_t height, float refresh_hz);
+ 
++// Video memory, in bytes, from VK_EXT_memory_budget: what the game uses of
++// it, the budget the system gives the game (0: not reported), and what the
++// game uses of main memory through the GPU, where the system also puts video
++// memory it moved out for another program. Shown on the perf line and the
++// overlay.
++void set_video_memory(std::uint64_t used, std::uint64_t budget, std::uint64_t shared);
++
++// Windows: programs that draw into the game's window from inside its process
++// (an overlay, a capture hook), known by the module each loads there. A bit
++// per overlay_hook_name() index for those loaded now; 0 elsewhere.
++[[nodiscard]] std::uint32_t overlay_hooks_loaded();
++// The program and module for bit `index` ("Discord's overlay
++// (DiscordHook64.dll)"), or null past the last.
++[[nodiscard]] const char *overlay_hook_name(std::uint32_t index);
++
+ // Averages over the last whole second of real time.
+ struct Summary {
+     bool valid{};
+@@ -156,6 +171,10 @@ struct Summary {
+     float refresh_hz{};
+     double vertex_mib{};      // the most one frame took of the vertex buffer, 0 when unknown
+     double index_mib{};
++    // set_video_memory()'s figures in MiB; budget 0 when not reported.
++    double video_used_mib{};
++    double video_budget_mib{};
++    double video_shared_mib{};
+ };
+ [[nodiscard]] const Summary &last_second();
+ 
+diff --git a/host/perf/perf_overlay.cpp b/host/perf/perf_overlay.cpp
+index 283419b..dc04d08 100644
+--- a/host/perf/perf_overlay.cpp
++++ b/host/perf/perf_overlay.cpp
+@@ -63,7 +63,8 @@ constexpr Glyph kFont[] = {
+ constexpr std::uint32_t kGlyphAdvance = 6u;
+ constexpr std::uint32_t kLineAdvance = 9u;
+ constexpr std::uint32_t kMargin = 2u;
+-constexpr std::uint32_t kGraphTop = kMargin + 4u * kLineAdvance + 1u;
++constexpr std::uint32_t kTextLines = 5u;
++constexpr std::uint32_t kGraphTop = kMargin + kTextLines * kLineAdvance + 1u;
+ constexpr std::uint32_t kGraphHeight = kOverlayHeight - kGraphTop - kMargin;
+ constexpr float kGraphRangeMs = 50.0f;
+ 
+@@ -133,6 +134,14 @@ void draw_overlay(std::uint32_t *pixels) {
+         else
+             std::snprintf(line, sizeof(line), "%s %uX%u", s.present_mode.c_str(), s.width, s.height);
+         draw_text(pixels, kMargin, y += kLineAdvance, line);
++        // Video memory used of the system's budget, and main memory used
++        // through the GPU: a used figure at the budget with shared growing
++        // means the system has moved some of the game out of video memory.
++        if (s.video_budget_mib > 0.0) {
++            std::snprintf(line, sizeof(line), "VRAM %.1f/%.1f GB SHARED %.1f", s.video_used_mib / 1024.0,
++                          s.video_budget_mib / 1024.0, s.video_shared_mib / 1024.0);
++            draw_text(pixels, kMargin, y += kLineAdvance, line);
++        }
+     } else {
+         draw_text(pixels, kMargin, y, "MEASURING");
+     }
+diff --git a/host/perf/perf_overlay.hpp b/host/perf/perf_overlay.hpp
+index 8a4481b..1a25576 100644
+--- a/host/perf/perf_overlay.hpp
++++ b/host/perf/perf_overlay.hpp
+@@ -7,7 +7,7 @@ namespace portablekit::perf {
+ // The overlay is drawn on the CPU into a small RGBA image, which the renderer
+ // scales onto the top-left corner of the presented frame.
+ inline constexpr std::uint32_t kOverlayWidth = 196u;
+-inline constexpr std::uint32_t kOverlayHeight = 72u;
++inline constexpr std::uint32_t kOverlayHeight = 81u;
+ 
+ // Fills `pixels` (kOverlayWidth x kOverlayHeight, red in the low byte) with the
+ // last second's numbers and a graph of recent frame times.
+-- 
+2.53.0.windows.1
+
