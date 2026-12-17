@@ -312,9 +312,12 @@ struct State {
     bool flying = false;
     std::uint32_t recover_wait = 0, recover_reads = 0;
     // Chase (step 19): a chase on at the last read, and both fighters'
-    // motions then (for the log).
+    // motions then (for the log); the dodge waiting for its read (step 23)
+    // and the reads to wait.
     bool chase = false;
     std::int32_t chase_you = -1, chase_dummy = -1;
+    bool chase_pending = false;
+    unsigned chase_wait = 0;
     // Each fighter's attacks (0 you, 1 the opponent).
     Attacks attacks[2];
     // The CPU's type the game picked for this fight (-1 until it starts).
@@ -658,7 +661,7 @@ enum class Control { Dummy, Cpu, Controller2 };
 enum class Stance { Stand, Jump };
 enum class Defence { None, Block, Dodge, BlockAfterHit, DodgeAfterHit, Random };
 enum class Recovery { Off, RightAway, Random };
-enum class Chase { NoDodge, Dodge, Random };
+enum class Chase { None, Perfect, Random };
 enum class Strength { Minimal, VeryLow, Low, Average, High, VeryHigh, Maximum };
 enum class CpuType { Random, Tactician, Valiant, Survivor, Cautious, Calm, Extreme, Conservative, Vicious };
 // The gauges, for each fighter (3.4).
@@ -687,7 +690,7 @@ struct Settings {
     Stance stance = Stance::Stand;
     Defence defence = Defence::None;
     Recovery recovery = Recovery::Off;
-    Chase chase = Chase::NoDodge;
+    Chase chase = Chase::None;
     Strength strength = Strength::Average;
     CpuType type = CpuType::Random;
     Gauges gauges[2];  // yours, the opponent's
@@ -717,10 +720,11 @@ constexpr const char *kRecoveryKeys[] = {"off", "right_away", "random"};
 constexpr const char *kRecoveryHelps[] = {"The dummy does not recover when knocked away.",
                                           "The dummy recovers in the air as soon as it can.",
                                           "The dummy recovers at a random time, or not at all."};
-constexpr const char *kChaseNames[] = {"No dodge", "Dodge", "Random"};
-constexpr const char *kChaseKeys[] = {"no_dodge", "dodge", "random"};
-constexpr const char *kChaseHelps[] = {"In a chase, the dummy never dodges.", "In a chase, the dummy dodges each attack.",
-                                       "In a chase, the dummy dodges some attacks."};
+constexpr const char *kChaseNames[] = {"None", "Perfect", "Random"};
+constexpr const char *kChaseKeys[] = {"none", "perfect", "random"};
+constexpr const char *kChaseHelps[] = {"In a chase, the dummy never dodges.",
+                                       "In a chase, the dummy dodges each attack at the right time.",
+                                       "In a chase, the dummy dodges with random timing, so some attacks land."};
 constexpr const char *kStrengthNames[] = {"Minimal", "Very Low", "Low", "Average", "High", "Very High", "Maximum"};
 constexpr const char *kStrengthKeys[] = {"minimal", "very_low", "low", "average", "high", "very_high", "maximum"};
 constexpr const char *kStrengthHelps[] = {"The CPU plays at its weakest.", "The CPU plays very weakly.",
@@ -972,6 +976,11 @@ Settings load_settings() {
                 if (const auto f = entries.find(key_of(o, side)); f != entries.end())
                     for (int i = 0; i < o.count; ++i)
                         if (f->second == o.keys[i]) set_value(s, o.row, side, i);
+        // The Chase row's keys before 17 December: No dodge and Dodge.
+        if (const auto f = entries.find("training.chase"); f != entries.end()) {
+            if (f->second == "no_dodge") s.chase = Chase::None;
+            if (f->second == "dodge") s.chase = Chase::Perfect;
+        }
     } catch (const std::exception &e) {
         std::fprintf(stderr, "[training] settings.ini not read: %s\n", e.what());
     }
@@ -3577,14 +3586,15 @@ void leave_read(State &t, bool fighters) {
 //     23 reads (a wall may come first);
 //   - in a chase (step 19: either fighter in a chase motion, 800 to 899,
 //     docs/research/battle-moveset.md), only Chase presses for the dummy:
-//     Cross, its dodge there ("When attacked, dodge with Cross!"), tapped
-//     (three reads down, three up) through the first reads of each chase
-//     attack of the player's for Dodge, one in two for Random, never for No
-//     dodge. Aerial recovery's taps and Defence wait for the chase to end:
-//     Cross tapped while it flies in a chase would dodge. The owner's chases
-//     (logs owner-chase-1 and -2): the chaser 800 in pursuit, a chase attack
-//     810 to 812, back to 800, 801 at its end; the one chased 700 (knocked)
-//     and 701 (flying), 704 at the last hit, 822 when it dodges.
+//     Cross, its dodge there ("When attacked, dodge with Cross!"), held for
+//     three reads at a time set by each chase attack of the player's (step
+//     23, chase_press_read): Perfect, the right time for a Bravery or an HP
+//     attack; Random, that one time in two, else too early or too late;
+//     None, never. Aerial recovery's taps and Defence wait for the chase to
+//     end: Cross pressed while it flies in a chase would dodge. The owner's
+//     chases (logs owner-chase-1 and -2): the chaser 800 in pursuit, a chase
+//     attack 810 to 812, back to 800, 801 at its end; the one chased 700
+//     (knocked) and 701 (flying), 704 at the last hit, 822 when it dodges.
 constexpr std::uint32_t kRawPad1 = 0x08C15BF0u;
 constexpr std::uint32_t kRawButtons = 0x44u, kRawStick = 0x48u, kRawMode = 0x50u;
 constexpr std::uint32_t kFighterAi = 0x5C4u, kAiMode = 0x54u;
@@ -3596,7 +3606,18 @@ constexpr std::int32_t kMotionFlying = 701, kMotionFlyingBehind = 751, kMotionRe
 constexpr std::uint32_t kRecoverTapReads = 3u, kRecoverSpread = 24u, kNoRecovery = 0xFFFFFFFFu;
 constexpr std::int32_t kMotionChaseFirst = 800, kMotionChaseLast = 899;
 constexpr std::int32_t kMotionPursuit = 800, kMotionChaseEnd = 801;
-constexpr unsigned kChaseDodgeReads = 12u, kChaseTapReads = 3u;
+constexpr std::int32_t kMotionChaseHp = 813, kMotionCounterChaseHp = 821;
+constexpr unsigned kChasePressReads = 3u;
+// When the dummy dodges a chase attack, in reads from the read its motion
+// began (step 23). Every fighter's chase attacks are timed alike (each main
+// moveset's motion table and tracks, 17 December): the Bravery ones (810 to
+// 812, 815, 816 and 820, the counter chase's) hit at motion frames 24 to 28
+// (22 to 28 for one of Bartz's), reads 12 to 14; the HP ones (813,
+// CHASE_ABILITY, and 821, the counter chase's) wind up to frames 56 to 60,
+// reads 28 to 30. A Bravery attack is dodged at once (the owner's chases:
+// the dodge, 822, the next read, and the attack did not land); an HP attack
+// 16 reads in, the same time before its hit.
+constexpr unsigned kChasePerfectBravery = 0u, kChasePerfectHp = 16u;
 
 bool chasing(std::int32_t motion) { return motion >= kMotionChaseFirst && motion <= kMotionChaseLast; }
 
@@ -3605,11 +3626,23 @@ bool chase_attack(std::int32_t motion) {
     return chasing(motion) && motion != kMotionPursuit && motion != kMotionChaseEnd;
 }
 
+bool hp_chase_attack(std::int32_t motion) { return motion == kMotionChaseHp || motion == kMotionCounterChaseHp; }
+
 std::uint32_t next_random(State &t) {
     t.rng ^= t.rng << 13;
     t.rng ^= t.rng >> 17;
     t.rng ^= t.rng << 5;
     return t.rng;
+}
+
+// The read of a chase attack the dummy dodges at: Perfect's, or for Random
+// one time in two a wrong one: after a Bravery attack's hit (reads 15 to
+// 20), well before an HP attack's (0 to 9) or after it (31 to 35).
+unsigned chase_press_read(State &t, const Settings &s, bool hp) {
+    const unsigned perfect = hp ? kChasePerfectHp : kChasePerfectBravery;
+    if (s.chase == Chase::Perfect || next_random(t) % 2u == 0u) return perfect;
+    if (!hp) return 15u + next_random(t) % 6u;
+    return next_random(t) % 2u == 0u ? next_random(t) % 10u : 31u + next_random(t) % 5u;
 }
 
 std::uint32_t dummy_buttons(const psprecomp::GuestMemory &m, State &t, const Settings &s, std::uint32_t one,
@@ -3629,6 +3662,7 @@ std::uint32_t dummy_buttons(const psprecomp::GuestMemory &m, State &t, const Set
         t.chase = chase;
         t.press_reads = 0u;
         t.jump_reads = 0u;
+        t.chase_pending = false;
     }
     if (chase) {
         const bool chase_hit = chase_attack(player) && player != t.chase_you;
@@ -3638,13 +3672,29 @@ std::uint32_t dummy_buttons(const psprecomp::GuestMemory &m, State &t, const Set
         t.chase_dummy = dummy;
         t.flying = false;
         if (chase_hit) {
-            const bool dodge = s.chase == Chase::Dodge || (s.chase == Chase::Random && next_random(t) % 2u == 0u);
-            std::printf("[training] chase: your attack %d, the dummy %s\n", player, dodge ? "dodges" : "does not dodge");
-            t.press_reads = dodge ? kChaseDodgeReads : 0u;
+            const bool hp = hp_chase_attack(player);
+            t.press_reads = 0u;
+            t.chase_pending = s.chase != Chase::None;
+            if (t.chase_pending) {
+                t.chase_wait = chase_press_read(t, s, hp);
+                std::printf("[training] chase: your %s attack %d, the dummy dodges %u reads in\n", hp ? "HP" : "Bravery",
+                            player, t.chase_wait);
+            } else {
+                std::printf("[training] chase: your %s attack %d, the dummy does not dodge\n", hp ? "HP" : "Bravery",
+                            player);
+            }
+        }
+        if (t.chase_pending) {
+            if (t.chase_wait == 0u) {
+                t.chase_pending = false;
+                t.press_reads = kChasePressReads;
+            } else {
+                --t.chase_wait;
+            }
         }
         if (t.press_reads != 0u) {
-            const unsigned done = kChaseDodgeReads - t.press_reads--;
-            return (done / kChaseTapReads) % 2u == 0u ? kCross : 0u;
+            --t.press_reads;
+            return kCross;
         }
         return 0u;
     }
