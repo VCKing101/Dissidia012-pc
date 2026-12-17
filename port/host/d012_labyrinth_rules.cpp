@@ -11,7 +11,9 @@ namespace d012::labyrinth_rules {
 namespace {
 
 constexpr char kMagic[8] = {'D', '0', '1', '2', 'L', 'A', 'B', 'Y'};
-constexpr std::uint32_t kVersion = 1u;
+// 1: v0.10.x, without the members; 2: with them.
+constexpr std::uint32_t kVersion = 2u;
+constexpr std::uint32_t kFirstVersion = 1u;
 
 class Writer {
 public:
@@ -119,14 +121,20 @@ std::uint64_t fnv1a(const std::uint8_t *data, std::size_t size) {
 }
 
 std::uint32_t board_medals(const std::vector<std::uint8_t> &board) {
-    if (board.size() < kBoardMedalsSpent + 4u) return 0u;
-    const auto word = [&](std::size_t at) {
-        return static_cast<std::uint32_t>(board[at]) | static_cast<std::uint32_t>(board[at + 1u]) << 8 |
-               static_cast<std::uint32_t>(board[at + 2u]) << 16 | static_cast<std::uint32_t>(board[at + 3u]) << 24;
-    };
-    const std::uint32_t won = word(kBoardMedalsWon);
-    const std::uint32_t spent = word(kBoardMedalsSpent);
-    return won > spent ? won - spent : 0u;
+    if (board.size() < kBoardMedals + 2u) return 0u;
+    return static_cast<std::uint32_t>(board[kBoardMedals]) | static_cast<std::uint32_t>(board[kBoardMedals + 1u]) << 8;
+}
+
+SetGear take_gear(const std::uint8_t *set) {
+    SetGear gear{};
+    std::memcpy(gear.data(), set + kSetGearFirst, kSetGearFirstEnd - kSetGearFirst);
+    std::memcpy(gear.data() + (kSetGearFirstEnd - kSetGearFirst), set + kSetGearSecond, kSetGearSecondEnd - kSetGearSecond);
+    return gear;
+}
+
+void put_gear(std::uint8_t *set, const SetGear &gear) {
+    std::memcpy(set + kSetGearFirst, gear.data(), kSetGearFirstEnd - kSetGearFirst);
+    std::memcpy(set + kSetGearSecond, gear.data() + (kSetGearFirstEnd - kSetGearFirst), kSetGearSecondEnd - kSetGearSecond);
 }
 
 std::vector<std::uint8_t> encode(const Run &run) {
@@ -150,6 +158,15 @@ std::vector<std::uint8_t> encode(const Run &run) {
     w.u32(s.points);
     w.block(run.board);
     w.block(run.inventory);
+    w.u8(static_cast<std::uint8_t>(std::min<std::size_t>(run.members.size(), kPartySlots)));
+    for (std::size_t i = 0; i < run.members.size() && i < kPartySlots; ++i) {
+        const Member &m = run.members[i];
+        w.u32(static_cast<std::uint32_t>(m.character));
+        w.u16(m.ex);
+        w.u32(m.hp_lost);
+        for (const SetGear &set : m.gear)
+            for (const std::uint8_t b : set) w.u8(b);
+    }
     w.u64(fnv1a(w.bytes.data(), w.bytes.size()));
     return std::move(w.bytes);
 }
@@ -168,7 +185,8 @@ std::optional<Run> decode(const std::vector<std::uint8_t> &bytes, std::string &e
     }
     Reader r(bytes);
     r.at = sizeof kMagic;
-    if (const std::uint32_t version = r.u32(); version != kVersion) {
+    const std::uint32_t version = r.u32();
+    if (version < kFirstVersion || version > kVersion) {
         error = "version " + std::to_string(version) + ", not " + std::to_string(kVersion);
         return std::nullopt;
     }
@@ -190,6 +208,22 @@ std::optional<Run> decode(const std::vector<std::uint8_t> &bytes, std::string &e
     s.points = r.u32();
     run.board = r.block();
     run.inventory = r.block();
+    if (version >= 2u) {
+        const std::size_t count = r.u8();
+        if (count > kPartySlots) {
+            error = "the file has more than five members";
+            return std::nullopt;
+        }
+        for (std::size_t i = 0; i < count && !r.short_read; ++i) {
+            Member m;
+            m.character = static_cast<std::int32_t>(r.u32());
+            m.ex = r.u16();
+            m.hp_lost = r.u32();
+            for (SetGear &set : m.gear)
+                for (std::uint8_t &b : set) b = r.u8();
+            run.members.push_back(m);
+        }
+    }
     if (r.short_read || r.at != body) {
         error = "the file is cut short or too long";
         return std::nullopt;
@@ -198,7 +232,7 @@ std::optional<Run> decode(const std::vector<std::uint8_t> &bytes, std::string &e
         error = "the board or the inventory is not the game's size";
         return std::nullopt;
     }
-    s.medals = board_medals(run.board); // files of the first builds kept another word
+    s.medals = board_medals(run.board); // earlier files kept other words
     return run;
 }
 

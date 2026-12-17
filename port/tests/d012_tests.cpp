@@ -4221,10 +4221,18 @@ void test_labyrinth_rules() {
     run.floor_resource = 0x6Au;
     run.party_slots = {31, 28, 0, 0, 0};
     run.board.assign(lr::kBoardSize, 0u);
-    run.board[0x84] = 14u; // medals won
-    run.board[0x88] = 2u;  // and spent
+    run.board[0x84] = 14u; // every medal won
+    run.board[0x88] = 2u;  // treasures opened
+    run.board[0x10] = 12u; // the medals the board shows
     run.inventory.assign(lr::kInventorySize, 0u);
     run.inventory[2] = 5u;  // the first piece of equipment, found in the run
+    lr::Member lightning;
+    lightning.character = 31;
+    lightning.ex = 2500u;
+    lightning.hp_lost = 1234u;
+    for (std::size_t n = 0; n < lr::kSets; ++n)
+        for (std::size_t i = 0; i < lr::kSetGearSize; ++i) lightning.gear[n][i] = static_cast<std::uint8_t>(n * 0x30u + i);
+    run.members = {lightning};
     run.summary.cloister_text = 160u;
     run.summary.floor_number = 2u;
     run.summary.floor_index = 1u;
@@ -4246,9 +4254,49 @@ void test_labyrinth_rules() {
         expect(back->board == run.board && back->inventory == run.inventory, "labyrinth: the board and the inventory come back");
         expect(back->summary.party == run.summary.party && back->summary.assists == run.summary.assists &&
                    back->summary.medals == 12u && back->summary.points == 35u && back->summary.floor_number == 2u,
-               "labyrinth: the summary comes back, the medals from the board");
+               "labyrinth: the summary comes back, the medals the board shows");
+        expect(back->members.size() == 1u && back->members[0].character == 31 && back->members[0].ex == 2500u &&
+                   back->members[0].hp_lost == 1234u && back->members[0].gear == lightning.gear,
+               "labyrinth: the members' HP, EX gauge and gear come back");
     }
     run.summary.medals = 12u;
+
+    // A file of the first version (v0.10.x): no members, the count byte
+    // before the check missing.
+    {
+        lr::Run old = run;
+        old.members.clear();
+        std::vector<std::uint8_t> v1 = lr::encode(old);
+        v1.erase(v1.end() - 9);  // the members' count
+        v1[8] = 1u;              // the version
+        v1.resize(v1.size() - 8u);
+        const std::uint64_t check = lr::fnv1a(v1.data(), v1.size());
+        for (int i = 0; i < 8; ++i) v1.push_back(static_cast<std::uint8_t>(check >> (8 * i)));
+        const std::optional<lr::Run> first = lr::decode(v1, error);
+        expect(first.has_value() && first->members.empty() && first->board == run.board && first->summary.medals == 12u,
+               "labyrinth: a run saved by v0.10 still decodes, without members (" + error + ")");
+        std::vector<std::uint8_t> v3 = lr::encode(run);
+        v3[8] = 3u;
+        v3.resize(v3.size() - 8u);
+        const std::uint64_t check3 = lr::fnv1a(v3.data(), v3.size());
+        for (int i = 0; i < 8; ++i) v3.push_back(static_cast<std::uint8_t>(check3 >> (8 * i)));
+        expect(!lr::decode(v3, error), "labyrinth: a later version is refused");
+    }
+
+    // A set's gear: what the join puts away, nothing else.
+    {
+        std::array<std::uint8_t, lr::kSetSize> set{};
+        for (std::size_t i = 0; i < set.size(); ++i) set[i] = static_cast<std::uint8_t>(i);
+        const lr::SetGear gear = lr::take_gear(set.data());
+        expect(gear.front() == 0x9Au && gear[0x1B] == 0xB5u && gear[0x1C] == 0xB8u && gear.back() == 0xC4u,
+               "labyrinth: a set's gear is +0x9A..+0xB5 and +0xB8..+0xC4");
+        std::array<std::uint8_t, lr::kSetSize> other;
+        other.fill(0xEEu);
+        lr::put_gear(other.data(), gear);
+        expect(other[0x99] == 0xEEu && other[0x9A] == 0x9Au && other[0xB5] == 0xB5u && other[0xB6] == 0xEEu &&
+                   other[0xB7] == 0xEEu && other[0xB8] == 0xB8u && other[0xC4] == 0xC4u && other[0xC5] == 0xEEu,
+               "labyrinth: gear put back leaves the rest of the set");
+    }
 
     std::vector<std::uint8_t> damaged = bytes;
     damaged[40] ^= 0x01u;
