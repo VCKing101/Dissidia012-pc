@@ -88,7 +88,7 @@ list holds seven rows at most (7.3 step 2), so pages open as lists of their own 
 | Movement | Still / Approach / Run away / Circle you / Random | Smash, Tekken (stand and approach) | R2 |
 | After blocking or being hit | Nothing / a chosen Bravery attack / HP attack / dodge / jump away / a recording slot; several picks with weights | Tekken 8, Fatal Fury | R2 |
 | Recovering after a knock-away | Off / Right away / Random (step 15: **Aerial recovery**) | all (wake-up, tech) | R2 |
-| In a chase | Nothing / Block / Dodge / Attack (clash) / Random (step 19: **Chase**, No dodge / Dodge / Random) | Dissidia | R2 |
+| In a chase | Nothing / Block / Dodge / Attack (clash) / Random (steps 19 and 23: **Chase**, None / Perfect / Random) | Dissidia | R2 |
 | EX Revenge | Off / Uses it when hit with a full EX gauge | Dissidia | R2 |
 | Assist | Off / Calls it like the CPU / Breaks your combo with it when it can | Dissidia | R2 |
 | EX Mode | Never / When the gauge is full / Always in EX Mode | SF6 and Strive character states | R2 |
@@ -1018,6 +1018,7 @@ rather than writes every frame.
       owner (owner-chase-2.log): a chase attack dodged (822); Random let two attacks through in two chases and No
       dodge five in one; in the first build's three chases No dodge never dodged, Aerial recovery on or off. Not checked: Random's split; a chase from behind; Controller 2 and the CPU (Chase does nothing for
       them); the Deck, Linux, Android.
+    - Step 23 replaced the values with None / Perfect / Random and timed the dodge by the attack.
 
 20. **The HUD under the pause.** Fixed 13 December (runs pz1 to pz5). The owner (13 December, after 0.10.1): with
     the game paused, nearly all of the interface under the pause was gone.
@@ -1126,6 +1127,30 @@ rather than writes every frame.
       (aerith addon notes). There is no one-button L+R control: L and R are pressed together, which works. With
       the starter save, Cloud's neutral Circle (above).
     - Not checked: Emendatus on the Deck, Linux or Android; a mod's learned code compiled (the runs interpreted it).
+
+23. **Chase timing.** Built 17 December. The owner (17 December): the Chase row should set when the dummy dodges,
+    Perfect, Random or None; a Bravery chase attack is dodged right away, an HP one has a small wind-up and is
+    dodged slightly later. It followed a player's report that Aerial recovery "doesn't happen right away": runs ar1
+    to ar3 and er1 found Right away recovering on the first read the game allows, on the release disc and with
+    Emendatus, and a second controller mashing Cross no sooner. The knock-away's first motion, 700 (36 reads after
+    Slashing Blow, the same against the CPU in Quick Battle), takes no Cross, nor do 702, 704 and 752.
+    - **The game.** Every main moveset (all decompiled with `tools/moveset.py`, 17 December) has the same chase
+      attacks. The Bravery ones, 810 (CHASE_ATTACK), 811 (UP), 812 (LO), 815, 816 and 820 (the counter chase's),
+      hit at motion frames 24 to 28 (22 to 28 in one of Bartz's archives, p_eht200); the HP ones, 813
+      (CHASE_ABILITY, slot class 2) and 821 (the counter chase's), at 56 to 60. A motion runs two frames a read:
+      reads 12 to 14 and 28 to 30 after the attack begins. The dodge, 822 (track 22, variant 2), is invincible for
+      frames 0 to 20.
+    - **The row.** **Chase**: None (default) / Perfect / Random, kept as `none`, `perfect`, `random` (the old
+      `no_dodge` and `dodge` are read as None and Perfect). At each chase attack of the player's the dummy holds
+      Cross for three reads. Perfect: at once for a Bravery attack (as step 19's Dodge, which the owner saw dodge:
+      822 the next read, its invincibility over before the hit, and the attack missed), 16 reads in for an HP
+      attack, the same time before its hit (`kChasePerfectHp`, one number to change). Random: that one time in two,
+      else after a Bravery attack's hit (reads 15 to 20), or well before or after an HP attack's (0 to 9, 31 to
+      35). Step 19 tapped Cross on and off for twelve reads; one press now, so a wrong time is not saved by a
+      later tap. The log says "your Bravery attack N, the dummy dodges R reads in" (or HP, or "does not dodge").
+    - Not checked in a chase: scripts did not make one (Slashing Blow's launch cannot be chased, and the test
+      save's Bartz sets lack the owner's chase combo). The HP timing rests on the moveset data and the owner's
+      description; the owner checks it.
 
 ### 7.4 Risks
 
