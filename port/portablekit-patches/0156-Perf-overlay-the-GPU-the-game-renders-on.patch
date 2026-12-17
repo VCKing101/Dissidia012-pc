@@ -1,0 +1,176 @@
+From 5fcb965eda1d66d6b62a2a2bd19177234c1bf202 Mon Sep 17 00:00:00 2001
+From: VCKing101 <59761021+VCKing101@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 13:04:58 +1030
+Subject: [PATCH] Perf overlay: the GPU the game renders on
+
+A player with a laptop's two GPUs (an integrated Intel and an NVIDIA)
+asked for the overlay to show which one the game uses, after a slowdown
+they took for the game having moved to the Intel one. The renderer picks
+the first discrete GPU when it starts and keeps it, and the settings'
+About section already names it, but the overlay is what is on screen
+while it happens.
+
+The overlay gets one more line, the fifth, between the present mode and
+the video memory: the GPU's name as its driver gives it, without what is in
+brackets and without "GeForce ", so that names fit the overlay's 32
+characters ("NVIDIA RTX 3060 Laptop GPU", "Intel UHD Graphics 770", "AMD
+Custom GPU 0405"). perf::set_device_name() takes it from the renderer.
+
+Tested: Windows, clang, in a port (Dissidia 012 Duodecim, USA disc), RX
+9070 XT, 1440x816, the overlay captured in a battle: "AMD RADEON RX 9070
+XT" on the fifth line, the VRAM line under it, the graph below. The
+shortening, compiled on its own, on eight names (NVIDIA, Intel, AMD,
+RADV, Adreno): all 26 characters or fewer. Not run: a machine with two
+GPUs, Linux, Android.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ host/gpu/vulkan_renderer.cpp |  1 +
+ host/perf/frame_stats.cpp    |  7 +++++++
+ host/perf/frame_stats.hpp    |  5 +++++
+ host/perf/perf_overlay.cpp   | 27 ++++++++++++++++++++++++++-
+ host/perf/perf_overlay.hpp   |  2 +-
+ 5 files changed, 40 insertions(+), 2 deletions(-)
+
+diff --git a/host/gpu/vulkan_renderer.cpp b/host/gpu/vulkan_renderer.cpp
+index e94cf62..94c849f 100644
+--- a/host/gpu/vulkan_renderer.cpp
++++ b/host/gpu/vulkan_renderer.cpp
+@@ -3953,6 +3953,7 @@ bool VulkanRenderer::initialize(const RendererConfig &config, std::string &error
+     VkPhysicalDeviceProperties properties{};
+     vkGetPhysicalDeviceProperties(impl.physical_device, &properties);
+     impl.device_name = properties.deviceName;
++    perf::set_device_name(impl.device_name);
+     impl.prewarm_pipelines();
+     // What a player's log needs to tell drivers and memory apart.
+     {
+diff --git a/host/perf/frame_stats.cpp b/host/perf/frame_stats.cpp
+index 2579a19..54643b2 100644
+--- a/host/perf/frame_stats.cpp
++++ b/host/perf/frame_stats.cpp
+@@ -161,6 +161,7 @@ struct State {
+     std::uint64_t video_used{};
+     std::uint64_t video_budget{};
+     std::uint64_t video_shared{};
++    std::string device_name;
+     std::array<float, kHistoryFrames> history{};
+     std::size_t cursor{};
+ };
+@@ -484,6 +485,11 @@ void set_video_memory(std::uint64_t used, std::uint64_t budget, std::uint64_t sh
+     s.video_shared = shared;
+ }
+ 
++void set_device_name(const std::string &name) {
++    const Guard guard(stats_mutex());
++    state().device_name = name;
++}
++
+ namespace {
+ 
+ // Modules that programs drawing over games load into the game's process (some
+@@ -1072,6 +1078,7 @@ void end_frame(std::uint64_t virtual_us, bool presented) {
+     out.video_used_mib = static_cast<double>(s.video_used) / kMib;
+     out.video_budget_mib = static_cast<double>(s.video_budget) / kMib;
+     out.video_shared_mib = static_cast<double>(s.video_shared) / kMib;
++    out.device_name = s.device_name;
+     out.frame_rate = s.frame_rate;
+     out.requested_rate = s.requested_rate;
+     if (options().log) print(out);
+diff --git a/host/perf/frame_stats.hpp b/host/perf/frame_stats.hpp
+index c244b44..6c695d9 100644
+--- a/host/perf/frame_stats.hpp
++++ b/host/perf/frame_stats.hpp
+@@ -130,6 +130,10 @@ void set_display_info(const std::string &present_mode, std::uint32_t width, std:
+ // overlay.
+ void set_video_memory(std::uint64_t used, std::uint64_t budget, std::uint64_t shared);
+ 
++// The GPU the game renders on, as its driver names it, for the overlay: on a
++// machine with two (a laptop's integrated and discrete GPUs) it tells which.
++void set_device_name(const std::string &name);
++
+ // Windows: programs that draw into the game's window from inside its process
+ // (an overlay, a capture hook), known by the module each loads there. A bit
+ // per overlay_hook_name() index for those loaded now; 0 elsewhere.
+@@ -175,6 +179,7 @@ struct Summary {
+     double video_used_mib{};
+     double video_budget_mib{};
+     double video_shared_mib{};
++    std::string device_name;  // set_device_name()'s, empty until the renderer starts
+ };
+ [[nodiscard]] const Summary &last_second();
+ 
+diff --git a/host/perf/perf_overlay.cpp b/host/perf/perf_overlay.cpp
+index dc04d08..e5a548a 100644
+--- a/host/perf/perf_overlay.cpp
++++ b/host/perf/perf_overlay.cpp
+@@ -4,6 +4,7 @@
+ 
+ #include <algorithm>
+ #include <cstdio>
++#include <string>
+ 
+ namespace portablekit::perf {
+ namespace {
+@@ -63,7 +64,7 @@ constexpr Glyph kFont[] = {
+ constexpr std::uint32_t kGlyphAdvance = 6u;
+ constexpr std::uint32_t kLineAdvance = 9u;
+ constexpr std::uint32_t kMargin = 2u;
+-constexpr std::uint32_t kTextLines = 5u;
++constexpr std::uint32_t kTextLines = 6u;
+ constexpr std::uint32_t kGraphTop = kMargin + kTextLines * kLineAdvance + 1u;
+ constexpr std::uint32_t kGraphHeight = kOverlayHeight - kGraphTop - kMargin;
+ constexpr float kGraphRangeMs = 50.0f;
+@@ -98,6 +99,27 @@ void draw_text(std::uint32_t *pixels, std::uint32_t x, std::uint32_t y, const ch
+     }
+ }
+ 
++// The GPU's name as its driver gives it, made to fit the overlay's width:
++// what is in brackets ("(R)", "(TM)", "(RADV VANGOGH)") and "GeForce " are
++// left out, so "NVIDIA GeForce RTX 3060 Laptop GPU" is "NVIDIA RTX 3060
++// Laptop GPU". draw_text() cuts what still does not fit.
++std::string short_device_name(const std::string &name) {
++    std::string out;
++    int depth = 0;
++    for (const char c : name) {
++        if (c == '(') {
++            ++depth;
++        } else if (c == ')') {
++            if (depth > 0) --depth;
++        } else if (depth == 0 && !(c == ' ' && (out.empty() || out.back() == ' '))) {
++            out += c;
++        }
++    }
++    if (const std::size_t at = out.find("GeForce "); at != std::string::npos) out.erase(at, 8u);
++    while (!out.empty() && out.back() == ' ') out.pop_back();
++    return out;
++}
++
+ std::uint32_t graph_row(float ms) {
+     const float clamped = std::clamp(ms, 0.0f, kGraphRangeMs);
+     return kGraphTop + kGraphHeight - 1u -
+@@ -134,6 +156,9 @@ void draw_overlay(std::uint32_t *pixels) {
+         else
+             std::snprintf(line, sizeof(line), "%s %uX%u", s.present_mode.c_str(), s.width, s.height);
+         draw_text(pixels, kMargin, y += kLineAdvance, line);
++        // The GPU the game renders on, to tell a laptop's two apart.
++        if (!s.device_name.empty())
++            draw_text(pixels, kMargin, y += kLineAdvance, short_device_name(s.device_name).c_str());
+         // Video memory used of the system's budget, and main memory used
+         // through the GPU: a used figure at the budget with shared growing
+         // means the system has moved some of the game out of video memory.
+diff --git a/host/perf/perf_overlay.hpp b/host/perf/perf_overlay.hpp
+index 1a25576..5f2dd35 100644
+--- a/host/perf/perf_overlay.hpp
++++ b/host/perf/perf_overlay.hpp
+@@ -7,7 +7,7 @@ namespace portablekit::perf {
+ // The overlay is drawn on the CPU into a small RGBA image, which the renderer
+ // scales onto the top-left corner of the presented frame.
+ inline constexpr std::uint32_t kOverlayWidth = 196u;
+-inline constexpr std::uint32_t kOverlayHeight = 81u;
++inline constexpr std::uint32_t kOverlayHeight = 90u;
+ 
+ // Fills `pixels` (kOverlayWidth x kOverlayHeight, red in the low byte) with the
+ // last second's numbers and a graph of recent frame times.
+-- 
+2.53.0.windows.1
+

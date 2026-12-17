@@ -612,3 +612,11 @@ once it was freed. With the switch: `priorities off, pageable off`. OBS's captur
 graphics, 6 GB or less, Discord's overlay or stream, the 95% log line, Linux and the Deck, Android. What would
 settle it: from a player who has it, the overlay's VRAM line before and after the slowdown, the log's `[render]`
 lines, and whether it happens with Discord's overlay off.
+
+**TEEMAD's answer** (17 December): turning Discord's overlays off at the time did not bring the frame rate back, and
+the same steps no longer make it happen. The laptop has two GPUs, an Intel one and the NVIDIA one; TEEMAD wondered
+whether the game had moved to the Intel one, and asked for the overlay to show the GPU in use. The renderer picks the
+first discrete GPU the Vulkan loader lists when it starts and keeps it for the whole run, and Settings > System >
+About already names it (`Graphics`). Patch 0156 puts the name on the overlay too, as a line above the VRAM line,
+without what is in brackets and without "GeForce " so that it fits (`NVIDIA RTX 3060 Laptop GPU`, `Intel UHD Graphics
+770`). Not run on a machine with two GPUs.
