@@ -78,6 +78,12 @@ other would need the game to draw a frame again. Bloom has the same problem, and
 The pages' cards stay at the panel's bottom while the focus moves from row to row, and move down only below a
 preview that reaches them.
 
+A card is placed by its height in the frame before, and since patch 0154 it starts on a whole pixel. ImGui puts each
+row on a whole pixel, so a card that started a fraction of a pixel lower measured a pixel taller or shorter, which
+placed it again the next frame: every card at the panel's bottom moved by a pixel each frame and never settled
+(reported on Discord for the Network page's Status, 17 December 2026). At 1920×1088 the Network, Audio and System
+cards went through five places in five frames; from a whole pixel the height no longer depends on the place.
+
 The pages' long lists of information move to the side panel as cards, so they stay in view: the Network page's
 Status, the System page's About, and on the Audio and Cheats pages the volume and the cheats that are on. A window
 less than 50 text heights wide has no side panel; the description is then under the rows, as before.

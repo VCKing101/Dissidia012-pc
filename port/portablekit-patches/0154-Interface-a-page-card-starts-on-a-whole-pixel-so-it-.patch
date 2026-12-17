@@ -1,0 +1,51 @@
+From 79d854af0e3da4cb3e38fb22e215e6944f01493f Mon Sep 17 00:00:00 2001
+From: VCKing101 <59761021+VCKing101@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 11:22:56 +1030
+Subject: [PATCH] Interface: a page card starts on a whole pixel, so it stays
+ still
+
+The settings screen's side panel keeps a page's card (Network status, Audio,
+Cheats on now, About) at its bottom by placing it with the height it
+measured the frame before. ImGui puts each row on a whole pixel, so a card
+that started a fraction of a pixel lower measured a pixel taller or
+shorter, and that height placed it again the next frame: the card moved by
+a pixel every frame and never settled. In a port at 1920x1088 the Network,
+Audio and System cards went through five places in five frames.
+
+card() now starts on a whole pixel, as the rows do; its height then does
+not depend on where it is, and the card is placed once and stays.
+
+Tested: Windows, clang, in a port (Dissidia 012 Duodecim, USA disc) at
+1920x1088, the window captured frame after frame by the input script:
+before, the Network card's rows moved between two lines and its edge with
+them; after, 15 frames of the Network page and 9 each of Audio and System
+were identical, the cards where they were before. Not built: the
+framework's own build and portablekit_host_check. Not run: Linux, Android,
+other window sizes, the card while online.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ host/ui/menu.cpp | 7 ++++++-
+ 1 file changed, 6 insertions(+), 1 deletion(-)
+
+diff --git a/host/ui/menu.cpp b/host/ui/menu.cpp
+index 24b204e..cde4342 100644
+--- a/host/ui/menu.cpp
++++ b/host/ui/menu.cpp
+@@ -2449,7 +2449,12 @@ const char *shoulder(bool right) {
+ template <typename F> float card(float width, F &&draw_contents) {
+     ImDrawList *draw = ImGui::GetWindowDrawList();
+     const float pad = look::px(18.0f);
+-    const ImVec2 min = ImGui::GetCursorScreenPos();
++    // On a whole pixel, as ImGui lays out its rows. From a fraction of a pixel
++    // the rows land on whole pixels a little nearer or farther, so the height
++    // changed with the place: the side panel, which places its card by last
++    // frame's height, moved it every frame and never settled.
++    ImVec2 min = ImGui::GetCursorScreenPos();
++    min.y = std::floor(min.y);
+     draw->ChannelsSplit(2);
+     draw->ChannelsSetCurrent(1);
+     ImGui::SetCursorScreenPos({min.x + pad, min.y + pad});
+-- 
+2.53.0.windows.1
+
