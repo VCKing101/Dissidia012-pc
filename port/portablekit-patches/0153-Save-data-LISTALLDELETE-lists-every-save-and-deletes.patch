@@ -1,0 +1,359 @@
+From bc63c53384ee9b5de8276ff1d3c26165694b15cd Mon Sep 17 00:00:00 2001
+From: VCKing101 <59761021+VCKing101@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 10:44:04 +1030
+Subject: [PATCH] Save data: LISTALLDELETE lists every save and deletes as the
+ player goes
+
+sceUtilitySavedata mode 7 is LISTALLDELETE, the PSP's list for freeing
+space: every save on the memory stick, of any game, whatever the request
+names. The player deletes as many as they like and backs out; the game is
+told only how the list closed: the cancel result, or "no data"
+(0x80110347) once no save is left. The framework had mode 7 as a delete of
+the one named save and asked about it alone. A game that names its saves
+with a wildcard (GameData*) was asked about a folder that never exists:
+"New data", and neither answer deleted anything.
+
+Mode 7 is now a list of every save folder under PSP/SAVEDATA, in name
+order, each with its icon, title and detail. SaveListRequest::delete_now
+lets a delete list delete as it goes: Yes deletes the save at once, "The
+data was deleted." (or that it could not be) is said, and the list comes
+back without it, the nearest save selected; with none left it says "There
+is no saved data." The save name in the request is left as the game wrote
+it. A scripted answer (<prefix>_SAVEDATA_ANSWERS) names a folder and
+deletes it; <prefix>_SAVEDATA_INSTANT deletes nothing. Modes 6 and 10 are
+unchanged.
+
+The message dialog leaves out control characters other than a line break:
+the interface's font drew them as a placeholder. A game has put 0x13
+before a number of kilobytes.
+
+Tested: Windows, clang, in a port (Dissidia 012 Duodecim, USA disc) with
+a scratch save folder of three saves, one a stand-in for another game's,
+in the port's own look and in the framework's (its native dialogs off):
+the list with all three, saves deleted from the end and the start, the
+last one deleted and the "no saved data" notice, the game's results
+traced (1 after Back, 0x80110347 with none left) and the game carrying on
+from both, a save written after that; the message reads "288 KB".
+hle_savedata.cpp and hle_utility.cpp also compiled without the renderer
+(-fsyntax-only). Not built: the framework's own build and
+portablekit_host_check. Not run: Linux, Android, the mouse on the list.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ host/hle/hle_savedata.cpp    | 122 +++++++++++++++++++++++++----------
+ host/hle/hle_utility.cpp     |   4 ++
+ host/ui/save_list_dialog.cpp |  30 ++++++++-
+ host/ui/save_list_dialog.hpp |  10 ++-
+ 4 files changed, 128 insertions(+), 38 deletions(-)
+
+diff --git a/host/hle/hle_savedata.cpp b/host/hle/hle_savedata.cpp
+index 3309785..7512146 100644
+--- a/host/hle/hle_savedata.cpp
++++ b/host/hle/hle_savedata.cpp
+@@ -4,8 +4,8 @@
+ // Load, save, delete, sizes and the list modes are answered from those
+ // folders; each game uses its own few. <prefix>_TRACE_SAVEDATA prints every
+ // request, which is how to find out which a game asks for.
+-// The modes that ask the player on a PSP (the list modes, SAVE and DELETE)
+-// draw the port's save-data dialog and wait for the answer; the others do
++// The modes that ask the player on a PSP (the list modes and SAVE) draw the
++// port's save-data dialog and wait for the answer; the others do
+ // their work at once and report QUIT after a few polls (utility_dialog.hpp).
+ #include "../profile.hpp"
+ #include "hle_common.hpp"
+@@ -78,7 +78,10 @@ enum Mode : std::uint32_t {
+     kListLoad = 4,
+     kListSave = 5,
+     kListDelete = 6,
+-    kDelete = 7,
++    // The PSP's list for freeing space: every save on the memory stick, of
++    // any game, whatever the request names. The player deletes as many as
++    // they like and backs out.
++    kListAllDelete = 7,
+     kSizes = 8,
+     kAutoDelete = 9,
+     kSingleDelete = 10,
+@@ -98,7 +101,7 @@ enum Mode : std::uint32_t {
+ 
+ const char *mode_name(std::uint32_t mode) {
+     static const char *const names[] = {"AUTOLOAD", "AUTOSAVE", "LOAD", "SAVE", "LISTLOAD", "LISTSAVE",
+-                                        "LISTDELETE", "DELETE", "SIZES", "AUTODELETE", "SINGLEDELETE", "LIST",
++                                        "LISTDELETE", "LISTALLDELETE", "SIZES", "AUTODELETE", "SINGLEDELETE", "LIST",
+                                         "FILES", "MAKEDATASECURE", "MAKEDATA", "READDATASECURE", "READDATA",
+                                         "WRITEDATASECURE", "WRITEDATA", "ERASESECURE", "ERASE", "DELETEDATA",
+                                         "GETSIZE"};
+@@ -474,16 +477,20 @@ std::uint32_t do_list(psprecomp::GuestMemory &memory, std::uint32_t params) {
+     return result::kOk;
+ }
+ 
+-// The modes that ask the player on a PSP: the three list modes, where the
+-// player picks a slot, and saving and deleting one named save, which ask
+-// first. They are drawn by the interface (host/ui/save_list_dialog.hpp) and
+-// stay VISIBLE until the player has answered; the work is done then.
++// The modes that ask the player on a PSP: the list modes, where the player
++// picks a slot, and saving one named save, which asks first. They are drawn
++// by the interface (host/ui/save_list_dialog.hpp) and stay VISIBLE until the
++// player has answered; the work is done then. LISTALLDELETE is the exception:
++// it lists every save on the memory stick, deletes each one the player
++// confirms at once, and stays up until the player backs out, which is all it
++// reports (or that no save is left).
+ //
+ //   <prefix>_SAVEDATA_ANSWERS=new,cancel,DATA01,first
+ //       answers the next asking requests in order, without drawing them: a
+ //       save name, "new" (the first listed slot with no save), "first" (the
+-//       first listed slot with one) or "cancel". For tests and runs without a
+-//       window.
++//       first listed slot with one) or "cancel". For LISTALLDELETE a save is
++//       named by its folder, and the one answer deletes it and backs out. For
++//       tests and runs without a window.
+ //   <prefix>_SAVEDATA_INSTANT=1
+ //       no dialog, as before, but nothing is overwritten or deleted without a
+ //       person: a list load takes the first save there is, a list save the
+@@ -498,9 +505,9 @@ Asking asking_mode(std::uint32_t mode) {
+     switch (mode) {
+     case kListLoad:
+     case kListSave:
+-    case kListDelete: return Asking::List;
+-    case kSave:
+-    case kDelete: return Asking::Single;
++    case kListDelete:
++    case kListAllDelete: return Asking::List;
++    case kSave: return Asking::Single;
+     default: return Asking::No;
+     }
+ }
+@@ -511,7 +518,7 @@ ui::SaveAction save_action(std::uint32_t mode) {
+     case kListSave:
+     case kSave: return ui::SaveAction::Save;
+     case kListDelete:
+-    case kDelete: return ui::SaveAction::Delete;
++    case kListAllDelete: return ui::SaveAction::Delete;
+     default: return ui::SaveAction::Load;
+     }
+ }
+@@ -572,31 +579,69 @@ std::string format_time(std::filesystem::file_time_type written) {
+     return text;
+ }
+ 
+-// The slots the request offers: the listed names for a list mode, else the
+-// one save name; each with what its PARAM.SFO says when it holds a save.
+-std::vector<Slot> request_slots(const psprecomp::GuestMemory &memory, std::uint32_t params, Asking asking) {
++// A save in `folder`: when it was written, what its PARAM.SFO says, its icon.
++void describe(Slot &slot, const std::filesystem::path &folder) {
++    slot.exists = true;
++    std::error_code error;
++    slot.modified = format_time(std::filesystem::last_write_time(folder, error));
++    std::ifstream in(folder / "PARAM.SFO", std::ios::binary);
++    const std::vector<std::uint8_t> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
++    if (const auto sfo = savedata::ParamSfo::parse(bytes)) {
++        slot.title = sfo->string("SAVEDATA_TITLE").value_or("");
++        slot.detail = sfo->string("SAVEDATA_DETAIL").value_or("");
++    }
++    std::ifstream icon(folder / "ICON0.PNG", std::ios::binary);
++    slot.icon.assign(std::istreambuf_iterator<char>(icon), std::istreambuf_iterator<char>());
++}
++
++// The folders of every save on the memory stick, of any game, in name order:
++// what LISTALLDELETE offers. A save is named by its whole folder there.
++std::vector<std::string> all_save_folders() {
++    std::vector<std::string> folders;
++    std::error_code error;
++    for (const auto &entry : std::filesystem::directory_iterator(savedata::savedata_root(state().memory_stick), error)) {
++        savedata::SaveFiles files;
++        files.save_name = entry.path().filename().string();
++        if (savedata::save_exists(state().memory_stick, files)) folders.push_back(files.save_name);
++    }
++    std::sort(folders.begin(), folders.end());
++    return folders;
++}
++
++// Deletes the save in `folder` (a name all_save_folders gave).
++bool delete_folder(const std::string &folder) {
++    savedata::SaveFiles files;
++    files.save_name = folder;
++    const bool deleted = !folder.empty() && savedata::delete_save(state().memory_stick, files);
++    std::cerr << "[savedata] " << (deleted ? "deleted " : "could not delete ")
++              << savedata::save_folder(state().memory_stick, files).string() << std::endl;
++    return deleted;
++}
++
++// The slots the request offers: every save on the memory stick for
++// LISTALLDELETE, the listed names for another list mode, else the one save
++// name; each with what its PARAM.SFO says when it holds a save.
++std::vector<Slot> request_slots(const psprecomp::GuestMemory &memory, std::uint32_t params, std::uint32_t mode,
++                                Asking asking) {
++    std::vector<Slot> slots;
++    if (mode == kListAllDelete) {
++        for (const std::string &folder : all_save_folders()) {
++            Slot slot;
++            slot.name = folder;
++            describe(slot, savedata::savedata_root(state().memory_stick) / folder);
++            slots.push_back(std::move(slot));
++        }
++        return slots;
++    }
+     std::vector<std::string> names;
+     if (asking == Asking::List) names = save_name_list(memory, memory.load32(params + param::kSaveNameList));
+     if (names.empty()) names.push_back(save_name_at(memory, params + param::kSaveName));
+-    std::vector<Slot> slots;
+     for (const std::string &name : names) {
+         Slot slot;
+         slot.name = name;
+         const auto files = files_for(memory, params, name);
+-        slot.exists = savedata::save_exists(state().memory_stick, files);
+-        if (slot.exists) {
+-            const auto folder = savedata::save_folder(state().memory_stick, files);
+-            std::error_code error;
+-            slot.modified = format_time(std::filesystem::last_write_time(folder, error));
+-            std::ifstream in(folder / "PARAM.SFO", std::ios::binary);
+-            const std::vector<std::uint8_t> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+-            if (const auto sfo = savedata::ParamSfo::parse(bytes)) {
+-                slot.title = sfo->string("SAVEDATA_TITLE").value_or("");
+-                slot.detail = sfo->string("SAVEDATA_DETAIL").value_or("");
+-            }
+-            std::ifstream icon(folder / "ICON0.PNG", std::ios::binary);
+-            slot.icon.assign(std::istreambuf_iterator<char>(icon), std::istreambuf_iterator<char>());
+-        }
++        if (savedata::save_exists(state().memory_stick, files))
++            describe(slot, savedata::save_folder(state().memory_stick, files));
+         slots.push_back(std::move(slot));
+     }
+     return slots;
+@@ -665,7 +710,7 @@ void set_choice(std::optional<std::string> choice, const char *by) {
+ void start_asking(psprecomp::GuestMemory &memory, std::uint32_t params, std::uint32_t mode, Asking asking) {
+     AskingState &a = asking_state();
+     a = AskingState{true, params, mode, dialog_status::kInit, std::nullopt, a.serial + 1u};
+-    const std::vector<Slot> slots = request_slots(memory, params, asking);
++    const std::vector<Slot> slots = request_slots(memory, params, mode, asking);
+     if (savedata_instant()) {
+         set_choice(instant_choice(slots, mode), "SAVEDATA_INSTANT");
+         return;
+@@ -686,6 +731,8 @@ void start_asking(psprecomp::GuestMemory &memory, std::uint32_t params, std::uin
+     const unsigned serial = a.serial;
+     std::vector<std::string> names;
+     for (const Slot &slot : slots) names.push_back(slot.name);
++    if (mode == kListAllDelete)
++        request.delete_now = [names](std::size_t index) { return delete_folder(names[index]); };
+     if (ui::open_game_save_list(std::move(request), [serial, names](std::optional<std::size_t> index) {
+             if (asking_state().serial != serial || !asking_state().active) return;
+             set_choice(index ? std::optional<std::string>(names[*index]) : std::nullopt, "player");
+@@ -701,6 +748,12 @@ void start_asking(psprecomp::GuestMemory &memory, std::uint32_t params, std::uin
+ std::uint32_t finish_asking(psprecomp::GuestMemory &memory) {
+     const AskingState &a = asking_state();
+     const std::optional<std::string> &choice = *a.choice;
++    if (a.mode == kListAllDelete) {
++        // The player deleted as they went (a scripted answer deletes here)
++        // and backed out; the save name is left as the game wrote it.
++        if (choice) (void)delete_folder(*choice);
++        return all_save_folders().empty() ? result::kDeleteNoData : result::kCancelled;
++    }
+     if (!choice) return result::kCancelled;
+     write_cstring(memory, a.params + param::kSaveName, *choice, 20u);
+     switch (a.mode) {
+@@ -750,8 +803,7 @@ std::uint32_t run_request(psprecomp::GuestMemory &memory, std::uint32_t params)
+     case kAutoSave:
+     case kSave:
+         return do_save(memory, params, save_name);
+-    // The list modes, SAVE and DELETE ask the player first (start_asking).
+-    case kDelete:
++    // The list modes and SAVE ask the player first (start_asking).
+     case kAutoDelete:
+     case kSingleDelete:
+         return do_delete(memory, params, save_name);
+diff --git a/host/hle/hle_utility.cpp b/host/hle/hle_utility.cpp
+index 59780e2..7c83a3e 100644
+--- a/host/hle/hle_utility.cpp
++++ b/host/hle/hle_utility.cpp
+@@ -569,6 +569,10 @@ void register_msg_dialog(HleRegistrar &hle) {
+             text = "An error has occurred.\n(" + psprecomp::hex32(code) + ")";
+         } else {
+             text = read_cstring(memory, params + msg::kMessage, 512u);
++            // A control character other than a line break is left out: the
++            // interface's font has nothing to draw for it but a placeholder.
++            // A game has put 0x13 before a number.
++            std::erase_if(text, [](char c) { return static_cast<unsigned char>(c) < 0x20u && c != '\n'; });
+         }
+         const unsigned serial = state.serial + 1u;
+         state = MsgDialogState{};
+diff --git a/host/ui/save_list_dialog.cpp b/host/ui/save_list_dialog.cpp
+index db49bc0..3aff38e 100644
+--- a/host/ui/save_list_dialog.cpp
++++ b/host/ui/save_list_dialog.cpp
+@@ -83,6 +83,33 @@ std::pair<std::string, bool> question(const SaveSlot &slot, SaveAction action) {
+     return {what, true};
+ }
+ 
++// A list that deletes as it goes (SaveListRequest::delete_now): the slot
++// deleted, the outcome said, then the list again with the next save selected,
++// or, once none is left, its "no saved data" notice.
++void delete_now(std::size_t index) {
++    Dialog &d = dialog();
++    const bool deleted = d.request.delete_now(index);
++    if (deleted) {
++        d.request.slots[index].exists = false;
++        std::optional<std::size_t> next;
++        for (std::size_t i = index + 1u; i < d.request.slots.size() && !next; ++i)
++            if (usable(d.request.slots[i], d.request.action)) next = i;
++        for (std::size_t i = index; i-- > 0u && !next;)
++            if (usable(d.request.slots[i], d.request.action)) next = i;
++        if (next) d.selected = *next;
++    }
++    d.asking = true;
++    MessageRequest request;
++    request.text = deleted ? "The data was deleted." : "The data could not be deleted.";
++    open_game_message(std::move(request), [](MessageAnswer) {
++        Dialog &state = dialog();
++        if (!state.open) return;
++        state.asking = false;
++        take_game();
++        state.focus_pending = true;
++    });
++}
++
+ void ask(std::size_t index) {
+     Dialog &d = dialog();
+     d.selected = index;
+@@ -97,7 +124,8 @@ void ask(std::size_t index) {
+         if (!state.open) return;
+         state.asking = false;
+         if (answer == MessageAnswer::Yes) {
+-            finish(index);
++            if (state.request.delete_now && state.request.action == SaveAction::Delete) delete_now(index);
++            else finish(index);
+             return;
+         }
+         // No or back: a single request ends there, a list goes back to it.
+diff --git a/host/ui/save_list_dialog.hpp b/host/ui/save_list_dialog.hpp
+index 6af23cc..edd663d 100644
+--- a/host/ui/save_list_dialog.hpp
++++ b/host/ui/save_list_dialog.hpp
+@@ -17,7 +17,9 @@
+ // of the save in it or "New data"; the player picks one, confirms it in a
+ // Yes/No question (an overwrite or a delete opens on No), or backs out. A
+ // single request (one named save) asks only the question. Loading and
+-// deleting list only the slots that hold a save.
++// deleting list only the slots that hold a save. A delete list may instead
++// delete as it goes (SaveListRequest::delete_now), as the PSP's list for
++// freeing space does: it stays up until the player backs out.
+ //
+ // The game keeps running behind it, as it does behind the PSP's dialog, but
+ // reads a neutral pad until the dialog closes. A port can draw it in a look
+@@ -40,10 +42,14 @@ struct SaveListRequest {
+     std::vector<SaveSlot> slots;
+     std::size_t focus{};  // the slot selected first
+     bool single{};        // one slot: ask the question only
++    // A delete list that deletes as it goes: Yes calls this with the slot's
++    // index (on the interface's thread), the outcome is said, and the list
++    // comes back without the slot. True when the slot was deleted.
++    std::function<bool(std::size_t)> delete_now;
+ };
+ 
+ // Called once: the index of the slot the player confirmed, or nullopt after
+-// backing out.
++// backing out (always, for a list that deletes as it goes).
+ using SaveListDone = std::function<void(std::optional<std::size_t>)>;
+ 
+ // Opens the dialog over the running game. False when there is no interface
+-- 
+2.53.0.windows.1
+
