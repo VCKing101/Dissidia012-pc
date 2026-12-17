@@ -118,6 +118,11 @@ constexpr std::uint32_t kPpEarned = 0xFDF0u;   // save image: all the PP ever wo
 constexpr std::uint32_t kEndRun = 0x088F40F0u;
 constexpr std::uint32_t kParkInventory = 0x088F2E68u;   // (section)
 constexpr std::uint32_t kParkCharacter = 0x088F3550u;   // (section, slot, character)
+// (save root +0xF58, character) -> the character's record (0x778 bytes, its
+// ID first; a shared blank record, ID 0xFF, for a character without one).
+constexpr std::uint32_t kRecordOf = 0x088CB164u;
+constexpr std::uint32_t kRecords = 0xF58u;
+constexpr std::uint32_t kRecordSize = 0x778u;
 constexpr std::uint32_t kAllocate = 0x08862758u;        // (size) -> block
 constexpr std::uint32_t kLogicalPad = 0x088729A0u;
 constexpr std::uint32_t kAfterLeave = 0x088CB054u;
@@ -210,6 +215,20 @@ std::uint32_t work(Guest *g) {
     return in_ram(g, w, kWorkSize) ? w : 0u;
 }
 
+// The board's counts (work block; menu 0x089F26E0 steps one: +4 the value,
+// +8 the steps, +0xA the step reached, +0xC the handle of its ticking sound,
+// cleared once the sound is stopped). The results' two are +0x3250 and +0x3264.
+constexpr std::uint32_t kCounts[] = {0x31E8u, 0x31FCu, 0x3210u, 0x3224u, 0x3250u, 0x3264u};
+constexpr std::uint32_t kCountSound = 0xCu;
+
+// The counts' sounds still playing (for the trace).
+int count_sounds(Guest *g, std::uint32_t w) {
+    int playing = 0;
+    for (const std::uint32_t count : kCounts)
+        if (g_ld32(g, w + count + kCountSound) != 0u) ++playing;
+    return playing;
+}
+
 // ---- The run file ----------------------------------------------------------
 
 fs::path memory_stick() {
@@ -257,6 +276,13 @@ std::uint64_t section_check(Guest *g) {
     return rules::fnv1a(section.data(), section.size());
 }
 
+// A playable character's record in the save; 0 for any other ID.
+std::uint32_t record_of(Guest *g, std::int32_t character) {
+    if (character < 1 || character > 0x22) return 0u;
+    const std::uint32_t record = g_call2(g, kRecordOf, root(g) + kRecords, static_cast<std::uint32_t>(character));
+    return in_ram(g, record, kRecordSize) && g_ld8s(g, record) == character ? record : 0u;
+}
+
 // ---- Saving ------------------------------------------------------------------
 
 // The run as it is while the board is up, before the exit puts the save's
@@ -275,6 +301,19 @@ std::optional<rules::Run> capture(Guest *g) {
         run.party_slots[i] = g_ld32s(g, r + kSection + kPartyRecord * i);
     run.board = read(g, w + kBoard, rules::kBoardSize);
     run.inventory = read(g, r + kImage + kInventory, rules::kInventorySize);
+    // Each member's HP, EX gauge and the gear worn in the run, which the end
+    // of the run clears and gives the character's own gear back over.
+    for (const std::int32_t id : run.party_slots) {
+        const std::uint32_t record = record_of(g, id);
+        if (record == 0u) continue;
+        rules::Member m;
+        m.character = id;
+        m.ex = static_cast<std::uint16_t>(g_ld16s(g, record + rules::kRecordEx));
+        m.hp_lost = g_ld32(g, record + rules::kRecordHpLost);
+        const std::vector<std::uint8_t> sets = read(g, record + rules::kRecordSets, rules::kSets * rules::kSetSize);
+        for (std::size_t n = 0; n < rules::kSets; ++n) m.gear[n] = rules::take_gear(sets.data() + n * rules::kSetSize);
+        run.members.push_back(m);
+    }
 
     rules::Summary &s = run.summary;
     const std::uint32_t board = w + kBoard;
@@ -320,7 +359,11 @@ void run_end_run(Guest *g, const decomp::CallState &in, GuestRegs &out) {
     GuestRegs regs = arguments_of(in);
     const std::uint32_t caller = in.gpr[31];
     const bool from_labyrinth = caller >= kCodeStart && caller < kCodeEnd;
-    if (s.trace) std::cout << "[labyrinth] end of a run from " << hex(caller) << std::endl;
+    if (s.trace) {
+        const std::uint32_t w = work(g);
+        std::cout << "[labyrinth] end of a run from " << hex(caller) << "; count sounds playing: "
+                  << (w != 0u ? count_sounds(g, w) : 0) << std::endl;
+    }
     if (s.test_save_on_exit && from_labyrinth && !s.saving) {
         s.saving = true;
         remember_pp(g, s);
@@ -353,6 +396,14 @@ void run_end_run(Guest *g, const decomp::CallState &in, GuestRegs &out) {
     s.saved = true;
     std::cout << "[labyrinth] run saved to " << path.string() << ": " << rules::location(run->summary) << ", medals "
               << run->summary.medals << std::endl;
+    for (const rules::Member &m : run->members) {
+        int worn = 0;
+        for (const rules::SetGear &set : m.gear)
+            for (std::size_t i = 0; i < 14u; ++i)  // equipment and accessories, s16 each
+                if (set[2u * i] != 0xFFu || set[2u * i + 1u] != 0xFFu) ++worn;
+        std::cout << "[labyrinth]   member " << m.character << ": HP lost " << m.hp_lost << ", EX " << m.ex
+                  << ", pieces worn in the five sets " << worn << std::endl;
+    }
 }
 
 // ---- Continuing --------------------------------------------------------------
@@ -372,6 +423,18 @@ bool apply(Guest *g, const rules::Run &run) {
     g_call1(g, kParkInventory, section);
     for (std::uint32_t i = 0; i < rules::kPartySlots; ++i)
         if (run.party_slots[i] > 0) g_call3(g, kParkCharacter, section, i, static_cast<std::uint32_t>(run.party_slots[i]));
+    // Each member as the run left them: HP, EX gauge and the run's gear in
+    // the sets the join has just cleared.
+    for (const rules::Member &m : run.members) {
+        const std::uint32_t record = record_of(g, m.character);
+        if (record == 0u) continue;
+        g_st16(g, record + rules::kRecordEx, m.ex);
+        g_st32(g, record + rules::kRecordHpLost, m.hp_lost);
+        std::vector<std::uint8_t> sets = read(g, record + rules::kRecordSets, rules::kSets * rules::kSetSize);
+        for (std::size_t n = 0; n < rules::kSets; ++n) rules::put_gear(sets.data() + n * rules::kSetSize, m.gear[n]);
+        write(g, record + rules::kRecordSets, sets);
+    }
+    if (run.members.empty()) std::cout << "[labyrinth] a run saved by v0.10: the party's HP and gear were not kept" << std::endl;
     // What the run had found.
     const std::uint32_t inventory = r + kImage + kInventory;
     write(g, inventory, rules::merge_inventory(read(g, inventory, rules::kInventorySize), run.inventory));
@@ -758,8 +821,17 @@ void run_place_hand(Guest *g, const decomp::CallState &in, GuestRegs &) {
 // bits the handler ends the run (the save), starts the autosave and leaves.
 // For a run being saved the port confirms them on their first frame, from the
 // handler's call to the results' update (menu 0x089F9C08).
+//
+// The results count up with a ticking sound (menu sound 21, its handle kept
+// with the count, kCounts), which the count stops when it reaches its end
+// (menu 0x089F26E0). The game takes a confirm
+// only once the counts are done (work block +0x3238 bit 0x200); a press before
+// that ends them at once (menu 0x089F9A78, from 0x08A04DD0), and so does the
+// port before it confirms: without it, the sound went on for good in the
+// start menu, one more each time a run was saved.
 constexpr std::uint32_t kResultsUpdate = 0x089F9C08u;        // (object)
 constexpr std::uint32_t kResultsUpdateFromResults = 0x08A04B18u;
+constexpr std::uint32_t kEndCounts = 0x089F9A78u;            // (object)
 constexpr std::uint32_t kResultsState = 11u;
 constexpr std::uint32_t kConfirmed = 0x1u, kFadeDone = 0x4u, kSaving = 0x2000u;  // board flags
 constexpr std::uint32_t kSoundObject = 0x089D6C30u;
@@ -798,8 +870,11 @@ void run_results_update(Guest *g, const decomp::CallState &in, GuestRegs &) {
     if (w == 0u || g_ld32(g, w + kBoardState) != kResultsState) return;
     if ((g_ld32(g, w + kBoardFlags) & (kConfirmed | kSaving)) != 0u) return;
     s.results_confirmed = true;
+    g_call1(g, kEndCounts, in.gpr[4]);  // calls this update again, from elsewhere
     confirm_results(g, w);
-    if (s.trace) std::cout << "[labyrinth] the results confirmed for the run being saved" << std::endl;
+    if (s.trace)
+        std::cout << "[labyrinth] the results confirmed for the run being saved; count sounds playing: "
+                  << count_sounds(g, w) << std::endl;
 }
 
 // Without local versus: the three shared main functions, the original each
@@ -929,13 +1004,26 @@ void run_logical_pad(Guest *g, const decomp::CallState &in, GuestRegs &out) {
     std::error_code ec;
     const fs::path poke = s.dump_dir / "poke.req";
     if (fs::exists(poke, ec)) {
+        // OFFSET VALUE: a board block word. @ADDRESS VALUE [WIDTH]: guest
+        // memory, WIDTH 1, 2 or 4 bytes (4 if left out).
         std::ifstream lines(poke);
-        std::string offset, value;
+        std::string line;
         const std::uint32_t w = work(g);
-        while (lines >> offset >> value) {
-            const std::uint32_t at = static_cast<std::uint32_t>(std::stoul(offset, nullptr, 16));
+        while (std::getline(lines, line)) {
+            std::istringstream fields(line);
+            std::string offset, value;
+            int width = 4;
+            if (!(fields >> offset >> value)) continue;
+            fields >> width;
+            const bool absolute = offset[0] == '@';
+            const std::uint32_t at = static_cast<std::uint32_t>(std::stoul(offset.substr(absolute ? 1u : 0u), nullptr, 16));
             const std::uint32_t v = static_cast<std::uint32_t>(std::stoul(value, nullptr, 16));
-            if (w != 0u && at + 4u <= rules::kBoardSize) {
+            if (absolute && in_ram(g, at, 4u)) {
+                if (width == 1) g_st8(g, at, static_cast<std::uint8_t>(v));
+                else if (width == 2) g_st16(g, at, static_cast<std::uint16_t>(v));
+                else g_st32(g, at, v);
+                std::cout << "[labyrinth] poke " << hex(at) << " = " << hex(v) << " (" << width << ")" << std::endl;
+            } else if (!absolute && w != 0u && at + 4u <= rules::kBoardSize) {
                 g_st32(g, w + kBoard + at, v);
                 std::cout << "[labyrinth] poke board +" << hex(at) << " = " << hex(v) << std::endl;
             }

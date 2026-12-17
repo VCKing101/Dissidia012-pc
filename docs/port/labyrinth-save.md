@@ -28,10 +28,19 @@ below). The Labyrinth is "Colosseum" inside the game: menu overlay `0x089ED0D8..
 - **The board block**, work `+0x2724`, 0x9AC bytes: the board, hand, party and run state. Before a battle the game
   copies it to a buffer of its own (pointer at main `0x09B6DA50`, allocated by menu `0x08A04E84` through main
   `0x08862758`), and after it builds the board from the buffer again (menu `0x089FAB54`, every entry mode but 0).
-  Known fields: floor record `+0x0A` (u16), points `+0x80`, medals won `+0x84` and medals spent on treasure `+0x88`
-  (the board shows won less spent, and the exit's tally turns that many into PP), party `+0x760` and assists `+0x788`
-  (five s32 character IDs each). Found by winning battles with the Defeat with Select cheat: `+0x84` went 0, 3, 5
-  with the board's count, and a treasure card set `+0x88` to 1 (the count shown went to 4 on the next floor).
+  Known fields: the medals the board shows `+0x10` (u16; menu `0x089F3498` draws it and many other places read it),
+  floor record `+0x0A` (u16), points `+0x80`, every medal won in the run `+0x84`, treasures opened `+0x88` (menu
+  `0x089F1E98` adds one per treasure, whatever it cost), party `+0x760` and assists `+0x788` (five s32 character IDs
+  each). The first builds took the medals for `+0x84` less `+0x88`, which matched while every treasure cost one
+  medal; a player's run on 13F had 216 that way and 135 on the board (v0.10.2).
+- **The party members' records**: each character's record in the save (0x778 bytes, main `0x088CB164(save root
+  +0xF58, character)`) keeps what the run does to the character: the HP lost `+0xC` (u32: menu `0x089FA8AC` stores
+  maximum less current after a battle, `0x089FA83C` gives the HP back from it), the EX gauge `+6` (u16, up to
+  10000), and the gear worn in the run in the five sets of 0xC6 bytes from `+0x10`: equipment (4 x s16 at set
+  `+0x9A`), accessories (10 x s16 at `+0xA2`), assist (`+0xB8` character, `+0xB9` costume), summonstone (`+0xBA`)
+  and five byte pairs at `+0xBB`. The end of a run clears `+6` and `+0xC` for every character (main `0x088F3B18`)
+  and gives each member's own gear back over the run's (main `0x088F37BC`, then main `0x088F3B80` takes off what the
+  inventory no longer holds).
 - **The mode block**, main `0x09B6DA40`: `+0` the entry mode (set by menu `0x089EF05C(object, mode, first
   character)`: 0 a new run from Character Select, 1 and 2 back from a battle won or lost, 3 back from Customize),
   `+4` the run's first character, `+8` the board state to come back to, `+0xC` the floor's loaded resource (0 here
@@ -54,8 +63,9 @@ The inventory block (save image `+0xE7D8`, 0x160C bytes) is 683 equipment entrie
 
 "Save run and exit" sets the run to be saved and hands the game row 1 (below). The exit runs as the game's own;
 in main `0x088F40F0` from the Labyrinth the port first takes the run (the board block, the mode block's `+4`, `+8`
-and `+0xC`, the party records' characters, the inventory block, and a summary: floor name and number from the
-floor's record at work `+0x34`, `+6` and `+8`, party, assists, medals, points), lets the game put the save's things
+and `+0xC`, the party records' characters, each member's HP lost, EX gauge and run gear from the character's
+record, the inventory block, and a summary: floor name and number from the floor's record at work `+0x34`, `+6`
+and `+8`, party, assists, medals, points), lets the game put the save's things
 back, and writes the file with an FNV-1a check of the Labyrinth section as the exit left it. The exit's tally
 gives a PP per medal (4 for 4 medals, seen) and adds them to the save's PP ever won (save image `+0xFDF0`, which
 rises with every PP a battle gives too); both are put back to what they were when the row was chosen, so a run's
@@ -72,9 +82,18 @@ port saves it), starts the autosave (flag `0x2000`) and, once it is done, leaves
 being saved the port does the confirming itself on the results' first frame, from the handler's call to their
 update (menu `0x089F9C08`): the screen goes white at once and the game saves.
 
-File (`d012_labyrinth_rules.cpp`): `D012LABY`, version 1, the save's game name and folder (save root `+0x21C` and
+The results count up with a ticking sound (menu sound 21 through main `0x088D4BF4`; the handle is kept with the
+count, work `+0x3250 + 0xC`, and `+0x3264 + 0xC` for the second). A count stops its sound when it reaches its end
+(menu `0x089F26E0`, main `0x088D4C40`). The game takes the confirm only once the counts are done (work `+0x3238`
+bit `0x200`); a press before that ends them at once (menu `0x089F9A78`, from `0x08A04DD0`). The port's confirm
+calls that first. Without it (v0.10.0 to v0.10.2) the ticking went on in the start menu after "Save run and
+exit", one more each time a run was saved in the same session.
+
+File (`d012_labyrinth_rules.cpp`): `D012LABY`, version 2, the save's game name and folder (save root `+0x21C` and
 `+0x22C`, the game's request for `DISSIDIA.BIN`), the section check, the mode block's words, the party records'
-characters, the summary, the board block, the inventory block, FNV-1a of all of it. About 8 KB.
+characters, the summary, the board block, the inventory block, the members (count, then each one's character, EX
+gauge, HP lost and 5 x 0x29 bytes of set gear), FNV-1a of all of it. About 9 KB. Version 1 (v0.10.0 to v0.10.2)
+had no members and is still read: such a run continues with full HP and without its gear, as it did then.
 
 ## Continuing
 
@@ -87,10 +106,12 @@ equipment and items gained meanwhile stay:
 1. the run area must be empty (it is after any end of a run);
 2. main `0x088F2E68`: the save's things put away;
 3. main `0x088F3550` for each of the run's party records: each member's equipment put away again;
-4. the inventory's counts, summonstones' uses and flags, and gil from the run (`merge_inventory`);
-5. a board buffer from the game's allocator with the board block, the mode block's words;
-6. menu `0x089EF05C(object, 3, first character)` in place of Character Select: the Labyrinth starts as back from
-   Customize and builds the board from the buffer, as after a battle.
+4. each member's HP lost, EX gauge and run gear written back into the character's record, over what the join has
+   just cleared (the bytes the join puts away, nothing else of the set);
+5. the inventory's counts, summonstones' uses and flags, and gil from the run (`merge_inventory`);
+6. a board buffer from the game's allocator with the board block, the mode block's words;
+7. menu `0x089EF05C(object, 3, first character)` in place of Character Select: the Labyrinth starts as back from
+   Customize and builds the board from the buffer, as after a battle (the HP from the records' `+0xC`).
 
 Discard deletes the file and starts Character Select. Cancel starts nothing there and starts the start menu at the
 game's next vblank wait (`sceDisplayWaitVblankStart[CB]`, wrapped in `d012_hle.cpp`): the launcher runs inside the
@@ -130,7 +151,8 @@ registers those three itself.
 - `D012_TRACE_LABYRINTH=1`: the entry mode, the board's state and every change to the board block, logged.
 - `D012_LABYRINTH_DUMP_DIR=<dir>`: also the whole of guest RAM and a summary at each entry and board exit, and when
   `<dir>/dump.req` appears (its first line names the dump); `<dir>/poke.req` lines `OFFSET VALUE` (hex) write board
-  block words.
+  block words, and `@ADDRESS VALUE [WIDTH]` guest memory (WIDTH 1, 2 or 4 bytes).
+- With the trace on, the end of a run and the port's confirm log how many count sounds are still playing.
 - `D012_TEST_LABYRINTH_SAVE_ON_EXIT=1`: every "Exit without pitching a tent" saves, for tests without the row.
 
 ## Checked
