@@ -513,7 +513,19 @@ or before has the input key only, so the first update from one compiles in full.
 When the C++ does change, only the parts that changed compile: `game-code-cache/` keeps each of the 324 parts'
 objects under the SHA-256 of what it is made from (the compiler, `sdk/`, the flags, its library's headers and its
 own source), and the libraries are linked from it; the cache keeps the last compile's objects only. A second forced
-compile on 15 November 2026 compiled 0 of 324 parts (the recompiles and linking only).
+compile on 15 November 2026 compiled 0 of 324 parts (the recompiles and linking only). Each object is flushed to the
+disk before it takes its name there; an object that is a file of zeros counts as missing and compiles again; and a
+library whose link fails with objects from the cache compiles those again and links once more. A player's PC
+(18 December 2026) had two objects of zeros in its cache, most likely from a crash or power cut during an earlier
+compile: the file system kept the names and sizes but not the bytes. The linker takes a file of zeros for an object
+with nothing in it, so every setup run after failed with "undefined symbol" for those two parts. Not every such object
+fails the link: without `d012_math.cpp`'s, a library links with the C runtime's maths instead. A disc mod's compile
+(below) does the same with its `cache/`. Checked on 18 December 2026 with the installer build: a whole compile took
+4 min 16 s with the flushes (20 jobs, the G: hard drive, another copy of the game running); with `main.dll`'s units 90
+and 104 zeroed, as on the player's PC, it compiled those 2 again; with one of the extra overlay's objects replaced by
+another (whole, but the wrong one), its link failed with "duplicate symbol", and it compiled that library's 5 parts
+again and linked; a disc mod's compile did the same for 2 zeroed objects and for a wrong one (75 parts again). Each
+library came out the same as the first compile's but for its timestamps.
 
 The Android app does the same on the phone (`host/d012_device_compile.cpp`, through PortableKit's
 `GameProfile::prepare_game`): its APK carries clang and lld built for Android (`tools/port/android_compiler.sh`)
