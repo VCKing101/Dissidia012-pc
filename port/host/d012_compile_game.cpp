@@ -71,7 +71,13 @@
 // game-code-cache/ beside the program keeps every part's object under the
 // SHA-256 of what it is made from (the tools, the flags, its library's headers
 // and its own source), and the libraries are linked from it. A new compiler,
-// sdk/ or set of flags compiles every part again.
+// sdk/ or set of flags compiles every part again. Each object is flushed to
+// the disk before it takes its name in the cache (compile_parts); one that is
+// a file of zeros counts as missing (parts_to_compile); and a library whose
+// link fails with objects from the cache compiles those again and links once
+// more (link_parts). A PC that crashed during a compile could leave objects of
+// zeros there, which every later compile reused, failing to link with
+// "undefined symbol" (a player's report, 18 December 2026).
 //
 // Progress goes to stdout and to game-code-status.txt beside the program
 // (key=value lines: state running|done|failed, step, done, total, message),
@@ -241,6 +247,30 @@ void write_all(const fs::path &path, std::string_view data) {
     if (!out) throw Error("cannot write " + text(path));
 }
 
+// Writes a file's bytes through to the disk. A compiled part is renamed to its
+// key in the cache only after this: when a PC shuts down or crashes, the file
+// system can keep a renamed file's name and size but not its bytes, which then
+// read as zeros, and the linker takes a file of zeros for an object with
+// nothing in it ("undefined symbol" for everything the part defines). A file
+// that cannot be flushed is kept all the same, as before; a damaged one is
+// found before the next compile (parts_to_compile) or at the link
+// (link_parts).
+void flush_to_disk(const fs::path &file) {
+#if defined(_WIN32)
+    const HANDLE handle = CreateFileW(file.wstring().c_str(), GENERIC_WRITE,
+                                      FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+                                      FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (handle == INVALID_HANDLE_VALUE) return;
+    FlushFileBuffers(handle);
+    CloseHandle(handle);
+#else
+    const int fd = ::open(file.c_str(), O_RDONLY);
+    if (fd < 0) return;
+    ::fsync(fd);
+    ::close(fd);
+#endif
+}
+
 // Progress, for the console and for the wizard, which reads the lines
 // "[compile-game] <percent>% <message>" from stdout (or polls the status
 // file). The percentage weighs the four steps by their measured share of a
@@ -271,10 +301,39 @@ public:
         write_locked(state, message);
     }
 
+    // Where the current step is, to come back to after within().
+    struct Mark {
+        std::string step;
+        unsigned done = 0, total = 0;
+    };
+    // Work inside the current step under its own name and count, with the
+    // percentage held where it is: the parts a failed link compiles again.
+    Mark within(const std::string &name, unsigned total) {
+        const std::lock_guard<std::mutex> guard(lock_);
+        Mark mark{step_, done_, total_};
+        held_ = percent();
+        step_ = name;
+        done_ = 0;
+        total_ = total;
+        print_locked();
+        write_locked("running", name);
+        return mark;
+    }
+    void back_to(const Mark &mark) {
+        const std::lock_guard<std::mutex> guard(lock_);
+        held_.reset();
+        step_ = mark.step;
+        done_ = mark.done;
+        total_ = mark.total;
+        print_locked();
+        write_locked("running", step_);
+    }
+
 private:
     static constexpr unsigned kWeights[] = {2u, 25u, 70u, 3u};
 
     unsigned percent() const {
+        if (held_) return *held_;
         const unsigned weight = kWeights[std::min<std::size_t>(index_, std::size(kWeights) - 1)];
         return std::min(100u, start_ + (total_ == 0 ? 0u : weight * done_ / total_));
     }
@@ -317,6 +376,7 @@ private:
     unsigned done_ = 0, total_ = 0;
     std::size_t index_ = 0;
     unsigned start_ = 0;  // the percentage the current step starts at
+    std::optional<unsigned> held_;  // within()
 };
 
 // Runs a program and waits; its output is appended to `log`. Returns the exit
@@ -389,14 +449,19 @@ int run_program(const std::vector<std::string> &argv, const fs::path &log) {
 #endif
 }
 
-void run_checked(const std::vector<std::string> &argv, const Paths &paths, const std::string &what) {
+// run_program with the command line and the output in the build log.
+int run_logged(const std::vector<std::string> &argv, const Paths &paths) {
     {
         std::ofstream log(paths.log, std::ios::app);
         log << "\n$";
         for (const std::string &arg : argv) log << " " << arg;
         log << "\n";
     }
-    const int code = run_program(argv, paths.log);
+    return run_program(argv, paths.log);
+}
+
+void run_checked(const std::vector<std::string> &argv, const Paths &paths, const std::string &what) {
+    const int code = run_logged(argv, paths);
     if (code == -1) throw Error("cannot start " + argv.front() + " (" + what + ")");
     if (code != 0) throw Error(what + " failed (exit code " + std::to_string(code) + "); see " + text(paths.log));
 }
@@ -662,11 +727,19 @@ std::string code_key(const Paths &p, const Options &options, const std::vector<s
     return sha256_text(key.str());
 }
 
+// One C++ file clang compiles, its object kept in the cache under the SHA-256
+// of everything it is made from.
+struct Part {
+    fs::path source;
+    fs::path include;  // its library's headers, if any
+    fs::path object;   // in the cache, by its key
+};
+
 struct Library {
     std::string name;  // main.dll, or overlays/<prefix>.dll (.so on Linux)
     fs::path generated;
     std::vector<std::string> include_dirs;
-    std::vector<fs::path> objects;
+    std::vector<Part> parts;
 };
 
 // The source key: everything clang and the linker are given, as one SHA-256.
@@ -715,6 +788,132 @@ std::string keys_text(const std::string &input, const std::string &source) {
 void note(const Paths &p, const std::string &line) {
     std::ofstream log(p.log, std::ios::app);
     log << "\n[compile-game] " << line << "\n";
+}
+
+// The parts whose objects are not in the cache: missing, or a file of zeros,
+// which is removed. Versions up to 0.10.2 kept objects without flushing them
+// (flush_to_disk), so a PC that crashed after one of their compiles could keep
+// such files. Most of them fail the link (link_parts), but not every one:
+// without d012_math.cpp's, a library links with the C runtime's maths.
+std::vector<const Part *> parts_to_compile(const Paths &p, const std::vector<const Part *> &parts) {
+    std::vector<const Part *> missing;
+    std::size_t zeros = 0;
+    for (const Part *part : parts) {
+        {
+            std::ifstream in(part->object, std::ios::binary);
+            char head[4] = {};
+            if (in && in.read(head, sizeof head) && std::any_of(std::begin(head), std::end(head), [](char c) {
+                    return c != 0;
+                }))
+                continue;
+            if (in.is_open()) ++zeros;
+        }
+        std::error_code ec;
+        fs::remove(part->object, ec);
+        missing.push_back(part);
+    }
+    if (zeros != 0)
+        note(p, std::to_string(zeros) + " parts in the cache were files of zeros: compiling them again");
+    return missing;
+}
+
+// Compiles the parts, `jobs` at a time, each into the cache: written under
+// another name, flushed to the disk, then renamed to its key, so an object
+// under its key is always a whole one. clang's output for the nth part goes
+// to <logs>/<prefix><n>.log, kept when it fails. Throws on the first part that
+// fails, or when the compile is stopped.
+void compile_parts(const Paths &p, const Options &options, const std::vector<const Part *> &parts, unsigned jobs,
+                   const fs::path &logs, const std::string &prefix, Progress &progress) {
+    const std::string compiler = text(p.compiler);
+    const std::string sdk_include = text(p.sdk / "include");
+    std::vector<std::string> flags = target_args(p);
+    for (const std::string &flag : compile_flags(options)) flags.push_back(flag);
+    std::atomic<std::size_t> next{0};
+    std::atomic<bool> failed{false};
+    std::string failure;
+    std::mutex failure_lock;
+    std::vector<std::thread> workers;
+    for (unsigned j = 0; j < std::min<std::size_t>(jobs, parts.size()); ++j)
+        workers.emplace_back([&] {
+            for (std::size_t i = next++; i < parts.size() && !failed && !stop_asked(); i = next++) {
+                const Part &part = *parts[i];
+                const fs::path partial = fs::path(part.object).concat(".partial");
+                std::vector<std::string> args{compiler};
+                args.insert(args.end(), flags.begin(), flags.end());
+                args.insert(args.end(), {"-I", sdk_include});
+                if (!part.include.empty()) args.insert(args.end(), {"-I", text(part.include)});
+                args.insert(args.end(), {"-c", text(part.source), "-o", text(partial)});
+                const fs::path log = logs / (prefix + std::to_string(i) + ".log");
+                int code = run_program(args, log);
+                if (code == 0) {
+                    flush_to_disk(partial);
+                    std::error_code rename_ec;
+                    fs::rename(partial, part.object, rename_ec);
+                    if (rename_ec) code = -1;
+                }
+                if (code != 0) {
+                    const std::lock_guard<std::mutex> guard(failure_lock);
+                    if (!failed.exchange(true))
+                        failure = "compiling " + text(part.source.filename()) + " failed (exit code " +
+                                  std::to_string(code) + "); see " + text(log);
+                    return;
+                }
+                std::error_code remove_ec;
+                fs::remove(log, remove_ec);
+                progress.advance();
+            }
+        });
+    for (std::thread &worker : workers) worker.join();
+    if (failed) throw Error(failure);
+    if (stop_asked()) throw Error(kStopped);
+}
+
+// Links a library from its parts' objects, listed in the response file `rsp`.
+// When the link fails and some of the objects came from the cache rather than
+// from `compiled` (this run's compile), those are compiled again and the
+// library links once more: a cached object can be damaged in ways
+// parts_to_compile does not see (part of a file lost to a crash, or a failing
+// disk), and every compile after would reuse it and fail the same way.
+// Returns how many parts it compiled again.
+std::size_t link_parts(const Paths &p, const Options &options, const std::string &what,
+                       const std::vector<const Part *> &parts, const std::set<fs::path> &compiled, const fs::path &rsp,
+                       const fs::path &output, unsigned jobs, const fs::path &logs, Progress &progress) {
+    {
+        std::ofstream out(rsp, std::ios::binary);
+        for (const Part *part : parts) {
+            std::string name = text(part->object);
+            std::replace(name.begin(), name.end(), '\\', '/');
+            out << '"' << name << "\"\n";
+        }
+    }
+    std::vector<std::string> args{text(p.compiler)};
+    const std::vector<std::string> target = target_args(p);
+    args.insert(args.end(), target.begin(), target.end());
+    for (const std::string &flag : link_flags(options)) args.push_back(flag);
+    args.insert(args.end(), {"-o", text(output), "@" + text(rsp)});
+    if (stop_asked()) throw Error(kStopped);
+    int code = run_logged(args, p);
+    std::vector<const Part *> cached;
+    for (const Part *part : parts)
+        if (!compiled.contains(part->object)) cached.push_back(part);
+    std::size_t again = 0;
+    if (code != 0 && code != -1 && !cached.empty()) {
+        note(p, what + " failed with " + std::to_string(cached.size()) +
+                    " of its parts from the cache: compiling those again");
+        for (const Part *part : cached) {
+            std::error_code remove_ec;
+            fs::remove(part->object, remove_ec);
+        }
+        const auto mark = progress.within("Compiling " + std::to_string(cached.size()) + " parts again",
+                                          static_cast<unsigned>(cached.size()));
+        compile_parts(p, options, cached, jobs, logs, "again", progress);
+        progress.back_to(mark);
+        again = cached.size();
+        code = run_logged(args, p);
+    }
+    if (code == -1) throw Error("cannot start " + args.front() + " (" + what + ")");
+    if (code != 0) throw Error(what + " failed (exit code " + std::to_string(code) + "); see " + text(p.log));
+    return again;
 }
 
 int run(const Options &options) {
@@ -858,11 +1057,6 @@ int run(const Options &options) {
         // whose key is there is not compiled again, so an update that changes
         // a few of the C++ files psp_recomp writes compiles those few and
         // links. The cache keeps exactly the objects of the last compile.
-        struct Unit {
-            fs::path source, object;  // object: in the cache, by its key
-            const Library *library;
-        };
-        std::vector<Unit> units;
         fs::create_directories(p.work / "objects", ec);
         fs::create_directories(p.cache, ec);
         std::string unit_base;
@@ -887,87 +1081,39 @@ int run(const Options &options) {
             for (const fs::path &source : sources) {
                 const std::string unit_key =
                     sha256_text(library_base + "unit " + text(source.filename()) + "=" + psprecomp::sha256_file(source));
-                const fs::path object = p.cache / (unit_key + ".o");
-                library.objects.push_back(object);
-                units.push_back({source, object, &library});
+                library.parts.push_back({source, library.generated, p.cache / (unit_key + ".o")});
             }
         }
-        std::vector<const Unit *> to_compile;
-        for (const Unit &unit : units)
-            if (!fs::is_regular_file(unit.object, ec)) to_compile.push_back(&unit);
-        note(p, std::to_string(units.size() - to_compile.size()) + " of " + std::to_string(units.size()) +
+        std::vector<const Part *> all;
+        for (const Library &library : libraries)
+            for (const Part &part : library.parts) all.push_back(&part);
+        const std::size_t total = all.size();
+        const std::vector<const Part *> to_compile = parts_to_compile(p, all);
+        note(p, std::to_string(total - to_compile.size()) + " of " + std::to_string(total) +
                     " parts unchanged since the last compile (in " + text(p.cache) + ")");
         const unsigned jobs = options.jobs != 0 ? options.jobs : default_jobs();
-        progress.step(to_compile.size() == units.size()
-                          ? "Compiling the game's code (" + std::to_string(units.size()) + " parts, " +
+        progress.step(to_compile.size() == total
+                          ? "Compiling the game's code (" + std::to_string(total) + " parts, " +
                                 std::to_string(jobs) + " at a time)"
                           : "Compiling the game's code (" + std::to_string(to_compile.size()) + " of " +
-                                std::to_string(units.size()) + " parts changed)",
+                                std::to_string(total) + " parts changed)",
                       static_cast<unsigned>(to_compile.size()));
-        const std::string compiler = text(p.compiler);
-        const std::string sdk_include = text(p.sdk / "include");
-        std::vector<std::string> flags = target_args(p);
-        for (const std::string &flag : compile_flags(options)) flags.push_back(flag);
-        std::atomic<std::size_t> next{0};
-        std::atomic<bool> failed{false};
-        std::string failure;
-        std::mutex failure_lock;
-        std::vector<std::thread> workers;
-        for (unsigned j = 0; j < std::min<std::size_t>(jobs, to_compile.size()); ++j)
-            workers.emplace_back([&] {
-                for (std::size_t i = next++; i < to_compile.size() && !failed && !stop_asked(); i = next++) {
-                    const Unit &unit = *to_compile[i];
-                    // Into the cache under another name first: an object
-                    // under its key is always a whole one.
-                    const fs::path partial = fs::path(unit.object).concat(".partial");
-                    std::vector<std::string> args{compiler};
-                    args.insert(args.end(), flags.begin(), flags.end());
-                    args.insert(args.end(), {"-I", sdk_include, "-I", text(unit.library->generated), "-c",
-                                             text(unit.source), "-o", text(partial)});
-                    const fs::path unit_log = p.work / "objects" / ("u" + std::to_string(i) + ".log");
-                    int code = run_program(args, unit_log);
-                    if (code == 0) {
-                        std::error_code rename_ec;
-                        fs::rename(partial, unit.object, rename_ec);
-                        if (rename_ec) code = -1;
-                    }
-                    if (code != 0) {
-                        const std::lock_guard<std::mutex> guard(failure_lock);
-                        if (!failed.exchange(true)) {
-                            failure = "compiling " + text(unit.source.filename()) + " failed (exit code " +
-                                      std::to_string(code) + "); see " + text(unit_log);
-                        }
-                        return;
-                    }
-                    std::error_code remove_ec;
-                    fs::remove(unit_log, remove_ec);
-                    progress.advance();
-                }
-            });
-        for (std::thread &worker : workers) worker.join();
-        if (failed) throw Error(failure);
-        if (stop_asked()) throw Error(kStopped);
+        compile_parts(p, options, to_compile, jobs, p.work / "objects", "u", progress);
 
-        // 5. Link: every library on its own, with its own C++ runtime.
+        // 5. Link: every library on its own, with its own C++ runtime. A
+        // library whose link fails with parts from the cache compiles those
+        // again and links once more (link_parts).
         progress.step("Linking the game's code", static_cast<unsigned>(libraries.size()));
         fs::create_directories(p.work / "result" / "overlays", ec);
-        std::vector<std::string> linking = target_args(p);
-        for (const std::string &flag : link_flags(options)) linking.push_back(flag);
+        std::set<fs::path> compiled;
+        for (const Part *part : to_compile) compiled.insert(part->object);
+        std::size_t compiled_again = 0;
         for (const Library &library : libraries) {
-            const fs::path rsp = p.work / "objects" / (fs::path(library.name).stem().string() + ".rsp");
-            {
-                std::ofstream out(rsp, std::ios::binary);
-                for (const fs::path &object : library.objects) {
-                    std::string name = text(object);
-                    std::replace(name.begin(), name.end(), '\\', '/');
-                    out << '"' << name << "\"\n";
-                }
-            }
-            std::vector<std::string> args{compiler};
-            args.insert(args.end(), linking.begin(), linking.end());
-            args.insert(args.end(), {"-o", text(p.work / "result" / library.name), "@" + text(rsp)});
-            if (stop_asked()) throw Error(kStopped);
-            run_checked(args, p, "linking " + library.name);
+            std::vector<const Part *> parts;
+            for (const Part &part : library.parts) parts.push_back(&part);
+            compiled_again += link_parts(p, options, "linking " + library.name, parts, compiled,
+                                         p.work / "objects" / (fs::path(library.name).stem().string() + ".rsp"),
+                                         p.work / "result" / library.name, jobs, p.work / "objects", progress);
             progress.advance();
         }
         write_all(p.work / "result" / "key.txt", keys_text(key, source));
@@ -986,7 +1132,8 @@ int run(const Options &options) {
         // The cache keeps this compile's objects only.
         {
             std::vector<fs::path> used;
-            for (const Unit &unit : units) used.push_back(unit.object);
+            for (const Library &library : libraries)
+                for (const Part &part : library.parts) used.push_back(part.object);
             std::sort(used.begin(), used.end());
             std::vector<fs::path> stale;
             for (const auto &entry : fs::directory_iterator(p.cache, ec))
@@ -995,10 +1142,10 @@ int run(const Options &options) {
         }
         const auto seconds =
             std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - started).count();
-        const std::string parts = to_compile.size() == units.size()
-                                      ? std::to_string(units.size()) + " parts"
-                                      : std::to_string(to_compile.size()) + " of " + std::to_string(units.size()) +
-                                            " parts compiled";
+        const std::size_t made = std::min(total, to_compile.size() + compiled_again);
+        const std::string parts = made == total ? std::to_string(total) + " parts"
+                                                : std::to_string(made) + " of " + std::to_string(total) +
+                                                      " parts compiled";
         progress.finish("done", "The game's code is compiled (" + parts + " in " + std::to_string(seconds / 60) +
                                     " min " + std::to_string(seconds % 60) + " s).");
         return 0;
@@ -1283,9 +1430,6 @@ int run_mod(const Options &options, const fs::path &code_dir) {
         }
 
         // 4. Compile, in parallel, keeping each object in cache/ by its key.
-        struct Part {
-            fs::path source, include, object;
-        };
         std::vector<Part> parts;
         const fs::path cache = code_dir / "cache";
         fs::create_directories(cache, ec);
@@ -1310,71 +1454,23 @@ int run_mod(const Options &options, const fs::path &code_dir) {
         for (const VariantUnit &unit : variant_units) add_part(unit.source, unit.generated);
         add_part(work / "variants_table.cpp", {});
         add_part(p.sdk / "d012_math.cpp", {});
-        std::vector<const Part *> to_compile;
-        for (const Part &part : parts)
-            if (!fs::is_regular_file(part.object, ec)) to_compile.push_back(&part);
+        std::vector<const Part *> all;
+        for (const Part &part : parts) all.push_back(&part);
+        const std::vector<const Part *> to_compile = parts_to_compile(p, all);
         const unsigned jobs = options.jobs != 0 ? options.jobs : default_jobs();
         progress.step("Compiling the mod's code (" + std::to_string(to_compile.size()) + " parts, " +
                           std::to_string(jobs) + " at a time)",
                       static_cast<unsigned>(to_compile.size()));
-        const std::string compiler = text(p.compiler);
-        const std::string sdk_include = text(p.sdk / "include");
-        std::vector<std::string> flags = target_args(p);
-        for (const std::string &flag : compile_flags(options)) flags.push_back(flag);
-        std::atomic<std::size_t> next{0};
-        std::atomic<bool> failed{false};
-        std::string failure;
-        std::mutex failure_lock;
-        std::vector<std::thread> workers;
-        for (unsigned j = 0; j < std::min<std::size_t>(jobs, to_compile.size()); ++j)
-            workers.emplace_back([&] {
-                for (std::size_t i = next++; i < to_compile.size() && !failed && !stop_asked(); i = next++) {
-                    const Part &part = *to_compile[i];
-                    const fs::path partial = fs::path(part.object).concat(".partial");
-                    std::vector<std::string> args{compiler};
-                    args.insert(args.end(), flags.begin(), flags.end());
-                    args.insert(args.end(), {"-I", sdk_include});
-                    if (!part.include.empty()) args.insert(args.end(), {"-I", text(part.include)});
-                    args.insert(args.end(), {"-c", text(part.source), "-o", text(partial)});
-                    const fs::path part_log = work / ("p" + std::to_string(i) + ".log");
-                    int code = run_program(args, part_log);
-                    if (code == 0) {
-                        std::error_code rename_ec;
-                        fs::rename(partial, part.object, rename_ec);
-                        if (rename_ec) code = -1;
-                    }
-                    if (code != 0) {
-                        const std::lock_guard<std::mutex> guard(failure_lock);
-                        if (!failed.exchange(true))
-                            failure = "compiling " + text(part.source.filename()) + " failed (exit code " +
-                                      std::to_string(code) + "); see " + text(part_log);
-                        return;
-                    }
-                    progress.advance();
-                }
-            });
-        for (std::thread &worker : workers) worker.join();
-        if (failed) throw Error(failure);
-        if (stop_asked()) throw Error(kStopped);
+        compile_parts(p, options, to_compile, jobs, work, "p", progress);
 
-        // 5. Link, then put it in place of the old one.
+        // 5. Link (parts from the cache compiled again if that fails,
+        // link_parts), then put it in place of the old one.
         progress.step("Linking the mod's code", 1u);
-        const fs::path rsp = work / "variants.rsp";
-        {
-            std::ofstream out(rsp, std::ios::binary);
-            for (const Part &part : parts) {
-                std::string name = text(part.object);
-                std::replace(name.begin(), name.end(), '\\', '/');
-                out << '"' << name << "\"\n";
-            }
-        }
+        std::set<fs::path> compiled;
+        for (const Part *part : to_compile) compiled.insert(part->object);
         const fs::path linked = fs::path(library).concat(".new");
-        std::vector<std::string> args{compiler};
-        const std::vector<std::string> target = target_args(p);
-        args.insert(args.end(), target.begin(), target.end());
-        for (const std::string &flag : link_flags(options)) args.push_back(flag);
-        args.insert(args.end(), {"-o", text(linked), "@" + text(rsp)});
-        run_checked(args, p, "linking the mod's code");
+        link_parts(p, options, "linking the mod's code", all, compiled, work / "variants.rsp", linked, jobs, work,
+                   progress);
         fs::remove(library, ec);
         fs::rename(linked, library, ec);
         if (ec) throw Error("cannot replace " + text(library) + " (is the game running?): " + ec.message());
