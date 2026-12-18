@@ -3064,7 +3064,7 @@ void run_status(Guest *g, const decomp::CallState &in, GuestRegs &out) {
                     static_cast<unsigned long long>(t.reads), static_cast<int>(t.page), t.pause_held ? 1 : 0);
     // A list filled again takes a back button still held from the press
     // that filled it as a new one (run g1: one press went two pages back).
-    // Until Cross, Circle and Start are let go, the list is filled again
+    // Until Cross, Circle and Start (and the menu keys) are let go, the list is filled again
     // instead (Start backs out as Circle does: run mv3, one press of it went
     // two pages back).
     if ((status == 1 || status == 2) && t.pause_held) {
@@ -5182,7 +5182,7 @@ void display_draw() {
 // Circle and Start are taken out of the samples, so the game's list (one row,
 // run_list_finish) never moves; those pressed while it is open, and up or
 // down again while held, are kept for panel_input. None is taken while Cross
-// or Circle is held.
+// or Circle is held, or Menu confirm or Menu back (d012_combo_moves.hpp).
 // Up or down held moves the cursor again after kRepeatWait reads, then each
 // kRepeatEvery.
 constexpr unsigned kRepeatWait = 12u, kRepeatEvery = 4u;
@@ -5210,7 +5210,7 @@ void pause_buttons(psprecomp::GuestMemory &m, State &t, std::uint32_t buffer, st
     t.pad_held = held;
     const std::uint32_t vertical = held & (kDpadUp | kDpadDown);
     t.hold_reads = vertical == kDpadUp || vertical == kDpadDown ? t.hold_reads + 1u : 0u;
-    if (list_state != kListOpen || (buttons & (kCross | kCircle)) != 0u) return;
+    if (list_state != kListOpen || (buttons & (kCross | kCircle | combo_moves::kMenuBits)) != 0u) return;
     t.panel_pressed |= pressed & (kL | kR | kSquare | kTriangle | kDpadLeft | kDpadRight);
     const bool again = t.hold_reads > kRepeatWait && (t.hold_reads - kRepeatWait) % kRepeatEvery == 0u;
     if (t.hold_reads != 0u && ((pressed & vertical) != 0u || again)) t.panel_steps += vertical == kDpadUp ? -1 : 1;
@@ -5238,7 +5238,7 @@ void update(psprecomp::GuestMemory &m, std::uint32_t buffer, std::uint32_t count
     t.last_buttons = buttons;
     std::uint32_t any = 0u;
     for (std::uint32_t i = 0; ram(buffer) && i < count; ++i) any |= m.load32(buffer + i * kSample + 4u);
-    t.unheld_reads = (any & (kCross | kCircle | kStart)) == 0u ? t.unheld_reads + 1u : 0u;
+    t.unheld_reads = (any & (kCross | kCircle | kStart | combo_moves::kMenuBits)) == 0u ? t.unheld_reads + 1u : 0u;
     if (t.unheld_reads >= 2u) t.pause_held = false;
     const std::uint32_t list_state = active() && ram(field) ? m.load32(field + kPauseList + kListState) : 0u;
     if (list_state != t.list_state) {

@@ -20,6 +20,7 @@
 
 #include "d012_voices.hpp"
 
+#include "d012_combo_moves.hpp"
 #include "d012_decomp_harness.hpp"
 
 #include "hle/hle_common.hpp"
@@ -478,7 +479,9 @@ void open_picker() {
 void watch_pad(psprecomp::GuestMemory &memory, std::uint32_t buffer, std::uint32_t count) {
     Menu &m = menu();
     const std::uint32_t buttons = memory.load32(buffer + 4u);
-    const std::uint32_t confirm = memory.load8(kConfirmIsCross) == 1u ? kCross : kCircle;
+    // The confirm button, or the key the player gave Menu confirm (d012_combo_moves.hpp).
+    const std::uint32_t confirm =
+        (memory.load8(kConfirmIsCross) == 1u ? kCross : kCircle) | combo_moves::kMenuConfirm;
     const bool pressed = (buttons & confirm) != 0u && (m.previous_buttons & confirm) == 0u;
     m.previous_buttons = buttons;
     if (!pressed || !m.patched || std::chrono::steady_clock::now() - m.seen > std::chrono::milliseconds(200)) return;
@@ -493,8 +496,10 @@ void watch_pad(psprecomp::GuestMemory &memory, std::uint32_t buffer, std::uint32
     const std::uint32_t ordinal = memory.load32(m.screen + kRows + 4u * cursor);
     if (ordinal >= memory.load16(header + 2u) || memory.load8(header + 8u + ordinal * kRecordSize + 1u) != kDiscOption)
         return;
+    // Nor the circle of a key that is also Menu confirm, which would back out.
+    const std::uint32_t taken = confirm | portablekit::hle_extension::shared_buttons();
     for (std::uint32_t i = 0; i < count; ++i)
-        memory.store32(buffer + i * 16u + 4u, memory.load32(buffer + i * 16u + 4u) & ~confirm);
+        memory.store32(buffer + i * 16u + 4u, memory.load32(buffer + i * 16u + 4u) & ~taken);
     open_picker();
 #else
     (void)count;

@@ -593,9 +593,21 @@ void trace_move(std::uint32_t field, const CallState &in) {
                 a(in, 3), a(in, 2));
 }
 
+// D012_TRACE_COMBO_MOVES=1: each query a shared key's buttons changed (d012_combo_moves.hpp).
+void trace_hidden(std::uint32_t field, const CallState &in, std::uint32_t hidden) {
+    static const bool on = flag("D012_TRACE_COMBO_MOVES");
+    static int lines = 0;
+    if (!on || ++lines > 5000) return;
+    std::printf("[move] t=%.3f %s ra=%08X pad=%08X mask=%08X:%08X hid %08X\n", trace_time(), field_name(field), ra(in),
+                a(in, 0), a(in, 3), a(in, 2), hidden);
+}
+
 template <std::uint32_t Field>
 void run_logical_test(Guest *g, const CallState &in, GuestRegs &out) {
-    out.v0 = logical_pad_test(g, a(in, 0), Field, a(in, 2), a(in, 3));
+    // A menu does not see the buttons a key that is also a menu key's holds.
+    const std::uint32_t hidden = combo_moves::hidden(g, a(in, 0), Field) & a(in, 2);
+    out.v0 = logical_pad_test(g, a(in, 0), Field, a(in, 2) & ~hidden, a(in, 3));
+    if (hidden != 0u && logical_pad_test(g, a(in, 0), Field, hidden, 0u) != 0u) trace_hidden(Field, in, hidden);
     // A battle move's own key: its action bits, as the two buttons together would give them.
     if (out.v0 == 0u && combo_moves::answers(g, a(in, 0), Field, a(in, 2), a(in, 3))) {
         out.v0 = 1u;

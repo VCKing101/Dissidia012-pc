@@ -1,4 +1,4 @@
-# Keyboard and mouse: battle moves, the mouse wheel, key prompts
+# Keyboard and mouse: battle moves, menu keys, the mouse wheel, key prompts
 
 > 13 November 2026. PortableKit patch 0103 (`host/input/bindings.*`, `host/input/button_prompts.*`, the renderer's
 > keyboard and wheel, the Controls page, settings), the port's `d012_profile.cpp`, `d012_button_prompts.cpp` and
@@ -65,6 +65,88 @@ works as before. **Use the classic keyboard layout** keeps them, apart from a ke
 The rows are the profile's (`GameProfile::combos`): PortableKit reads the key and adds the row's own bit to the pad
 (its buttons, for a row with no own bit or with the switch set). The touch controls' move buttons on Android do the
 same.
+
+## Confirm and back in the menus alone
+
+> 18 December 2026. The port's `d012_combo_moves.*`, `d012_profile.cpp`, `d012_title_quit.cpp`,
+> `d012_voices_menu.cpp` and `d012_training.cpp`; PortableKit patch 0158 (`ComboControl::touch`,
+> `ComboControl::screen` and `ComboControl::shares_keys`, `host/ui/layer.cpp`, `input::PadInput::shared`).
+
+A player on Discord asked for confirm and back on keys of their own: on the keyboard the menus confirm with ×
+(Space, the jump) and go back with ○ (the right mouse button or F, an attack). Keys and mouse buttons and Gamepad
+buttons each list two more rows after the six moves:
+
+| Row | Does | Default | `settings.ini` |
+| --- | --- | --- | --- |
+| Confirm (menus only) | What × does in a menu | None | `input.bind.menu_confirm`, `input.pad.menu_confirm` |
+| Back (menus only) | What ○ does in a menu | None | `input.bind.menu_back`, `input.pad.menu_back` |
+
+Each takes a key or mouse button on Keys and mouse buttons and a pad button on Gamepad buttons, as the other rows
+do. × and ○ go on confirming and going back as before. In a fight the two do nothing: no jump, no attack, no block.
+
+**A key can stay on another control as well.** Giving a key or mouse button to either row leaves it where it already
+was, so the right mouse button can attack with ○ in a fight and confirm in the menus. Where the row works (below), a
+shared key does only what the row does: the right mouse button on ○ and on Confirm (menus only) confirms, and never
+also goes back as ○ would. Everywhere else, a fight above all, it does only what its other control does. The row's
+help line says so: "The key can stay on another control too: the game decides which of the two acts." Two exceptions:
+
+- **Gamepad buttons** still moves a pad button from one control to the other: a pad has few buttons and no mouse.
+- **Player 2 on the keyboard**: a key on both is both in the menus (× or ○ and the menu key in the same press).
+
+Where they work: every menu of the game's own, which is where the game asks for its confirm and cancel: the title
+and main menus, Battle Mode, Player Select and its prompts, the stage and rule screen, the battle's pause and its
+Forfeit prompt, the result screens, Customization, Story Mode's chapter screens. Also the port's additions to them:
+the title's **Close the game?** (Back), the Options row that opens the Japanese voices' disc browser (Confirm), and
+Training's pause pages.
+
+And on the port's own screens: the menu opened with Esc, the message screens ("Close the game?", "Load this
+data?"), the save and load lists and the keyboard screen. There Confirm does what Enter does and Back what Esc
+does, whether it is on a key, a mouse button or a pad button (`ComboControl::screen`: the input layer turns their
+presses into Enter, and into Esc's back at once, without the moment Esc waits for a Steam pad). Enter, Esc and the
+pad's face buttons work as before, and the hints still name them. Two exceptions: while a text field or the
+keyboard screen takes typing, a key types its letter (a pad button still confirms or goes back), and the left
+mouse button always clicks. The game's prompts still show × and ○ as their own keys.
+
+How: the game's pad turns × into a "confirm" bit and ○ into a "cancel" bit of the raw pad (main `0x08871E24`, the
+confirm button the console's setting names), which the game's table A gives every logical pad as `0x4` and `0x8`.
+With `D012_TRACE_PAD_CALLS=1` every menu reached asked for those two and never for ×'s or ○'s own bits, while a
+fight asked only for table B's (×'s jump `{0x00100000, 0}` and the rest; the battle's pause asks for `0x4` and
+`0x8` again). So each row presses a button bit of its own as the move keys do (`ComboControl::own_bit`: `0x00400000`
+and `0x00800000`, the PSP's SCREEN and NOTE buttons, which a PSP never gives a game), and the four LogicalPad
+queries answer yes when the raw pad holds that bit the same way and the mask asks for what table A gives the raw
+pad's confirm (or cancel) held alone (`combo_moves::menu_logical`, read from table A at `0x089C9738` each time).
+The answer is made from the pad's own state each frame, so it reaches player 2's pad, and needs nothing in replays
+(a fight never asks) or rollback. The port's own readers of the buttons count the two bits as × and ○: the title's
+question, the voices' row (which also keeps the press from the game), and Training's pause, which waits for ×, ○,
+START and the menu keys to be let go before a rebuilt page takes a press.
+
+- **Online**, the link sends the whole button word, so both copies see the bits. On the game's own ad hoc exchange
+  (16 bits) they press × and ○ instead, as the move keys press their two buttons there, so in such a battle they
+  also jump and attack.
+- **Touch controls** show no button for them (`touch = false`): their own × and ○ already confirm and back out.
+- `D012_COMBOS_AS_BUTTONS=1` (PortableKit's switch) makes them press × and ○ everywhere.
+
+The rows' keycaps in the keyboard picture read "Confirm" and "Back" (the first word of the row).
+
+How a shared key is kept apart (`ComboControl::shares_keys`, which Dissidia sets on the two rows):
+
+- PortableKit's Controls page takes no key from another control for such a row, nor from it for another control
+  (`input::assign`, `input::keep_saved`); two such rows never share one key.
+- Each read of the keys reports, beside the buttons, those held only by keys that such a row has too
+  (`input::PadInput::shared`; the renderer drops those the gamepad or the touch controls also hold;
+  `hle_extension::shared_buttons()`, interface version 10, for the last read the game made).
+- The port's answer to a query on player 1's logical pad leaves out the table A bits that those buttons alone give
+  (`combo_moves::hidden`, `hidden_bits`): the right mouse button held as ○ and as the confirm gives `0x2008` on a
+  disc where × confirms (○'s own `0x2000` and the cancel `0x8`), so the main menu, which asks for the cancel first,
+  sees only the confirm. A release is hidden when the same read let go of a menu key's bit, as a shared key lets go
+  of both. A × or ○ held by another key or by the pad in the same read is not hidden.
+- Not while they fight: a fighter's own code asks for table A's circle as well (battle `0x08B36C04`, while the
+  fighters move), so nothing is hidden in a battle in its phases 2 to 4 (FIELD `+0x48`) whose flow is at 0 (battle
+  `0x08B0CF20`) and whose pause list is closed (FIELD `+0x240`). The pause, the final blow and the results are menus.
+- The port's own readers do the same: the title's **Close the game?** is not asked for a ○ that a shared key holds,
+  and the voices' Options row takes the shared × or ○ from the game with the confirm. On the ad hoc exchange (16
+  bits) a shared key presses only its other control.
+- `D012_TRACE_COMBO_MOVES=1` logs each hidden answer (`[move] ... hid 00000008`).
 
 ## The mouse wheel
 
@@ -223,3 +305,65 @@ the virtual pad, scripted, on copies of the Training and replay test saves:
 Not tested: the summon and the assists making their moves (neither test save has a summon or an assist for the
 player; V, Z and X were not asked for), an online battle (two copies need someone at the PC for the firewall), the
 game's own ad hoc exchange, player 2 on the keyboard, the touch controls on Android, Linux and the Steam Deck.
+
+Confirm and back in the menus alone (18 December), on Windows with the clang build and the USA disc, keyboard and
+the virtual pad, scripted, each capture looked at, with `input.bind.menu_confirm=M`, `input.bind.menu_back=N` and
+`input.pad.menu_back=Right Paddle 1` in a copy of the Training test save:
+
+- `D012_TRACE_PAD` read M as `0x400000`, N as `0x800000`, the paddle as `0x800000`.
+- M chose Load game on the title, Battle Mode, Quick Battle, a fighter and the Yes of each Player Select prompt,
+  Enter Battle, the VS screen's Next, Opponent Info's NEXT, Forfeit and its Yes, Return to Battle Setup; N and the
+  paddle backed out of Battle Mode; N closed the battle's pause. Each was a `[move]` yes for mask `0x4` or `0x8`.
+- In the fight, M and N three times each: no query answered yes (`D012_TRACE_PAD_HITS`), where Space then gave the
+  jump's (`{0x00100000, 0}` held and pressed, `0x8` of table B's high word pressed).
+- N on the title asked "Close the game?".
+- Training's pause: M opened the Moves tab's attack picker, N went back one page (the guard logged "a held press
+  (status 2) not taken" for the N still held, where the pause would otherwise have gone back two).
+- Gamepad buttons listed both rows (Back on P1, the picture naming P1 "Menu back" before the rename); choosing
+  Confirm and pressing Left Paddle 1 saved `input.pad.menu_confirm=Left Paddle 1`. Keys and mouse buttons listed
+  Confirm (menus only) M and Back (menus only) N, the keycaps reading "Confirm" and "Back".
+- The port's tests (the bits, `menu_as_buttons`, `menu_logical` with table A and table B rows) and PortableKit's
+  input, touch, profile (`touch_combo_index`) and settings tests.
+
+
+The port's own screens (18 December, the same way, `input.pad.menu_back` and then `input.pad.menu_confirm` on Right
+Paddle 1):
+
+- Title: N asked "Close the game?", N again closed it; N then M answered No (the focused answer) and the title
+  stayed, with no Load opened by the same press.
+- Load: M opened the list, N backed out ("LISTLOAD -> cancel (player)") without asking to close the game; M on
+  the save asked "Load this data?", N went back to the list, M and M loaded it (`LISTLOAD -> "GameData00"`).
+- The Esc menu: M on Resume closed it, and the game's main menu did not move; M on Settings opened it, N went back
+  to the list, the paddle (as Back) closed the menu, and with Confirm on it the paddle opened Settings.
+- Typing: M on the Controls page's Player name opened the field; M and N then typed "mn" and the field stayed
+  open; Return saved `input.name=Playermn`; N afterwards went back a page. A first build held Enter down after M
+  opened a field (the key's release was taken as typing), which closed the field again and let N back out: releases
+  now always let go.
+
+A key on both (18 December, the same way, with the mouse on and the default keys, the right mouse button on ○ and
+`input.bind.menu_confirm=Mouse Right`, the left on △ and `input.bind.menu_back=Mouse Left`, `D012_TRACE_PAD` and
+`D012_TRACE_COMBO_MOVES`):
+
+- The right button read `0x402000` (○ and the menu confirm). It chose Load game on the title, without "Close the
+  game?"; on the port's Load list it chose the save and Yes (`LISTLOAD -> "GameData00"`).
+- Main menu: the left button asked "Save and return to the title screen?" (back), with no Customization (△); the
+  right button answered No. The right button on Battle Mode: `pressed ra=089E46A4 ... mask=00000000:00000008 hid
+  00000008`, then the confirm's yes, and Battle Mode opened (the menu asks for the cancel first, so before the fix
+  the press went back). The same on Quick Battle, a fighter, the CPU, Enter Battle, the VS screen and Opponent Info.
+- The setup screen: the left button went back to the CPU's Player Select, no Customization.
+- The fight: C (dodge) was asked for by the fighter (`ra=08B31518`), so the player had Lightning; the right button
+  made her attack ("Ravager" shown, a swing), with no `hid` line. A first build hid table A's circle there too
+  (`ra=08B36C0C ... hid 00002000`); the fight check above came from it.
+- The battle's pause: the left button closed it; the right button on Forfeit asked "Forfeit this battle?" (`hid
+  00000008` for the pause's cancel), its Yes ended the battle, and on the end menu it chose Return to Battle Setup.
+- Controls: the right button opened the page from the Esc menu; F on Confirm (menus only) gave `Mouse Right / F`
+  there and kept `input.bind.circle=Mouse Right / F`; the help line read as above. F on the setup screen then
+  entered the battle.
+- The port's tests (`hidden_bits`: ○ shared on either disc, × held beside it, table B rows, a combination row) and
+  PortableKit's input (`assign`, `read` and `keep_saved` with sharing rows) and profile (`sharing_combos`) tests.
+
+Not tested: online and the game's own ad hoc exchange, player 2 on the keyboard, the Japanese voices' Options row,
+Story Mode's world map, Android (the touch controls without the two buttons), Linux and the Steam Deck, the European
+disc; on the port's screens, the keyboard screen (the game asking for a name), a hold-to-leave wait (Back held, as
+Esc held), a real pad and a mouse button. With a shared key: Training's pause, Customization, Story Mode, a disc
+where ○ confirms, a release the game acts on (none was seen), input records and replays.
