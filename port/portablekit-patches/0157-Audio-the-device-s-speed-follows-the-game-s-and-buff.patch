@@ -1,0 +1,338 @@
+From 396692f08795176aa3463e057518dd5fe7592608 Mon Sep 17 00:00:00 2001
+From: VCKing101 <59761021+VCKing101@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 14:20:09 +1030
+Subject: [PATCH] Audio: the device's speed follows the game's, and buffers
+ last exactly as long as their frames
+
+A player's sound "glitched out" after about twenty minutes of play. The
+game's time is held to the host's clock and the sound device plays by its
+own, and nothing kept the lead of the ring's write cursor over the device
+anywhere: it stayed where the run had put it while three things moved it.
+Once it reached the ring's end, buffers pushed frames out unplayed, a
+small skip each time, until a load or a long stall started it again.
+
+- The game's buffers were short. Each blocking output added its buffer's
+  length to the channel's queue in whole microseconds, rounded down, so
+  the audio thread handed over 41 ppm more sound than real time with
+  1,024-frame buffers and 170 ppm with 256-frame ones: 84 to 100 ppm in
+  the game this was found in, which alone fills the ring's spare frames
+  in about twenty minutes. The part of a microsecond left over now goes
+  on the next buffer (AudioChannel::queued_rest).
+- A stall the game makes up. Longer than the lead and shorter than the
+  kernel's 0.1 s debt limit, it empties the ring, the producer starts
+  again 2,048 frames ahead, and the stall's frames, run as fast as they
+  can be, go on top: the lead ends up to 4,400 frames higher for good.
+- The device's clock, slower or faster than the host's.
+
+The sink now averages the lead at which producers start writing over
+about a second of frames and has the device play up to 0.5% faster or
+slower (SDL_SetAudioStreamFrequencyRatio) until that lead is back at the
+2,048-frame target; an error is taken off in about 8 s. The ratio is
+given outside the ring's lock: the device thread holds the stream's lock
+when it asks the ring for frames.
+
+Measured on Windows (D012Native, a scripted run at real time with music
+playing, the sink's trace): as before, the lead grew 3.7 frames a second
+(84 ppm) and one stall moved it from 2,787 to 5,650 at once; with a
+device simulated 0.3% slow it reached the ring's end in about 40 s and
+137 frames a second went unplayed from then on, and 0.2% fast ran the
+ring dry every 20 s. With the change: the lead held at 3,140 and 1,375
+with those two devices, nothing dropped and no gap; with this PC's own
+device it held at 2,051 for 7 minutes, the device moved by +6 to +16 ppm
+(+100 with the buffers still rounded down). With the exact buffers alone
+the lead stayed flat.
+
+<prefix>_AUDIO_NO_RATE_CONTROL plays at the fixed rate, as before.
+<prefix>_TEST_AUDIO_DEVICE_RATE=R (test only) has the device play R
+times as fast, as one whose clock ran that far off would. The trace line
+gains lead= and speed=. Any log now says, at most once a minute, when
+frames had to be pushed out unplayed and how far ahead the sound was,
+and at exit the average and largest speed change and the frames not
+played. The open line gives the device's format and buffer size, not
+its name: a Bluetooth device's can be a person's.
+
+Not run: Linux, the Steam Deck, Android, a Bluetooth or USB headset, a
+session of twenty minutes or more with the change.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ host/audio/audio_sink.cpp | 116 ++++++++++++++++++++++++++++++++++++--
+ host/audio/audio_sink.hpp |   4 +-
+ host/hle/hle_media.cpp    |  20 +++++--
+ 3 files changed, 131 insertions(+), 9 deletions(-)
+
+diff --git a/host/audio/audio_sink.cpp b/host/audio/audio_sink.cpp
+index b1958e9..eb4402c 100644
+--- a/host/audio/audio_sink.cpp
++++ b/host/audio/audio_sink.cpp
+@@ -39,6 +39,26 @@ constexpr std::size_t kPrebufferFrames = 2048u;
+ // again while none of it has played, or the new frames fade in if some has.
+ constexpr std::size_t kFadeFrames = 256u;
+ 
++// The game's time is paced by the host's clock and the device plays by its own
++// crystal, so the two disagree by some parts per million, more with a USB or
++// Bluetooth device. Left alone, the lead of the write cursor over the device
++// walks: 116 ppm fills the ring's 6,144 spare frames in twenty minutes, and
++// from then on every buffer pushes frames out unplayed (clicks and skips). A
++// stall that the game makes up afterwards moves it the same way at once. So
++// the device plays a little faster or slower, by at most kMaxSteer, until the
++// lead at which producers start writing averages kPrebufferFrames again: one
++// part in 200 is under a tenth of a semitone. The lead is averaged over about a
++// second of written frames, and an error is taken off in about kSteerSeconds.
++// <prefix>_AUDIO_NO_RATE_CONTROL plays at the fixed rate, as before.
++constexpr double kLeadAverageFrames = 44'100.0;
++constexpr double kSteerSeconds = 8.0;
++constexpr double kMaxSteer = 0.005;
++// A new speed is handed to the device when it differs by this much (10 ppm).
++constexpr double kSteerStep = 0.00001;
++// The ring's being full is reported at most once a minute, in seconds of device
++// time.
++constexpr std::uint64_t kDropReportSeconds = 60u;
++
+ [[nodiscard]] std::int16_t saturate(std::int32_t value) noexcept {
+     return static_cast<std::int16_t>(std::clamp(value, -32768, 32767));
+ }
+@@ -123,6 +143,24 @@ struct AudioSink::Impl {
+     // Where the ring ended when a producer last started again ahead of it.
+     std::uint64_t restart_faded{};
+ 
++    // The device's speed (kLeadAverageFrames and the rest above): the average
++    // lead at which producers start writing, the speed it asks for, and the one
++    // the device was last given. <prefix>_TEST_AUDIO_DEVICE_RATE multiplies
++    // what the device is given, as a device whose clock ran that much faster
++    // would play (test only).
++    bool rate_control{true};
++    double lead_average{static_cast<double>(kPrebufferFrames)};
++    double steer{1.0};
++    double steer_given{1.0};
++    double test_device_rate{1.0};
++    // Over the run: frames written at each speed, and the furthest speed.
++    double steer_weighted{};
++    double steer_frames{};
++    double steer_widest{};
++    // Frames the ring had to push out unplayed, since the last report of it.
++    std::uint64_t drops_unreported{};
++    std::uint64_t drop_report_second{};
++
+     WavWriter dump;
+     std::vector<std::int16_t> scratch;
+ 
+@@ -194,6 +232,7 @@ struct AudioSink::Impl {
+         if (!played) {
+             window_dropped += count;
+             total_dropped += count;
++            drops_unreported += count;
+         }
+         if (dump.active() && out != nullptr) dump.write(out, count * kChannels);
+         // A recording takes the mix as the device does, at the game's own levels.
+@@ -209,14 +248,28 @@ struct AudioSink::Impl {
+         ++seconds;
+         if (dump.active()) dump.flush();
+         if (trace) {
+-            std::printf("[audio] %llus frames=%llu peak=%d rms=%.1f silent=%llu dropped=%llu fades=%llu undone=%llu\n",
++            std::printf("[audio] %llus frames=%llu peak=%d rms=%.1f silent=%llu dropped=%llu fades=%llu undone=%llu "
++                        "lead=%.0f speed=%+.0fppm\n",
+                         static_cast<unsigned long long>(seconds),
+                         static_cast<unsigned long long>(window_frames), window_peak, rms,
+                         static_cast<unsigned long long>(window_silent),
+                         static_cast<unsigned long long>(window_dropped),
+                         static_cast<unsigned long long>(window_fades),
+-                        static_cast<unsigned long long>(window_undone));
++                        static_cast<unsigned long long>(window_undone), lead_average,
++                        (steer_given - 1.0) * 1e6);
++            std::fflush(stdout);
++        }
++        // Frames pushed out unplayed are heard as clicks and skips: say so in
++        // every log, at most once a minute.
++        if (drops_unreported > 0u && seconds >= drop_report_second) {
++            std::printf("[audio] the sound ran %.0f ms ahead of the device: %llu frames not played "
++                        "(speed %+.0f ppm)\n",
++                        static_cast<double>(write_end > read_position ? write_end - read_position : 0u) * 1000.0 /
++                            kSampleRate,
++                        static_cast<unsigned long long>(drops_unreported), (steer_given - 1.0) * 1e6);
+             std::fflush(stdout);
++            drops_unreported = 0u;
++            drop_report_second = seconds + kDropReportSeconds;
+         }
+         window_frames = 0u;
+         window_silent = 0u;
+@@ -260,6 +313,9 @@ void AudioSink::initialize() {
+     impl.trace = portablekit::env("TRACE_AUDIO") != nullptr;
+     impl.enabled = portablekit::env("NO_AUDIO") == nullptr;
+     impl.fade = portablekit::env("AUDIO_NO_FADE") == nullptr;
++    impl.rate_control = portablekit::env("AUDIO_NO_RATE_CONTROL") == nullptr;
++    if (const char *text = portablekit::env("TEST_AUDIO_DEVICE_RATE"))
++        impl.test_device_rate = std::clamp(std::strtod(text, nullptr), 0.5, 2.0);
+     const settings::Settings &player = settings::current();
+     impl.gain = player.mute ? 0.0f : static_cast<float>(player.volume) / 100.0f;
+ 
+@@ -289,8 +345,23 @@ void AudioSink::initialize() {
+         return;
+     }
+     SDL_SetAudioStreamGain(impl.stream, impl.gain);
++    if (impl.test_device_rate != 1.0)
++        SDL_SetAudioStreamFrequencyRatio(impl.stream, static_cast<float>(impl.test_device_rate));
+     SDL_ResumeAudioStreamDevice(impl.stream);
+-    std::cout << "Audio: 44100 Hz stereo playback open\n";
++    // The device's own format, without its name: a Bluetooth device's name can
++    // be a person's.
++    SDL_AudioSpec device{};
++    int device_frames = 0;
++    if (SDL_GetAudioDeviceFormat(SDL_GetAudioStreamDevice(impl.stream), &device, &device_frames))
++        std::cout << "Audio: 44100 Hz stereo playback open (device " << device.freq << " Hz, " << device.channels
++                  << " channels, " << device_frames << " frames a buffer, " << SDL_GetCurrentAudioDriver() << ")\n";
++    else
++        std::cout << "Audio: 44100 Hz stereo playback open\n";
++    if (!impl.rate_control)
++        std::cout << "Audio: played at a fixed rate (" << portablekit::env_name("AUDIO_NO_RATE_CONTROL") << ")\n";
++    if (impl.test_device_rate != 1.0)
++        std::cout << "Audio: test: the device plays " << impl.test_device_rate << " times as fast ("
++                  << portablekit::env_name("TEST_AUDIO_DEVICE_RATE") << ")\n";
+ #else
+     std::cout << "Audio: built without SDL; running silent\n";
+ #endif
+@@ -308,6 +379,16 @@ void AudioSink::shutdown() {
+ #endif
+     std::lock_guard<std::mutex> guard(impl.lock);
+     if (impl.dump.active()) impl.dump.close();
++    // How far the device's speed was moved to keep up with the game, for a
++    // player's report: a device whose clock differs from the host's shows here.
++    if (impl.rate_control && impl.steer_frames > 0.0) {
++        std::printf("[audio] %llu s played; the device's speed followed the game's at %+.0f ppm on average "
++                    "(%+.0f ppm at most); %llu frames not played\n",
++                    static_cast<unsigned long long>(impl.seconds),
++                    (impl.steer_weighted / impl.steer_frames - 1.0) * 1e6, impl.steer_widest * 1e6,
++                    static_cast<unsigned long long>(impl.total_dropped));
++        std::fflush(stdout);
++    }
+     if (impl.trace) {
+         std::printf("[audio] total frames=%llu silent=%llu dropped=%llu\n",
+                     static_cast<unsigned long long>(impl.total_frames),
+@@ -353,7 +434,7 @@ void AudioSink::mix(std::uint64_t &cursor, const std::int16_t *frames, std::size
+                     std::uint32_t left_volume, std::uint32_t right_volume) {
+     if (count == 0u) return;
+     Impl &impl = *impl_;
+-    std::lock_guard<std::mutex> guard(impl.lock);
++    std::unique_lock<std::mutex> guard(impl.lock);
+ 
+     // A buffer larger than the whole ring would overwrite its own start; only
+     // its tail can survive, so drop the head rather than corrupt the lap.
+@@ -409,6 +490,16 @@ void AudioSink::mix(std::uint64_t &cursor, const std::int16_t *frames, std::size
+         }
+     }
+ 
++    // How far ahead of the device this producer starts writing, averaged over
++    // about a second of frames, and the device speed that brings it back to
++    // kPrebufferFrames: further ahead, the device plays faster.
++    impl.lead_average += (static_cast<double>(cursor) - static_cast<double>(impl.read_position) - impl.lead_average) *
++                         std::min(1.0, static_cast<double>(count) / kLeadAverageFrames);
++    impl.steer = 1.0 + std::clamp((impl.lead_average - static_cast<double>(kPrebufferFrames)) /
++                                      (kSteerSeconds * static_cast<double>(kSampleRate)),
++                                  -kMaxSteer, kMaxSteer);
++    if (!impl.rate_control) impl.steer = 1.0;
++
+     // The ring cannot hold what a runaway producer wants to write. Retire the
+     // oldest frames unplayed to make room: the device misses them, but the
+     // stream stays continuous and the dump stays complete.
+@@ -417,6 +508,12 @@ void AudioSink::mix(std::uint64_t &cursor, const std::int16_t *frames, std::size
+         const auto excess = static_cast<std::size_t>(end - (impl.read_position + kRingFrames));
+         impl.scratch.resize(excess * kChannels);
+         impl.retire(excess, impl.scratch.data(), false);
++    } else {
++        // The run's speeds, from frames the ring had room for: a game run as
++        // fast as it can (Game speed) asks for the most there is.
++        impl.steer_weighted += impl.steer * static_cast<double>(count);
++        impl.steer_frames += static_cast<double>(count);
++        if (std::abs(impl.steer - 1.0) > std::abs(impl.steer_widest)) impl.steer_widest = impl.steer - 1.0;
+     }
+ 
+     const std::int32_t left_gain = static_cast<std::int32_t>(std::min<std::uint32_t>(left_volume, 0x8000u));
+@@ -447,6 +544,17 @@ void AudioSink::mix(std::uint64_t &cursor, const std::int16_t *frames, std::size
+         impl.scratch.resize(ready * kChannels);
+         impl.retire(ready, impl.scratch.data(), true);
+     }
++
++#if defined(PORTABLEKIT_HAS_SDL_AUDIO)
++    // A new speed for the device, given outside the ring's lock: the device
++    // thread holds the stream's lock when it asks the ring for frames.
++    if (!draining || !impl.rate_control || std::abs(impl.steer - impl.steer_given) < kSteerStep) return;
++    impl.steer_given = impl.steer;
++    const auto ratio = static_cast<float>(impl.steer * impl.test_device_rate);
++    SDL_AudioStream *stream = impl.stream;
++    guard.unlock();
++    SDL_SetAudioStreamFrequencyRatio(stream, ratio);
++#endif
+ }
+ 
+ } // namespace portablekit::audio
+diff --git a/host/audio/audio_sink.hpp b/host/audio/audio_sink.hpp
+index 93b83b6..7759d87 100644
+--- a/host/audio/audio_sink.hpp
++++ b/host/audio/audio_sink.hpp
+@@ -20,7 +20,9 @@ inline constexpr std::uint32_t kChannels = 2u;
+ // play as silence; frames the device could not keep up with are retired
+ // without being played. Both are counted rather than hidden, because the
+ // difference between the two tells us whether emulation is running slow or
+-// fast.
++// fast. So that the two clocks cannot walk apart over a long session, the
++// device plays up to half a percent faster or slower to keep the producers'
++// lead near its target (<prefix>_AUDIO_NO_RATE_CONTROL turns that off).
+ class AudioSink {
+ public:
+     static AudioSink &instance();
+diff --git a/host/hle/hle_media.cpp b/host/hle/hle_media.cpp
+index 95dfcbd..3db90e1 100644
+--- a/host/hle/hle_media.cpp
++++ b/host/hle/hle_media.cpp
+@@ -111,6 +111,9 @@ struct AudioChannel {
+     // playing, and the host ring position its next frames are mixed at.
+     std::uint64_t queued_until_us{};
+     std::uint64_t cursor{};
++    // What the queue's end has beyond queued_until_us, in 44100ths of a
++    // microsecond.
++    std::uint32_t queued_rest{};
+ };
+ 
+ struct MediaState {
+@@ -873,9 +876,18 @@ void audio_output(Runtime &rt, AllegrexContext &ctx) {
+     }
+ 
+     const std::uint64_t now = kernel().now_us();
+-    if (state.queued_until_us < now) state.queued_until_us = now;
++    if (state.queued_until_us < now) {
++        state.queued_until_us = now;
++        state.queued_rest = 0u;
++    }
+     const std::uint64_t previous_end = state.queued_until_us;
+-    state.queued_until_us += static_cast<std::uint64_t>(frames) * 1'000'000u / kAudioSampleRate;
++    // A buffer lasts frames / 44100 seconds, never a whole number of
++    // microseconds: what is left over goes on the next one. Rounded down each
++    // time, the channel ran ahead of real time by 41 ppm with 1,024-frame
++    // buffers and 170 with 256-frame ones, and its sound ahead of the device.
++    const std::uint64_t length = static_cast<std::uint64_t>(frames) * 1'000'000u + state.queued_rest;
++    state.queued_until_us += length / kAudioSampleRate;
++    state.queued_rest = static_cast<std::uint32_t>(length % kAudioSampleRate);
+     if (previous_end > now)
+         kernel().delay_current(ctx, previous_end - now, frames);
+     else
+@@ -939,7 +951,7 @@ void register_audio(HleRegistrar &hle) {
+             kernel().finish(ctx, 0x80260002u);
+             return;
+         }
+-        channels[static_cast<std::size_t>(channel)] = AudioChannel{true, arg(ctx, 1), arg(ctx, 2), 0u, 0u};
++        channels[static_cast<std::size_t>(channel)] = AudioChannel{true, arg(ctx, 1), arg(ctx, 2), 0u, 0u, 0u};
+         kernel().finish(ctx, static_cast<std::uint32_t>(channel));
+     });
+     hle.add("sceAudio", "sceAudioChRelease", [](Runtime &, AllegrexContext &ctx) {
+@@ -1003,7 +1015,7 @@ void register_audio(HleRegistrar &hle) {
+             return;
+         }
+         // Output2 is always stereo 16-bit; format 0 is the stereo pair.
+-        channels[static_cast<std::size_t>(channel)] = AudioChannel{true, arg(ctx, 0), 0u, 0u, 0u};
++        channels[static_cast<std::size_t>(channel)] = AudioChannel{true, arg(ctx, 0), 0u, 0u, 0u, 0u};
+         media().output2_channel = channel;
+         kernel().finish(ctx, 0u);
+     });
+-- 
+2.53.0.windows.1
+

@@ -13,6 +13,10 @@
 > reproduced here; video memory priorities and pageable memory (patch 0155), and the budget and any overlay programs
 > shown.
 >
+> 18 December 2026: section 12, sound that crackles after about twenty minutes: the game's sound ran ahead of the
+> device until the ring was full; buffers now last exactly as long as their frames, and the device's speed follows
+> the game's (patch 0157).
+>
 > PortableKit: four commits on branch `perf` in the worktree `tools/local/port/PortableKit-perf` (from `dissidia` at
 > `cb3f376`), not merged. Recompiled build: `tools/local/port/build-d012-perf` (the options of `build-d012-recomp`, plus
 > `/DEBUG:FULL` at link time for the stall sampler's names). Data: `build/port/data-perf`, a copy of `build/port/data`
@@ -620,3 +624,77 @@ first discrete GPU the Vulkan loader lists when it starts and keeps it for the w
 About already names it (`Graphics`). Patch 0156 puts the name on the overlay too, as a line above the VRAM line,
 without what is in brackets and without "GeForce " so that it fits (`NVIDIA RTX 3060 Laptop GPU`, `Intel UHD Graphics
 770`). Not run on a machine with two GPUs.
+
+## 12. Sound that crackles after about twenty minutes (18 December 2026)
+
+**The report** (the launcher's problem report, v0.10.2, Windows 11, Ryzen 7 4800H, RTX 3060 Laptop GPU): "Audio
+glitched out after playing for about 20m". The log is a normal session of about twenty minutes (Story Mode, four
+Quick Battles, a few pauses) with nothing about the sound in it: v0.10.2 logged nothing about the sink unless
+`D012_TRACE_AUDIO` was set.
+
+**How the sound is timed.** The game's audio thread hands a buffer to `sceAudioOutput*Blocking`, which returns once
+the previous one has drained in emulated time (`audio_output()`, PortableKit `host/hle/hle_media.cpp`), and the
+frames go into the sink's ring at the channel's own cursor (`host/audio/audio_sink.cpp`). Emulated time is held to
+the host's clock (`Kernel::pace_to_real_time()`); the device plays by its own. The ring holds 8,192 frames (186 ms),
+and a producer that falls behind the device starts again 2,048 frames ahead of it. Nothing held the cursor's lead
+over the device anywhere: it stayed wherever the run had put it, and three things moved it.
+
+- **The game's buffers were short.** Each output added its buffer's length to the channel's queue in whole
+  microseconds, rounded down: 1,024 frames are 23,219.95 µs and counted 23,219. The audio thread so handed over sound
+  faster than real time: 41 ppm with 1,024-frame buffers, 84 with 512, 170 with 256; 84 to 100 ppm in this game
+  (runs F and D below).
+- **A stall the game makes up.** A stall longer than the lead (about 50 ms) and shorter than 0.1 s (longer debts
+  are dropped, not made up) empties the ring; the producer starts again 2,048 frames ahead, and then the game runs the
+  stall's frames as fast as it can, writing its debt on top. The lead ends higher by up to 4,400 frames, for good.
+- **The device's clock.** A device that plays slower than the host's clock lets the lead grow; a faster one shrinks
+  it until the ring runs dry, a 35 ms gap each time. This PC's device (Realtek USB, WASAPI, 441-frame buffers) keeps
+  the host's time to 0.2 ppm over 5 minutes (a test program feeding it silence); a USB or Bluetooth device of its own
+  can be hundreds of ppm off.
+
+Once the lead reaches the ring's end (about 7,470 frames where producers start writing), buffers push frames out
+unplayed, a small skip in the sound each time, until a load (fast loading drops the load's silence, so the device
+catches up) or a long stall starts the lead again.
+
+**Measured** (build `tools/local/port/build-d012-audio`; a scripted run unthrottled to the versus screen, then at
+real time on Story Mode's world map, where the route ended up, with the music playing; data a copy of the perf
+tour's test save; `D012_TRACE_AUDIO=1`; `lead` is where producers start writing, in frames ahead of the device,
+averaged over about a second):
+
+| Run | Sink | Device | What happened |
+| --- | --- | --- | --- |
+| F | as v0.10.2 (`D012_AUDIO_NO_RATE_CONTROL=1`), buffers rounded down | this PC's | The lead grew 3.7 frames a second (84 ppm; 5,812 to 6,700 in 240 s); one stall (835 frames of silence, then the debt on top) moved it from 2,787 to 5,650 at once; when the scene changed at about 630 s the ring's end was some 200 s away |
+| A | as v0.10.2 | 0.3% slow (`D012_TEST_AUDIO_DEVICE_RATE=0.997`) | The ring's end about 40 s into the scene; from then on 137 frames a second not played (1,320-1,450 every 10 s) |
+| E | as v0.10.2 | 0.2% fast (`1.002`) | The ring ran dry every 20 s, a gap each time |
+| B | speed follows the game, buffers rounded down | 0.3% slow | The lead held at 3,140; the device +3,100 ppm; no frame dropped in 5 minutes |
+| C | speed follows the game, buffers rounded down | 0.2% fast | The lead held at 1,375; the device -1,900 ppm; no gap |
+| D | speed follows the game, buffers rounded down | this PC's | The lead held at 2,080; the device +100 ppm: the game's own rounding |
+| H | both changes | this PC's | The lead held at 2,051 for 7 minutes; the device +6 to +16 ppm: the game's own drift gone |
+| J | buffers exact only (`D012_AUDIO_NO_RATE_CONTROL=1`) | this PC's | The lead flat at 2,603-2,612 for 7 minutes (F's grew 3.7 a second); 2,600, not 2,048, from the load's catch-up, which nothing took off |
+
+**What changed** (patch 0157, PortableKit `Audio: the device's speed follows the game's, and buffers last exactly as
+long as their frames`):
+
+- **Buffers last exactly as long as their frames.** The part of a microsecond left over goes on the next buffer
+  (`AudioChannel::queued_rest`), so a channel's queue ends where a PSP's would. The game's audio thread waits up to
+  a microsecond longer per buffer than it did; nothing else of the game's sees the difference.
+- **The device's speed follows the game's.** The sink averages the lead over about a second of written frames and
+  has the device play up to 0.5% faster or slower (`SDL_SetAudioStreamFrequencyRatio`) until the lead is back at
+  2,048; an error is taken off in about 8 s. 0.5% is under a tenth of a semitone; a device a few hundred ppm off
+  needs a few hundredths of a percent. The ratio is handed over outside the ring's lock: the device thread holds the
+  stream's lock when it asks the ring for frames. The lead a stall leaves is taken off the same way.
+- **The log says so.** At most once a minute, `[audio] the sound ran N ms ahead of the device: N frames not played`
+  when the ring had to drop frames; at exit, `[audio] N s played; the device's speed followed the game's at +N ppm
+  on average (+N ppm at most); N frames not played`. The open line names the device's rate, channels, buffer and
+  driver (not its name: a Bluetooth device's name can be a person's). The trace line gains `lead=` and `speed=`.
+- Switches: `D012_AUDIO_NO_RATE_CONTROL=1` plays at the fixed rate, as before; `D012_TEST_AUDIO_DEVICE_RATE=R`
+  (test only) has the device play R times as fast, as a device whose clock ran that far off would.
+
+A battle video's sound is the frames the device took, counted at 44,100 a second against the pictures' real time.
+With the device following the game and the buffers exact, those are the game's frames at the game's rate, so a
+device's own drift no longer moves the sound against the pictures.
+
+**Not verified.** The reporter's machine and sound device; Bluetooth and USB headsets; Linux, the Steam Deck and
+Android (the same SDL call); a session of twenty minutes or more with the change (runs here were 5 to 10 minutes,
+the drift sped up by the test switch instead); online play and replays (the game's audio thread waits up to a
+microsecond longer per buffer: every copy in a match runs the same build, and nothing in a battle was seen to depend
+on the audio thread).
