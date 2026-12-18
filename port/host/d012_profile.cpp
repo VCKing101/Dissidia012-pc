@@ -231,6 +231,18 @@ constexpr ComboControl combo(std::size_t i, const char *label, input::Binding ke
     const d012::combo_moves::Move &move = d012::combo_moves::kMoves[i];
     return {move.key, label, move.buttons, key, input::kNone, move.own_bit};
 }
+// Confirm and back in the game's menus alone, on a key or a pad button the
+// player picks (none until then): in a fight they do nothing, so neither is
+// the jump or an attack. No touch button: the touch controls' × and ○
+// already confirm and back out (d012_combo_moves.hpp). The port's own
+// screens (the menu, messages, saves, the keyboard) take them as their OK
+// and back, so one key confirms everywhere. Their key may also be another
+// control's, such as the mouse button that attacks with ○: the menus then
+// take it as this alone, a fight as that alone (shares_keys).
+constexpr ComboControl menu_key(std::size_t i, const char *label, ComboScreen screen) {
+    const d012::combo_moves::MenuKey &key = d012::combo_moves::kMenuKeys[i];
+    return {key.key, label, key.button, input::kNone, input::kNone, key.own_bit, false, screen, true};
+}
 constexpr ComboControl kCombos[] = {
     combo(0, "Dodge (R + ×)", input::key(6)),          // C
     combo(1, "Dash (R + △)", input::key(21)),          // R
@@ -238,6 +250,8 @@ constexpr ComboControl kCombos[] = {
     combo(3, "Summon (R + ○)", input::key(25)),        // V
     combo(4, "Brave assist (L + ○)", input::key(29)),  // Z
     combo(5, "HP assist (L + □)", input::key(27)),     // X
+    menu_key(0, "Confirm (menus only)", ComboScreen::Confirm),
+    menu_key(1, "Back (menus only)", ComboScreen::Back),
 };
 
 // The mouse wheel moves through the game's lists, as D-pad up and down.

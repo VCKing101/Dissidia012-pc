@@ -19,6 +19,26 @@
 // D012_COMBOS_AS_BUTTONS=1: the keys press their two buttons as before
 // (PortableKit's switch), and the queries are the game's own.
 //
+// Menu confirm and Menu back (docs/port/keyboard-controls.md) are two more
+// rows of the same kind, for one button each: a key or pad button that
+// confirms or backs out in the game's menus and does nothing in a fight. The
+// game's pad turns cross into a "confirm" bit and circle into a "cancel" bit
+// on the raw pad (main 0x08871E24), which table A gives the logical pad as
+// 0x4 and 0x8; every menu asks for those, while a fight asks only for table
+// B's bits. So each key presses an own bit, and a query for the bits table A
+// gives confirm (or cancel) is answered yes while the raw pad holds the key's
+// bit the same way.
+//
+// Their keys may also be another control's (ComboControl::shares_keys): a
+// confirm on the mouse button that attacks with circle. Such a key presses
+// circle and the confirm's own bit together, and the menus would take the
+// circle as a cancel. PortableKit reports the buttons only such keys hold
+// (hle_extension::shared_buttons()), and outside a fight a query on player
+// 1's logical pad leaves out the table A bits those alone give (hidden()):
+// the menus see the confirm and nothing else, a fight the circle and nothing
+// else. Not table A against table B: a fighter's own code asks for table A's
+// circle too (battle 0x08B36C04), so while they fight nothing is hidden.
+//
 // MIT licence; see port/README.md.
 #pragma once
 
@@ -72,11 +92,37 @@ inline constexpr std::uint32_t kOwnBits = 0xFC000000u;
 }
 // A button word with each move's own bit replaced by its two buttons: for
 // what knows only the PSP's buttons (Training's input display, the game's
-// own exchange).
+// own exchange). A menu key's bit stays as it is.
 [[nodiscard]] constexpr std::uint32_t as_buttons(std::uint32_t buttons) {
     std::uint32_t out = buttons & ~kOwnBits;
     for (const Move &move : kMoves)
         if ((buttons & move.own_bit) != 0u) out |= move.buttons;
+    return out;
+}
+
+// Confirm and back for the game's menus alone.
+struct MenuKey {
+    const char *key;        // settings.ini after "input.bind." and "input.pad."
+    std::uint32_t button;   // the PSP button the menus take it for (the USA and European discs confirm with cross)
+    std::uint32_t own_bit;  // the bit its key presses
+    std::uint64_t raw;      // the raw pad's bit the game makes from that button, {lo, hi} (pad-module.md 3.3)
+};
+// SCREEN and NOTE: buttons a PSP keeps for its system and never gives a game.
+inline constexpr std::array<MenuKey, 2> kMenuKeys{{
+    {"menu_confirm", kCross, 1u << 22, std::uint64_t{0x1} << 32},
+    {"menu_back", kCircle, 1u << 23, std::uint64_t{0x2} << 32},
+}};
+inline constexpr std::uint32_t kMenuBits = 0x00C00000u;
+inline constexpr std::uint32_t kMenuConfirm = kMenuKeys[0].own_bit, kMenuBack = kMenuKeys[1].own_bit;
+
+// A button word with the menu keys' bits replaced by cross and circle: for
+// what reads the buttons itself to confirm or back out of a menu (the
+// title's Close the game?, the Options row the port opens, the game's own
+// exchange, whose 16 bits cannot carry them).
+[[nodiscard]] constexpr std::uint32_t menu_as_buttons(std::uint32_t buttons) {
+    std::uint32_t out = buttons & ~kMenuBits;
+    for (const MenuKey &key : kMenuKeys)
+        if ((buttons & key.own_bit) != 0u) out |= key.button;
     return out;
 }
 
@@ -105,11 +151,49 @@ struct Row {
     return translate(rows, buttons) & ~alone;
 }
 
-// The battle's query on a LogicalPad (main 0x08872740 held, 0x0887279C
+// The logical bits the menu keys whose own bits are in `own` stand for: what
+// `table` (the game's table A, main 0x089C9738) gives each one's raw bit
+// held alone. Confirm gives 0x4 and back 0x8.
+[[nodiscard]] constexpr std::uint64_t menu_logical(std::span<const Row> table, std::uint32_t own) {
+    std::uint64_t logical = 0u;
+    for (const MenuKey &key : kMenuKeys)
+        if ((own & key.own_bit) != 0u) logical |= translate(table, key.raw);
+    return logical;
+}
+
+// The table A bits (logical bits 0..19, the low word) that a raw pad holding
+// `held` ({lo, hi}) gives only through the buttons in `shared`, counting the
+// confirm or cancel bit the poll makes from cross and circle: what a menu's
+// query must not see. `cross_confirms`: the disc confirms with cross (byte
+// 0x089D5F1D is 1), as the USA and European ones do.
+inline constexpr std::uint32_t kTableABits = 0x000FFFFFu;
+[[nodiscard]] constexpr std::uint32_t hidden_bits(std::span<const Row> table_a, std::uint64_t held,
+                                                  std::uint32_t shared, bool cross_confirms) {
+    constexpr std::uint64_t confirm = std::uint64_t{0x1} << 32, cancel = std::uint64_t{0x2} << 32;
+    std::uint64_t mask = shared & 0xFFFFu;  // the PSP's buttons
+    if ((shared & kCross) != 0u) mask |= cross_confirms ? confirm : cancel;
+    if ((shared & kCircle) != 0u) mask |= cross_confirms ? cancel : confirm;
+    mask &= held;
+    if (mask == 0u) return 0u;
+    return static_cast<std::uint32_t>(translate(table_a, held) & ~translate(table_a, held & ~mask)) & kTableABits;
+}
+
+// The bits a query on a LogicalPad (`field` as answers() takes it) leaves
+// out: on player 1's, hidden_bits for the buttons that its last read held
+// only by keys a menu key has too; for a release, those let go in the same
+// read as a menu key's own bit, as a shared key lets go of both. 0 on any
+// other pad (player 2's, the opponent's, a replay's), and 0 during a fight:
+// a battle in its phases 2 to 4 (FIELD +0x48) whose flow is at 0 (battle
+// 0x08B0CF20) and whose pause list is closed.
+[[nodiscard]] std::uint32_t hidden(Guest *g, gaddr pad, std::uint32_t field);
+
+// The game's query on a LogicalPad (main 0x08872740 held, 0x0887279C
 // pressed, 0x088727F8 released, 0x08872854 repeat; `field` the mask's offset,
-// PAD_HELD and so on) that the game's own answer said no to: yes when the
-// raw pad under it has a move's own bit in that mask and the move's action
-// bits meet `lo:hi`. No for a disabled or muted pad, or one with no table.
+// PAD_HELD and so on) that its own answer said no to: yes when the raw pad
+// under it has a move's own bit in that mask and the move's action bits meet
+// `lo:hi`, or a menu key's own bit and the bits table A gives its confirm or
+// cancel meet them. No for a disabled or muted pad; no move for a pad with
+// no table B.
 [[nodiscard]] bool answers(Guest *g, gaddr pad, std::uint32_t field, std::uint32_t lo, std::uint32_t hi);
 
 // Whether the keys press their own bits (no D012_COMBOS_AS_BUTTONS).
@@ -117,7 +201,10 @@ struct Row {
 
 // Wraps sceCtrlReadBufferPositive after the input record (d012_input.cpp):
 // where the game's own ad hoc exchange reads the pad, whose 16 bits cannot
-// carry an own bit, each held move's bit becomes its two buttons.
+// carry an own bit, each held move's bit becomes its two buttons and each
+// menu key's its button (cross or circle, so there it also jumps or attacks),
+// unless a key that is also another control's holds it: that key is only the
+// other control there, a battle.
 void install(portablekit::HleRegistrar &hle);
 
 } // namespace d012::combo_moves

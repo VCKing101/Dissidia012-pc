@@ -3685,6 +3685,42 @@ void test_combo_moves() {
     expect(together_only(overlap, kR | kCross) == std::uint64_t{0x10} << 32,
            "combo moves: a bit R gives alone is left out");
     expect(together_only(std::span<const Row>(), kR | kCross) == 0u, "combo moves: no table, no move");
+
+    // Menu confirm and Menu back: bits of their own, none of the PSP's user buttons and none of a move's.
+    expect((kMenuConfirm | kMenuBack) == kMenuBits && kMenuConfirm != kMenuBack && (kMenuBits & kOwnBits) == 0u &&
+               (kMenuBits & 0x0003FFFFu) == 0u,
+           "menu keys: two bits of their own, apart from the moves' and the buttons a game reads");
+    expect(menu_as_buttons(kMenuConfirm | kSquare) == (kCross | kSquare) && menu_as_buttons(kMenuBack) == kCircle &&
+               as_buttons(kMenuConfirm) == kMenuConfirm && moves_of(kMenuBits) == 0u,
+           "menu keys: cross and circle for what reads buttons; neither a move nor a move's buttons");
+    // Table A's rows for confirm, cancel and the face buttons (docs/research/pad-module.md 3.2).
+    const Row table_a[] = {
+        {0x309u, 0x1u},                       // SELECT + START + L + R
+        {std::uint64_t{0x1} << 32, 0x4u},     // confirm
+        {std::uint64_t{0x2} << 32, 0x8u},     // cancel
+        {kTriangle, 0x1000u},
+        {kCircle, 0x2000u},
+        {kCross, 0x4000u},
+    };
+    expect(menu_logical(table_a, kMenuConfirm) == 0x4u && menu_logical(table_a, kMenuBack) == 0x8u &&
+               menu_logical(table_a, kMenuBits) == 0xCu && menu_logical(table_a, kOwnBits) == 0u,
+           "menu keys: the menus' confirm and cancel, not cross's or circle's own bits");
+    expect(menu_logical(rows, kMenuConfirm) == 0u, "menu keys: nothing from table B, so nothing in a fight");
+    // A key on circle and Menu confirm (shares_keys): the raw pad holds circle,
+    // the cancel the poll made of it and the confirm's own bit.
+    const std::uint64_t cancel = std::uint64_t{0x2} << 32, confirm = std::uint64_t{0x1} << 32;
+    expect(hidden_bits(table_a, kCircle | cancel | kMenuConfirm, kCircle, true) == 0x2008u,
+           "shared key: circle's own bit and the cancel made of it are hidden from the menus");
+    expect(hidden_bits(table_a, kCircle | confirm | kMenuConfirm, kCircle, false) == 0x2004u,
+           "shared key: on a disc that confirms with circle, the confirm made of it");
+    expect(hidden_bits(table_a, kCross | confirm | kCircle | cancel, kCircle, true) == 0x2008u,
+           "shared key: cross held beside it still confirms");
+    expect(hidden_bits(table_a, kCircle | cancel, 0u, true) == 0u && hidden_bits(table_a, kCross | confirm, kCircle, true) == 0u,
+           "shared key: nothing hidden without one, or for a button not held");
+    expect(hidden_bits(rows, kR | kCircle, kCircle, true) == 0u,
+           "shared key: table B's bits (a fight's) are never hidden");
+    expect(hidden_bits(table_a, 0x309u, 0x1u, true) == 0x1u,
+           "shared key: a row of several buttons goes with any of them");
 }
 
 void test_replay_track() {

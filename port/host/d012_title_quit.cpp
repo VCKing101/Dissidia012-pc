@@ -17,6 +17,7 @@
 //
 // MIT licence; see port/README.md.
 
+#include "d012_combo_moves.hpp"
 #include "d012_decomp_harness.hpp"
 #include "d012_dialogs.hpp"
 
@@ -41,6 +42,8 @@ namespace {
 constexpr std::uint32_t kPlayerPad = 0x08872088u;   // main: player 1's pad
 constexpr std::uint32_t kTitleMenuPoll = 0x089DF330u;  // menu: the title's menu asks for it
 constexpr std::uint32_t kCircle = 0x2000u;            // PSP_CTRL_CIRCLE
+// Circle, or the key the player gave Menu back (d012_combo_moves.hpp).
+constexpr std::uint32_t kBack = kCircle | combo_moves::kMenuBack;
 
 namespace ui = portablekit::ui;
 using Clock = std::chrono::steady_clock;
@@ -76,7 +79,7 @@ void ask() {
 }
 
 // main 0x08872088: player 1's pad, for the game as before. From the title's
-// menu, a circle pressed since its last frame asks the question.
+// menu, a circle (or Menu back) pressed since its last frame asks the question.
 void run_player_pad(Guest *g, const decomp::CallState &in, GuestRegs &out) {
     GuestRegs regs{};
     for (int i = 0; i < 8; ++i) regs.a[i] = in.gpr[4 + i];
@@ -87,7 +90,9 @@ void run_player_pad(Guest *g, const decomp::CallState &in, GuestRegs &out) {
     dialogs::play_queued_sounds(g);
     State &s = state();
     const Clock::time_point now = Clock::now();
-    const bool held = (portablekit::first_pad_sample_now().buttons & kCircle) != 0u;
+    // Not a circle that a key the player also gave Menu confirm holds.
+    const portablekit::SecondPadSample pad = portablekit::first_pad_sample_now();
+    const bool held = (pad.buttons & ~pad.shared & kBack) != 0u;
     // After another screen (the Load list backed out of with circle, say), a
     // circle still held is not a new press.
     const bool fresh = now - s.last_poll < std::chrono::milliseconds(200);

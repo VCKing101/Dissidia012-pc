@@ -25,13 +25,21 @@ One row per control, in this order:
 | L2, R2 (BGM menu or battle) | LT, RT | `input.pad.l2`, `input.pad.r2` |
 | R3 (recentre camera) | Right stick click | `input.pad.r3` |
 | Dodge, Dash, EX Mode, Summon, Brave assist, HP assist | None | `input.pad.dodge` and so on |
+| Confirm (menus only), Back (menus only) | None | `input.pad.menu_confirm`, `input.pad.menu_back` |
+
+A key can be on Confirm (menus only) or Back (menus only) and on another control at once (see
+[keyboard-controls.md](keyboard-controls.md#confirm-and-back-in-the-menus-alone)), but a pad button cannot: choosing
+one for either row takes it from the control it was on, as for every other row.
 
 The extra buttons are listed only when the game reads them (`GameProfile::extra_buttons`; Dissidia 012 reads L2, R2
 and R3, so L3 has no row), with the profile's labels (`GameProfile::extra_labels`, new). The six moves are the
 keyboard's six move rows (`GameProfile::combos`): a pad button bound to one makes the move directly and presses
 nothing in the menus, as the key does (patch 0148, [keyboard-controls.md](keyboard-controls.md)): the pad's read asks
 `portablekit::combo_buttons()` as the keyboard's does, so the button sends the move's own bit. With
-`D012_COMBOS_AS_BUTTONS=1` it presses the two buttons together instead.
+`D012_COMBOS_AS_BUTTONS=1` it presses the two buttons together instead. The two menu rows (18 December) confirm
+and go back in the game's menus and on the port's own screens and do nothing in a fight, so a paddle can be a menu
+button
+([keyboard-controls.md](keyboard-controls.md#confirm-and-back-in-the-menus-alone)).
 
 Any button the pad reports can be used: the four face buttons, LB, RB, LT, RT (past Trigger point), both stick
 clicks, the D-pad, Menu and View, and where the pad has them its share or mic button, a PlayStation touchpad's click
