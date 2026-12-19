@@ -292,6 +292,14 @@ disassembler and the new `tools/port/` scripts cover the analysis.
 - [Training mode](training-mode.md): the feature set (what other fighting games offer, what Dissidia adds, the
   owner's decisions) and how R1 was built, step by step, with the game facts each step found.
 
+## HUD size (19 December 2026)
+
+- [HUD size](hud-size.md): Video > HUD size, 50% to 110%, sizes the HUD in every fight and on the Story Mode world
+  map, each part at its corner or edge of the screen (TEEMAD's request). Port markers name each layout's or
+  element's group and the grid point it shrinks towards; the renderer draws them so (PortableKit patch 0160). The
+  VS page, Opponent Info and the results are left alone (FIELD `+0x48`, the battle's phase). The gateway boards
+  are the next candidate.
+
 ## Next steps
 
 1. ~~Read PortableKit's sources.~~ Done; see above.

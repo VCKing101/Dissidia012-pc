@@ -28,6 +28,7 @@
 // MIT licence; see port/README.md.
 
 #include "d012_decomp_harness.hpp"
+#include "d012_hud_scale.hpp"
 #include "d012_training.hpp"
 #include "d012_versus.hpp"
 #include "snapshot.hpp"
@@ -1856,6 +1857,7 @@ void run_layout_walk(Guest *g, const decomp::CallState &in, GuestRegs &out) {
     decomp::call_original(g, kLayoutWalk, regs);
     out.v0 = regs.v0;
     if (in.gpr[31] != kLayoutWalkFromDraw) return;  // a nested animation's walk
+    hud_scale::element_walked(g, in.gpr[4], in.gpr[7], regs.v0);
     Bar2Vertices &b = bar2_vertices();
     if (in.gpr[4] != b.holder || b.buffer != 0u) b = Bar2Vertices{in.gpr[4]};
     if (in.gpr[7] == state().banner2_bar && banner2_red_now(g)) {
@@ -1886,6 +1888,12 @@ void run_gu_draw_array_n(Guest *g, const decomp::CallState &in, GuestRegs &out) 
                         b.holder, vertices, in.gpr[7], b.before, b.before + b.count, b.walked,
                         to > from ? static_cast<int>((to - from) / 16u) : 0);
         }
+    }
+    // HUD size (d012_hud_scale.cpp): the batch sent a piece per element.
+    if (ra > kLayoutDraw && ra < kLayoutDrawEnd && in.gpr[5] == 0x0080011Eu && in.gpr[6] == 4u) {
+        if (hud_scale::draw_batch(g, regs)) return;
+    } else {
+        hud_scale::other_draw(g, in.gpr[4], in.gpr[5], in.gpr[6], in.gpr[7], in.gpr[8], in.gpr[9], ra);
     }
     decomp::call_original(g, kGuDrawArrayN, regs);
     out.v0 = regs.v0;
@@ -3402,6 +3410,7 @@ void run_set_position(Guest *g, const decomp::CallState &in, GuestRegs &) {
     const gaddr instance = in.gpr[4];
     float x = static_cast<float>(static_cast<std::int32_t>(in.gpr[5]));
     const float y = static_cast<float>(static_cast<std::int32_t>(in.gpr[6]));
+    hud_scale::sprite_placed(g, instance, in.gpr[31]);
     const bool cursor = in.gpr[31] == kCursorCaller && state().split_active;
     const bool cursor2 = cursor && state().cursor2 && instance == g_ld32(g, kPlayer2Cursor + 8u);
     if (cursor) x = window_x(x, cursor2 ? 1 : 0);

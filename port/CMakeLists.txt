@@ -112,6 +112,7 @@ portablekit_add_game(D012Native ${d012_corpus}
             "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_bgm_playlist.cpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_bloom.cpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_camera.cpp"
+            "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_hud_scale.cpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_split_view.cpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_versus.cpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_versus_menu.cpp"

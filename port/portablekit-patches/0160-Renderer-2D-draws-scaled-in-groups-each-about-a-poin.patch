@@ -1,0 +1,287 @@
+From 00a26ff25159447c46abce41d649c00daf9f0f5e Mon Sep 17 00:00:00 2001
+From: VCKing101 <59761021+VCKing101@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 08:38:16 +1030
+Subject: [PATCH] Renderer: 2D draws scaled in groups, each about a point of
+ the screen
+
+A player asked for a smaller battle HUD, each block shrunk towards its
+own corner. A game's HUD is many layouts, some in a corner, some along
+an edge, some following a fighter, so one scale about one point does
+not do: each part needs its own point, and the parts of one layout must
+move together.
+
+set_interface_scale(scale) sets the scale (0.25 to 4). Port markers
+(GE NOPs, as the zoom's) say which 2D draws it applies to and how:
+kMarkerScaleBegin and kMarkerScaleEnd (7, 8) around them,
+kMarkerScaleGroupHigh and kMarkerScaleGroupLow (0x2000, 0x3000, 14 bits
+each) name the group of the draws that follow, and kMarkerScaleAnchor
+(0x1000) its point (ScaleAnchor): automatic, one of a 3 x 3 grid of the
+screen (corners, edge middles, the centre), the group's own middle, or
+none. interface_place draws each through-mode draw between the markers
+at the scale about its group's point (scale_place), outside the zoom.
+The point is chosen once a frame from the group's extent in the last
+frame that drew it; an automatic point is the grid point of the third
+of the screen the group's middle lies in, and an automatic draw that
+covers the screen is left as it is (a wide one keeps its width). Groups
+no frame has drawn for 600 frames are forgotten. With no group named,
+each draw is a group of its own.
+
+<prefix>_TRACE_INTERFACE_DRAWS=N logs every Nth frame's 2D draws: their
+extent, whether scaled, their group and point.
+
+Tested with Dissidia 012 on Windows (RX 9070 XT), the clang build, USA
+disc, scripted: the battle HUD at 50%, 75%, 100% and 150% in Training
+and Quick Battle, the world map at 75% and 100%, split-screen versus at
+75% and 100%, and Training's pause zoom over a scaled HUD. Not run: the
+framework's tests, Linux, the Steam Deck, Android, another game.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ host/gpu/vulkan_renderer.cpp | 143 ++++++++++++++++++++++++++++++++++-
+ host/gpu/vulkan_renderer.hpp |  29 +++++++
+ 2 files changed, 171 insertions(+), 1 deletion(-)
+
+diff --git a/host/gpu/vulkan_renderer.cpp b/host/gpu/vulkan_renderer.cpp
+index 6d98a81..f234aa3 100644
+--- a/host/gpu/vulkan_renderer.cpp
++++ b/host/gpu/vulkan_renderer.cpp
+@@ -1245,6 +1245,26 @@ struct VulkanRenderer::Impl {
+     InterfaceZoom zoom{};
+     bool zooming{};
+     bool zooming_across{};  // between kMarkerZoomAcrossBegin and End
++    // The interface's scale (set_interface_scale), whether the draws now are
++    // between its markers, the group they belong to (0: none) and the high
++    // part of the next group's number.
++    float interface_scale = 1.0f;
++    bool scaling{};
++    std::uint32_t scale_group{};
++    std::uint32_t scale_group_high{};
++    // A group's point (ScaleAnchor), its draws' extent this frame and in the
++    // last frame that drew it (in the PSP's pixels, where the game put them;
++    // left > right while none), and the point chosen for it this frame.
++    struct ScaleGroup {
++        std::uint32_t anchor = kScaleAnchorAuto;
++        std::array<float, 4> drawn{1.0f, 1.0f, 0.0f, 0.0f};
++        std::array<float, 4> last{1.0f, 1.0f, 0.0f, 0.0f};
++        bool chosen = false;
++        float anchor_x = 0.0f, anchor_y = 0.0f;
++        std::uint64_t frame = 0;  // the last frame that drew it
++    };
++    mutable std::unordered_map<std::uint32_t, ScaleGroup> scale_groups;
++    std::uint64_t scale_frames{};
+     std::uint32_t sharp_text_cached_factor{};
+     std::uint64_t sharp_text_bytes{};  // of the cached textures drawn sharp
+     // texture_clock when the previous frame and this one began: sharp text
+@@ -2935,12 +2955,17 @@ struct VulkanRenderer::Impl {
+     // between its markers, then the interface's fit under Fill. A draw as
+     // wide as the screen is not fitted and keeps its width in a zoom.
+     [[nodiscard]] PlaneFit interface_place(float left, float top, float right, float bottom) const;
++    // Where a through-mode draw that covers left..right x top..bottom is
++    // drawn at the interface's scale (between the scale markers): its scale
++    // and offset, the group's extent kept for the next frame. Identity when
++    // it is not scaled.
++    [[nodiscard]] PlaneFit scale_place(float left, float top, float right, float bottom) const;
+     // Whether any draw can be placed other than where the game put it.
+     [[nodiscard]] bool places_interface() const {
+         float fit_x = 1.0f, fit_y = 1.0f;
+         return (zooming &&
+                 (zoom.scale != 1.0f || zoom.shift_y != 0.0f || zoom.hide_to > zoom.hide_from || zoom.pin)) ||
+-               interface_fit(fit_x, fit_y);
++               (scaling && interface_scale != 1.0f) || interface_fit(fit_x, fit_y);
+     }
+     // Whether a through-mode draw that covers left..right x top..bottom is
+     // the zoom's pinned part.
+@@ -8676,6 +8701,8 @@ VulkanRenderer::Impl::PlaneFit VulkanRenderer::Impl::interface_place(float left,
+         }
+         place.scale_y = s;
+         place.offset_y = anchor_y * (1.0f - s) + (lower ? 0.0f : zoom.shift_y);
++    } else if (scaling && interface_scale != 1.0f && !zooming) {
++        place = scale_place(left, top, right, bottom);
+     }
+     float fit_x = 1.0f, fit_y = 1.0f;
+     if (!wide && interface_fit(fit_x, fit_y)) {
+@@ -8689,6 +8716,58 @@ VulkanRenderer::Impl::PlaneFit VulkanRenderer::Impl::interface_place(float left,
+     return place;
+ }
+ 
++VulkanRenderer::Impl::PlaneFit VulkanRenderer::Impl::scale_place(float left, float top, float right,
++                                                                  float bottom) const {
++    PlaneFit place;
++    const float s = interface_scale;
++    ScaleGroup single;
++    ScaleGroup *group = &single;
++    if (scale_group != 0u) {
++        group = &scale_groups[scale_group];
++        group->frame = scale_frames;
++        std::array<float, 4> &d = group->drawn;
++        if (d[0] > d[2]) {
++            d = {left, top, right, bottom};
++        } else {
++            d = {std::min(d[0], left), std::min(d[1], top), std::max(d[2], right), std::max(d[3], bottom)};
++        }
++    }
++    const std::uint32_t anchor = group->anchor;
++    if (anchor == kScaleAnchorNone) return place;
++    const bool wide = right - left >= kScreenWideDraw;
++    const bool whole = wide && bottom - top >= kScreenTallDraw;
++    if (anchor == kScaleAnchorAuto && whole) return place;
++    if (!group->chosen) {
++        // The group's extent in the last frame that drew it, else this draw's.
++        const std::array<float, 4> &last = group->last;
++        const bool known = last[0] <= last[2];
++        const float l = known ? last[0] : left, t = known ? last[1] : top;
++        const float r = known ? last[2] : right, b = known ? last[3] : bottom;
++        const float middle_x = 0.5f * (l + r), middle_y = 0.5f * (t + b);
++        const float width = static_cast<float>(kPspWidth), height = static_cast<float>(kPspHeight);
++        if (anchor == kScaleAnchorOwnMiddle) {
++            group->anchor_x = middle_x;
++            group->anchor_y = middle_y;
++        } else if (anchor >= 1u && anchor <= 9u) {
++            group->anchor_x = static_cast<float>((anchor - 1u) % 3u) * 0.5f * width;
++            group->anchor_y = static_cast<float>((anchor - 1u) / 3u) * 0.5f * height;
++        } else {
++            const int column = middle_x < width / 3.0f ? 0 : (middle_x > 2.0f * width / 3.0f ? 2 : 1);
++            const int row = middle_y < height / 3.0f ? 0 : (middle_y > 2.0f * height / 3.0f ? 2 : 1);
++            group->anchor_x = static_cast<float>(column) * 0.5f * width;
++            group->anchor_y = static_cast<float>(row) * 0.5f * height;
++        }
++        group->chosen = true;
++    }
++    if (!(anchor == kScaleAnchorAuto && wide)) {
++        place.scale_x = s;
++        place.offset_x = group->anchor_x * (1.0f - s);
++    }
++    place.scale_y = s;
++    place.offset_y = group->anchor_y * (1.0f - s);
++    return place;
++}
++
+ void VulkanRenderer::Impl::follow_window() {
+     if (!ready || recording) return;
+     const VkExtent2D wanted = wanted_target_extent();
+@@ -9149,6 +9228,22 @@ void VulkanRenderer::begin_frame() {
+     impl.pinned_building.clear();
+     impl.shown_drawn = false;
+     impl.zooming = impl.zooming_across = false;
++    // The scale's groups: this frame's extents become the last, and a group
++    // no frame has drawn for a while is forgotten.
++    impl.scaling = false;
++    impl.scale_group = impl.scale_group_high = 0u;
++    ++impl.scale_frames;
++    for (auto group = impl.scale_groups.begin(); group != impl.scale_groups.end();) {
++        Impl::ScaleGroup &g = group->second;
++        if (impl.scale_frames - g.frame > 600u) {
++            group = impl.scale_groups.erase(group);
++            continue;
++        }
++        if (g.drawn[0] <= g.drawn[2]) g.last = g.drawn;
++        g.drawn = {1.0f, 1.0f, 0.0f, 0.0f};
++        g.chosen = false;
++        ++group;
++    }
+     // The next slot: its fence is the frame slot_count frames back.
+     impl.slot = (impl.slot + 1u) % impl.slot_count;
+     Impl::FrameSlot &frame = impl.slots[impl.slot];
+@@ -9356,6 +9451,29 @@ void VulkanRenderer::marker(std::uint32_t marker, std::uint32_t target_address)
+     if (marker == kMarkerZoomEnd) impl.zooming = impl.zooming_across = false;
+     if (marker == kMarkerZoomAcrossBegin) impl.zooming_across = true;
+     if (marker == kMarkerZoomAcrossEnd) impl.zooming_across = false;
++    if (marker == kMarkerScaleBegin) impl.scaling = true;
++    if (marker == kMarkerScaleEnd) {
++        impl.scaling = false;
++        impl.scale_group = 0u;
++    }
++    if ((marker & 0xF000u) == kMarkerScaleGroupHigh) impl.scale_group_high = marker & 0xFFFu;
++    if ((marker & 0xF000u) == kMarkerScaleGroupLow) {
++        impl.scale_group = impl.scale_group_high << 12u | (marker & 0xFFFu);
++        impl.scale_group_high = 0u;
++        if (impl.scale_group != 0u) impl.scale_groups[impl.scale_group].anchor = kScaleAnchorAuto;
++    }
++    if ((marker & 0xF000u) == kMarkerScaleAnchor && impl.scale_group != 0u) {
++        Impl::ScaleGroup &group = impl.scale_groups[impl.scale_group];
++        const std::uint32_t anchor = marker & 0xFFFu;
++        if (group.anchor != anchor) group.chosen = false;
++        group.anchor = anchor;
++    }
++}
++
++void VulkanRenderer::set_interface_scale(float scale) {
++    if (!impl_) return;
++    const Impl::Guard guard(*impl_);
++    impl_->interface_scale = std::clamp(scale, 0.25f, 4.0f);
+ }
+ 
+ void VulkanRenderer::set_interface_zoom(const InterfaceZoom &zoom) {
+@@ -10125,6 +10243,29 @@ void VulkanRenderer::submit(const DrawCall &call, const GuestMemory &memory) {
+                 vertex.y = place.y(vertex.y);
+             }
+     }
++    // <prefix>_TRACE_INTERFACE_DRAWS=N: every through-mode draw into the
++    // shown framebuffer on every Nth frame, where it lands, whether the scale
++    // has it and in which group (the scale's markers, set_interface_scale).
++    static const std::uint64_t trace_draws_every = [] {
++        const char *text = portablekit::env("TRACE_INTERFACE_DRAWS");
++        return text != nullptr ? std::strtoull(text, nullptr, 0) : 0ull;
++    }();
++    if (trace_draws_every != 0u && impl.scale_frames % trace_draws_every == 0u && call.through &&
++        !call.clear_mode && !impl.scratch.empty() && impl.shows(call.target.color_address)) {
++        float l = impl.scratch.front().x, r = l, t = impl.scratch.front().y, b = t;
++        for (const GpuVertex &vertex : impl.scratch) {
++            l = std::min(l, vertex.x);
++            r = std::max(r, vertex.x);
++            t = std::min(t, vertex.y);
++            b = std::max(b, vertex.y);
++        }
++        std::printf("[interface] frame %llu draw %.1f..%.1f x %.1f..%.1f%s group %06X anchor %u vertices 0x%08X "
++                    "texture 0x%08X%s\n",
++                    static_cast<unsigned long long>(impl.scale_frames), l, r, t, b,
++                    impl.scaling ? " scaled" : "", impl.scale_group,
++                    impl.scale_group != 0u ? impl.scale_groups[impl.scale_group].anchor : 0u, call.vertex_address,
++                    call.texture.enabled ? call.texture.address : 0u, text_descriptor != VK_NULL_HANDLE ? " text" : "");
++    }
+     // The 2D interface's place on the screen (interface_rects()).
+     if (!call.clear_mode && impl.shows(call.target.color_address)) impl.shown_drawn = true;
+     if (call.through && !call.clear_mode && framebuffer_source.target == nullptr && !impl.scratch.empty() &&
+diff --git a/host/gpu/vulkan_renderer.hpp b/host/gpu/vulkan_renderer.hpp
+index 54f20df..2ddb098 100644
+--- a/host/gpu/vulkan_renderer.hpp
++++ b/host/gpu/vulkan_renderer.hpp
+@@ -220,6 +220,35 @@ public:
+         bool pin_by_profile = false;
+     };
+     void set_interface_zoom(const InterfaceZoom &zoom);
++    // The 2D interface at another size (set_interface_scale): the
++    // through-mode draws into the shown framebuffer between kMarkerScaleBegin
++    // and kMarkerScaleEnd are drawn at `scale` of their size, each group of
++    // them about one point of the screen, so that a part at an edge or in a
++    // corner stays there. kMarkerScaleGroupHigh and then kMarkerScaleGroupLow,
++    // each with 12 bits of a group's number, name the group the draws after
++    // them belong to (0: none, each draw on its own); kMarkerScaleAnchor with
++    // a ScaleAnchor then says where that group is drawn about. A group left
++    // to its place (kScaleAnchorAuto) goes by where its draws were in the last
++    // frame that drew it, or where its first draw this frame is: the PSP's
++    // screen in thirds each way, a group in the left third about the left
++    // edge, one in the bottom third about the bottom edge, one in the middle
++    // about the middle. Such a group's draw that covers the whole screen is
++    // left as it is, and one as wide as the screen keeps its width; a group
++    // with a point of the profile's is drawn at the scale whole.
++    static constexpr std::uint32_t kMarkerScaleBegin = 7u;
++    static constexpr std::uint32_t kMarkerScaleEnd = 8u;
++    static constexpr std::uint32_t kMarkerScaleAnchor = 0x1000u;     // + a ScaleAnchor
++    static constexpr std::uint32_t kMarkerScaleGroupHigh = 0x2000u;  // + bits 12..23 of the group
++    static constexpr std::uint32_t kMarkerScaleGroupLow = 0x3000u;   // + bits 0..11; names the group
++    enum ScaleAnchor : std::uint32_t {
++        kScaleAnchorAuto = 0u,  // by the group's place
++        // 1 to 9: a point of the screen, (n - 1) % 3 across (the left edge,
++        // the middle, the right edge) and (n - 1) / 3 down (the top, the
++        // middle, the bottom): 1 the top left corner, 9 the bottom right.
++        kScaleAnchorOwnMiddle = 10u,  // the group's own middle: a part pinned to the scene
++        kScaleAnchorNone = 11u,       // drawn as the game puts it
++    };
++    void set_interface_scale(float scale);
+     // A pinned part left out of the frame (InterfaceZoom::pin_by_profile).
+     struct PinnedPart {
+         // The texture it samples, as the ImTextureID ImGui's Vulkan backend
+-- 
+2.53.0.windows.1
+
