@@ -46,6 +46,8 @@ each step of the portable version on Windows, with pictures.
 - **Sharp text**: descriptions, dialogs and menu rows drawn again at the internal resolution, so they stay sharp at
   higher resolutions (menu's Video page, **Sharp text**; [notes](docs/port/sharp-text.md)).
 - **A Bloom switch** on the menu's Video page: the game's soft glow over battles and the world map, on or off.
+- **HUD size** on the menu's Video page: the HUD in battle and on the world map from 50% to 110%, each part staying
+  at its corner of the screen ([notes](docs/port/hud-size.md)).
 - **HD texture packs** in PPSSPP's format, and a menu option that dumps the game's textures to start one
   ([below](#hd-texture-packs)).
 

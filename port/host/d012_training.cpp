@@ -45,6 +45,7 @@
 #include "d012_combo_moves.hpp"
 #include "d012_decomp_harness.hpp"
 #include "d012_discord_rules.hpp"
+#include "d012_hud_scale.hpp"
 #include "d012_training_rules.hpp"
 #include "d012_input.hpp"
 #include "d012_manikin_rules.hpp"
@@ -3436,7 +3437,9 @@ void run_pause_layer(Guest *g, const decomp::CallState &in, GuestRegs &) {
     }
     in_zoomed_layer() = zoom;
     GuestRegs regs = regs_of(in);
+    hud_scale::second_list(g, true, zoom);
     decomp::call_original(g, kPauseLayerDraw, regs);
+    hud_scale::second_list(g, false, zoom);
     in_zoomed_layer() = false;
     if (zoom) emit_marker(g, kMarkerZoomEnd);
     if (hand != 0u) g_st32(g, hand + kPartY, as_bits(hand_y));
@@ -3490,7 +3493,9 @@ void run_tip_layer(Guest *g, const decomp::CallState &in, GuestRegs &) {
     }
     GuestRegs regs = regs_of(in);
     away.count = count;
+    hud_scale::hud_layer(g, true);
     decomp::call_original(g, kTipLayerDraw, regs);
+    hud_scale::hud_layer(g, false);
     away.count = 0;
     for (std::size_t i = count; i-- > 0;) g_st32(g, moved[i].first + kPartY, moved[i].second);
 }
@@ -3502,8 +3507,10 @@ void run_node_texts(Guest *g, const decomp::CallState &in, GuestRegs &) {
         if (in.gpr[4] == away.moved[i].first) return;
     const bool across = in_zoomed_layer();
     if (across) emit_marker(g, kMarkerZoomAcrossBegin);
+    hud_scale::node_texts(g, in.gpr[4], true);
     GuestRegs regs = regs_of(in);
     decomp::call_original(g, kNodeTextsDraw, regs);
+    hud_scale::node_texts(g, in.gpr[4], false);
     if (across) emit_marker(g, kMarkerZoomAcrossEnd);
 }
 

@@ -46,6 +46,7 @@
 #include "d012_versus.hpp"
 #include "snapshot.hpp"
 #include "d012_decomp_harness.hpp"
+#include "d012_hud_scale.hpp"
 #include "d012_input.hpp"
 #include "d012_opponent_level.hpp"
 #include "d012_rollback.hpp"
@@ -1385,10 +1386,14 @@ void hud_draw() {
         const char *label;
         ImU32 colour;
     } tags[2] = {{38.0f, "1P", IM_COL32(70, 130, 255, 235)}, {442.0f, "2P", IM_COL32(235, 70, 70, 235)}};
+    // At the HUD size, towards the portrait's corner (d012_hud_scale.cpp).
+    const float k = hud_scale::drawn_scale();
     for (const auto &tag : tags) {
         if (state().fallen != 0u || !state().fighting || !(split_now(state()) || state().party_winner != 0u)) break;
-        draw->AddRectFilled(at(tag.x - 11.0f, 190.0f), at(tag.x + 11.0f, 201.0f), tag.colour, 3.0f * sy);
-        centred(8.5f, tag.x, 195.5f, IM_COL32(255, 255, 255, 255), tag.label);
+        const float x = tag.x < 240.0f ? tag.x * k : 480.0f - (480.0f - tag.x) * k;
+        const float y = 272.0f - (272.0f - 195.5f) * k;
+        draw->AddRectFilled(at(x - 11.0f * k, y - 5.5f * k), at(x + 11.0f * k, y + 5.5f * k), tag.colour, 3.0f * sy * k);
+        centred(8.5f * k, x, y, IM_COL32(255, 255, 255, 255), tag.label);
     }
     // The banners' tags: at the bar's left end, in line with the text (whose
     // place is the middle of the bar), as strong as the text.

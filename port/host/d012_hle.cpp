@@ -16,6 +16,7 @@
 #include "d012_dlc.hpp"
 #include "d012_dlc_packs.hpp"
 #include "d012_hle.hpp"
+#include "d012_hud_scale.hpp"
 #include "d012_input.hpp"
 #include "d012_jecht_timing.hpp"
 #include "d012_labyrinth.hpp"
@@ -169,6 +170,8 @@ void register_extra_hle(portablekit::HleRegistrar &hle) {
     camera::install(hle);
     // Bloom and the Video page's switch for it (d012_bloom.cpp).
     bloom::install(hle);
+    // HUD size and the Video page's slider for it (d012_hud_scale.cpp).
+    hud_scale::install(hle);
     // Local versus: player 2 on a second controller (d012_versus.cpp), after
     // the camera's wrapper so the menus' pad swap is the last word.
     versus::install(hle);
