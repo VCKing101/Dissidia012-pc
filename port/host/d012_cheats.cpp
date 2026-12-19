@@ -20,11 +20,13 @@
 #include "d012_cheats.hpp"
 
 #include "d012_battle_cheat_codes.hpp"
+#include "d012_opponent_level_rules.hpp"
 #include "d012_summon_slot_rules.hpp"
 
 #include "cheats/cheats.hpp"
 #include "settings/settings.hpp"
 
+#include <array>
 #include <cstddef>
 #include <cstring>
 #include <iterator>
@@ -104,6 +106,15 @@ constexpr CheatChoice kEnemyMaxHp[] = {{nullptr, battle_cheat_codes::kEnemyMaxHp
 constexpr CheatChoice kEnemyNoEx[] = {{nullptr, battle_cheat_codes::kEnemyNoEx}};
 constexpr CheatChoice kEnemyNoAssist[] = {{nullptr, battle_cheat_codes::kEnemyNoAssist}};
 constexpr CheatChoice kEnemyDefeat[] = {{nullptr, battle_cheat_codes::kEnemyDefeat}};
+// Opponent level: no codes. The port gives the level as the game builds the
+// opponent, before the battle (d012_opponent_level.cpp); the choices are
+// d012_opponent_level_rules.hpp's.
+constexpr auto opponent_level_choices() {
+    std::array<CheatChoice, std::size(opponent_level::kChoices)> choices{};
+    for (std::size_t i = 0; i < choices.size(); ++i) choices[i] = {opponent_level::kChoices[i].label, nullptr};
+    return choices;
+}
+constexpr auto kEnemyLevel = opponent_level_choices();
 
 constexpr const char *kMoney = "Money and points";
 constexpr const char *kItems = "Items";
@@ -130,6 +141,8 @@ constexpr BuiltinCheat kCheats[] = {
      "Shows when to press for Jecht Rush's strong hits and for an HP attack after two of them. The timer turns green when a press would be on time.",
      kJechtTiming},
     {"level_100", kBattle, "Level 100", "Raises the fighter you battle with to level 100. It stays at level 100 when the cheat is off.", kLevel100},
+    {"enemy_level", kOpponent, "Opponent level",
+     "Sets the opponent's level before each fight. Replaces Quick Battle's own Level setting.", kEnemyLevel},
     {"enemy_bravery", kOpponent, "Bravery 0", "The opponent's Bravery stays at 0.", kEnemyBravery},
     {"enemy_max_hp", kOpponent, "Max HP 100", "The opponent's maximum HP is 100.", kEnemyMaxHp},
     {"enemy_no_ex", kOpponent, "No EX", "The opponent's EX gauge stays empty.", kEnemyNoEx},
@@ -137,38 +150,30 @@ constexpr BuiltinCheat kCheats[] = {
     {"enemy_defeat", kOpponent, "Defeat with Select", "Press Select to defeat the opponent.", kEnemyDefeat},
 };
 
+// The row's setting (0 Off, n its n-th choice), or 0 while Use cheats is off
+// or the game is online.
+std::size_t setting_of(const char *key) {
+    if (!portablekit::settings::current().cheats || portablekit::cheats::paused_online()) return 0u;
+    const portablekit::cheats::Overview overview = portablekit::cheats::overview();
+    if (!overview.available) return 0u;
+    for (std::size_t i = 0; i < std::size(kCheats) && i < overview.builtin.size(); ++i)
+        if (std::strcmp(kCheats[i].key, key) == 0) return overview.builtin[i].choice;
+    return 0u;
+}
+
 } // namespace
 
 std::span<const portablekit::BuiltinCheat> builtin_cheats() { return kCheats; }
 
 std::uint32_t ap_after_battle() {
-    if (!portablekit::settings::current().cheats || portablekit::cheats::paused_online()) return 0u;
-    const portablekit::cheats::Overview overview = portablekit::cheats::overview();
-    if (!overview.available) return 0u;
-    for (std::size_t i = 0; i < std::size(kCheats) && i < overview.builtin.size(); ++i) {
-        if (std::strcmp(kCheats[i].key, "ap") != 0) continue;
-        const std::size_t choice = overview.builtin[i].choice;
-        return choice >= 1u && choice <= std::size(kApAmounts) ? kApAmounts[choice - 1u] : 0u;
-    }
-    return 0u;
+    const std::size_t choice = setting_of("ap");
+    return choice >= 1u && choice <= std::size(kApAmounts) ? kApAmounts[choice - 1u] : 0u;
 }
 
-bool jecht_timing_on() {
-    if (!portablekit::settings::current().cheats || portablekit::cheats::paused_online()) return false;
-    const portablekit::cheats::Overview overview = portablekit::cheats::overview();
-    if (!overview.available) return false;
-    for (std::size_t i = 0; i < std::size(kCheats) && i < overview.builtin.size(); ++i)
-        if (std::strcmp(kCheats[i].key, "jecht_timing") == 0) return overview.builtin[i].choice != 0u;
-    return false;
-}
+bool jecht_timing_on() { return setting_of("jecht_timing") != 0u; }
 
-bool skill_pages_on() {
-    if (!portablekit::settings::current().cheats || portablekit::cheats::paused_online()) return false;
-    const portablekit::cheats::Overview overview = portablekit::cheats::overview();
-    if (!overview.available) return false;
-    for (std::size_t i = 0; i < std::size(kCheats) && i < overview.builtin.size(); ++i)
-        if (std::strcmp(kCheats[i].key, "skill_limit") == 0) return overview.builtin[i].choice >= 1u;
-    return false;
-}
+bool skill_pages_on() { return setting_of("skill_limit") != 0u; }
+
+std::size_t opponent_level_setting() { return setting_of("enemy_level"); }
 
 } // namespace d012

@@ -71,6 +71,7 @@ used or shipped.
 | Opponent: Bravery 0, Max HP 100, No EX, No Assist | on | the opponent's, `+0x14`, `+0x0C`, `+0x18`, `+0x1C` | Bravery 0 and a Break; max HP 100; against a Very High CPU, its EX and Assist gauges stayed empty (without the cheats it filled both and entered EX Mode) |
 | Jecht timing | on | no code: the port reads Jecht's attacks and shows when to press, in lines with the battle's command guide ([Jecht timing](jecht-timing.md)) | the lines during a punch, an on-time press and an early one, under the game's own lines; none during a wind-up; hidden while paused; the live counter yellow, green, red and stopped at a press; Square's line in the finisher after two strong hits, an on-time press and an early one (29 November) |
 | Opponent: Defeat with Select | on | the opponent's `+0x08` = 999,999 while Select is held (a joker line) | the opponent falls at once |
+| Opponent level | Yours −10, −5, Same as yours, +5, +10, +20 / 1, 10, 25, 50, 75, 100 | no code: the level the game builds the opponent at, before the battle ([Opponent Level](#opponent-level)) | Lv100, Lv50 and Lv1 CPUs in Quick Battle; Lv30 against Lv20 in Arcade; Lv15 against Lv5 in Story Mode, where the board said Lv 2; Lv90 and Lv25 in the Labyrinth, where the cards said Lv 84 to 96 |
 
 **Level 100 is a real level-up.** It sets the level of the fighter in battle, and the game makes that the character's level: after the cheat is turned off, Customization still shows Lv100 with 1,969,359 EXP and HP 6,999, and the game keeps it when it saves.
 
@@ -360,6 +361,74 @@ With every battle cheat on, each field held its value in each battle, the one wi
 
 Not checked: Story Mode with these codes (a test switch that reads the same pointers worked there), the European disc,
 Linux, the Steam Deck and Android.
+
+## Opponent Level
+
+> 18 December 2026. `port/host/d012_opponent_level.cpp`, `port/host/d012_opponent_level_rules.hpp`,
+> `port/host/d012_versus.cpp`. Windows, clang build, USA disc.
+
+Asked for on the Discord server: a cheat that sets the opponent's level in Story Mode and against a CPU. The
+**Opponent level** row (under Opponent) sets it before each fight, from your level or as a level of its own:
+
+| Choices | Level |
+| --- | --- |
+| Yours −10, Yours −5, Same as yours, Yours +5, Yours +10, Yours +20 | your fighter's level for that battle and the amount |
+| 1, 10, 25, 50, 75, 100 | that level |
+
+The level is kept between 1 and 100. Your level is the game's for that battle: main `0x088CBAD0` on your side's
+record, the level Customization's Adjust Level set for the set in use, else the character's (Quick Battle's Auto
+level reads it the same way).
+
+**How the game builds an opponent.** Before a battle the game builds both sides from the battle request (main
+`0x0891CFC4`; main `0x08887730` from the field set-up), yours first, each into its set-up at main
+`0x09AFB8A0 + side × 0x1060`, which starts with the side's character record (its level at `+0x001`). The opponent's
+level is an argument of the builder, which works the rest out from it: the stats, the abilities for that level, a
+CPU's equipment, and the record the battle reads.
+
+| Opponent | Builder | Its level argument |
+| --- | --- | --- |
+| A preset (an `enmp` row): Story Mode's gateways | main `0x088F9F88(side, enemy, level, ..., $t1)`, `$t1` = 1 for your side | `$a2`; -1 for the row's own (main `0x088BBAB4`: the row's `+5`) |
+| A CPU character: Quick Battle 1-on-1 and Party, Arcade, the Labyrinth | main `0x088FA2AC(side, character, -, level, ...)`, then main `0x088B3B98` | `$a3`; above 0 used as it is; 0 or less is the Auto level, your level and the Strength's amount (the table at `*0x089D7304`), which Arcade asks for with -1; the Labyrinth passes its card's level |
+
+**What the port does.** It overrides both builders (each is called from other units, so the overrides take those
+calls). For side 1, with the cheat on, it puts the level chosen in the level argument and calls the game's own.
+Nothing else is written: the stats, abilities, equipment and rewards are the game's for that level. Versus (PvP)
+and Training are left alone, and with **Use cheats** off, online (the cheats are paused) or with `D012_NO_CHEATS=1`
+the game's level stands. The log says `[cheats] opponent level (preset): 15, yours 5, the game's -1`, or
+`(CPU)` for the CPU builder.
+
+**What it does not change.** What the game shows before the battle keeps the game's level: a Story board's pieces
+(Scan Mode said Lv 2 for the opponent that then fought at Lv15), the Labyrinth's cards, Quick Battle's set-up. The VS
+screen, Opponent Info and the battle have the cheat's. Opponents built from a save (PvP, friend cards, stored
+records) are built another way and keep theirs. Quick Battle's own Level row offers levels up to yours only (Auto
+and 1 with a Lv1 save); the cheat goes past it and replaces what it says.
+
+**The game's own rules that follow.**
+
+- An opponent above your level gets the game's Bravery Bonus: Opponent Info lists "Bravery Bonus: Lv +" and the gap,
+  and the opponent's BRV is raised. The game does this without the cheat: Strength Maximum with Auto gave a Lv6
+  Lightning against a Lv1 player, with "Bravery Bonus: Lv +5".
+- Opponent Info draws an HP total above 9,999 in red with its fifth digit left off (a Lv100 Lightning, 6,999 + 2,610:
+  "960"). The battle has the right HP: 9,972 on the HUD.
+- The game works a battle's rewards out from the opponent's record, so a higher level should give more EXP. Not
+  checked.
+
+**Checked** (input scripts and window captures; test saves, none of the player's):
+
+| Run | Your fighter | Choice | Seen |
+| --- | --- | --- | --- |
+| Quick Battle 1-on-1, CPU Lightning, the game's Level on Auto | Onion Knight Lv1 | 100 | VS: Lv100; Opponent Info: base HP 6,999, BRV 9,999, Ragnarok, Giant's Gloves, Dueling Mask, Crimson Vest, "Bravery Bonus: Lv +99"; in the battle HP 9,972 |
+| The same | Onion Knight Lv1 | 50 | Lv50: HP 3,969 + 1,737, BRV 378 + 2,054, "Bravery Bonus: Lv +49" |
+| The same, the game's Level 1 and the cheat off, then Auto and the cheat's 1 | Onion Knight Lv100 | 1 | the same base stats both times (HP 1,000, CP 330, BRV 95, ATK 10, DEF 12, LUK 10) and the same weapon, Tanegashima; only the armour, which the game picks at random, differed |
+| The same, the cheat off, Strength Maximum and Auto | Onion Knight Lv1 | Off | Lv6, "Bravery Bonus: Lv +5": the game's own |
+| Arcade, the Quick course | Cloud Lv20 | Yours +10 | VS: Cloud Lv20 against Tidus Lv30 |
+| Story Mode, chapter 1's first gateway | Lightning Lv5 | Yours +10 | Scan Mode: Fleeting Flash Lv 2; VS and Opponent Info: Lv15, base HP 1,848, the story's own gear (Cracked Shield, Charred Helm, Rusted Armor), "Bravery Bonus: Lv +10" |
+| The Labyrinth, a saved run on Cloister of Beginnings 2F | Lightning Lv100 | Yours −10 | the card: Shantotto Lv 84; VS and Opponent Info: Lv90, base HP 6,393, Leather Hat, no Bravery Bonus |
+| The same | Lightning Lv100 | 25 | three cards in a row (Shantotto Lv 84, Zidane Lv 92, Jecht Lv 96) fought at Lv25 (Shantotto's HP 1,472 in the battle), won with Defeat with Select; after each the board went on: medals 4 to 9, chain 2 to 5, points 35 to 105, the next card at the game's level |
+
+`d012_tests` checks the twelve choices, the clamps at 1 and 100, and no change without your level.
+
+Not checked: Quick Battle (Party), the rewards, the European disc, Linux, the Steam Deck and Android.
 
 ## Switches
 
