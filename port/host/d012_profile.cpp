@@ -483,6 +483,13 @@ const GameProfile &game() {
         // recentres the battle camera (d012_camera.cpp).
         .extra_buttons = input::kExtraL2 | input::kExtraR2 | input::kExtraR3,
         .extra_labels = {"L2 (BGM menu or battle)", "R2 (BGM menu or battle)", nullptr, "R3 (recentre camera)"},
+        // L2 and R2 act only outside a fight (the loading screen's music and
+        // the skill pages, d012_skill_pages.cpp), where the battle moves do
+        // nothing: a key or pad button may be on one of them and a move at
+        // once (issue 40).
+        .extras_beside_combos = input::kExtraL2 | input::kExtraR2,
+        .extras_beside_combos_note = "L2 or R2 can share a button or key with a move: in a fight it makes the move, "
+                                     "everywhere else it is L2 or R2.",
 
         .register_extra_hle = &d012::register_extra_hle,
         .patch_loaded_image = &d012::patch_loaded_image,
