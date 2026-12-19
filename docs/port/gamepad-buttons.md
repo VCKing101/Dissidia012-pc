@@ -3,7 +3,8 @@
 > 12 December 2026. Built: PortableKit patches 0149 and 0150 (`host/input/pad_bindings.*`, the renderer's pad read, the
 > Controls page, settings) and the port's prompts (`d012_button_prompts.cpp`, `d012_dialogs.cpp` and the texts that
 > name buttons). The plan this follows was approved on 10 December. 13 December: a picture of the pad and of the
-> keyboard and mouse on each page (patch 0151, [Pictures](#pictures)).
+> keyboard and mouse on each page (patch 0151, [Pictures](#pictures)). 19 December: a button can be on L2 or R2 and
+> on a move at once (patch 0159, [L2 and R2 beside the moves](#l2-and-r2-beside-the-moves)).
 
 Players could rebind every key on the keyboard but none of the gamepad's buttons: the gamepad had only Confirm
 button (cross and circle trade places), Swap shoulders and triggers, Trigger point and Right stick, and the port
@@ -29,7 +30,8 @@ One row per control, in this order:
 
 A key can be on Confirm (menus only) or Back (menus only) and on another control at once (see
 [keyboard-controls.md](keyboard-controls.md#confirm-and-back-in-the-menus-alone)), but a pad button cannot: choosing
-one for either row takes it from the control it was on, as for every other row.
+one for either row takes it from the control it was on, as for every other row. The one pair that shares a pad
+button is L2 or R2 with one of the six moves ([below](#l2-and-r2-beside-the-moves)).
 
 The extra buttons are listed only when the game reads them (`GameProfile::extra_buttons`; Dissidia 012 reads L2, R2
 and R3, so L3 has no row), with the profile's labels (`GameProfile::extra_labels`, new). The six moves are the
@@ -59,6 +61,8 @@ Choose a row ("Press a button on the gamepad"), then press the pad button for it
   button of SELECT" for three seconds. It can take an extra button or a move's, which is then left with none.
 - The row's own button: removed if the row has two, otherwise nothing changes. Esc on the keyboard or a mouse click
   also leaves the row as it was.
+- L2 or R2 and a move take no button from each other: the button is added and stays where it was
+  ([below](#l2-and-r2-beside-the-moves)).
 
 A trigger counts once it passes Trigger point, unless it was already held when the row was chosen. The press that
 chose the button never reaches the menu: the menu ignores the pad until every button is let go.
@@ -71,6 +75,45 @@ back.
 
 L3 and R3 together still open this menu whatever they are bound to, so the menu can always be reached from the pad.
 The menu's own buttons do not move with the rows: only what the game sees does.
+
+## L2 and R2 beside the moves
+
+> 19 December 2026, [issue 40](https://github.com/VCKing101/Dissidia012-pc/issues/40). PortableKit patch 0159
+> (`GameProfile::extras_beside_combos` and `extras_beside_combos_note`, `input::extra_beside_combo`, the `sharing`
+> of `assign_pad` and `keep_saved_pad`, the pictures) and the port's `d012_profile.cpp`.
+
+A player wanted Dash on RT and RT's BGM switch kept. L2 and R2 work only outside a fight (the loading screen's
+music, d012_bgm_playlist.cpp, and the skill pages, d012_skill_pages.cpp), and the six moves only in one: they press
+nothing in the menus (patch 0148, [keyboard-controls.md](keyboard-controls.md)). So one button can be both:
+
+- Choosing Dash and pressing RT adds RT to Dash and leaves it on R2; choosing R2 and pressing a move's button does
+  the same the other way. RT then presses R2 and Dash together: in a fight the game makes the dash, on the loading
+  screen the port switches the music.
+- Another move takes the button from Dash, as before (two moves never share one), and R2 keeps it. A PSP control
+  takes it from both.
+- A shared button pressed again on one of its rows leaves that row, even as its only button, so the share is undone
+  from either side.
+- A shared button is not the row's to give in a trade: a move whose only button is shared cannot take △'s only
+  button ("The only button of △"), as a move with no button cannot. A move that also has a button of its own trades
+  that one.
+- R3 (the camera's recentre, which works in a fight) and Confirm (menus only) and Back (menus only) (which work in
+  the menus, as L2 and R2 do) share no pad button.
+
+The help of those rows (L2, R2 and the six moves) ends "L2 or R2 can share a button or key with a move: in a fight
+it makes the move, everywhere else it is L2 or R2." The picture names both controls on the button ("R2 /
+Dash"), and lights it when either row is focused. `settings.ini` keeps each row as before
+(`input.pad.r2=Right Trigger`, `input.pad.dash=Right Trigger`); a file that gives one button to R2 and two moves
+keeps it on R2 and the first move. The keyboard takes the same rule: a key on L2 or R2 can be a move's key too
+([keyboard-controls.md](keyboard-controls.md#l2-and-r2-beside-the-moves)).
+
+Nothing reads L2 or R2 in a fight, so an online battle or a replay plays as it would with the move on a button of
+its own (the link and the input records carry the extra buttons as they always have). `<prefix>_NO_EXTRA_BUTTONS=1`
+lists no L2 or R2 rows, and then nothing is shared.
+
+How: the profile names the extra buttons that may share (`extras_beside_combos`); `portablekit::binding_sharing()`
+adds them, from bit 8, to the combos that share their keys (`sharing_combos()`), and the menu and `settings.ini` pass
+that to the binding rules. `input::extra_beside_combo` is the pad's rule; the keyboard's `may_share` takes it in
+beside the sharing combos'. The pad's read already pressed every control a held button is on (`read_pad`).
 
 ## Confirm button and Swap shoulders and triggers
 
@@ -182,8 +225,8 @@ PortableKit, nothing of the game's in `host/`:
 - `ButtonPrompts::pad` (the pad button on each of the PSP's eight buttons) and `ButtonPrompts::extras` (L2, R2, L3,
   R3), and `pad_button_name(kind, button)`; the fields the port read before (`cross`, `circle`, `l_r_on_triggers` ...)
   stay, worked out from the rows. `menu_look.cpp`'s preview draws a moved face control as a key with its name.
-- Tests in `tests/input_tests.cpp` (defaults, the read, names, a saved file, every rule of `assign_pad`, the prompts)
-  and `tests/settings_defaults_tests.cpp`.
+- Tests in `tests/input_tests.cpp` (defaults, the read, names, a saved file, every rule of `assign_pad`, the prompts,
+  L2 and R2 beside the moves) and `tests/settings_defaults_tests.cpp`.
 
 The port: `extra_labels` in `d012_profile.cpp`, the prompt drawing for any button in any place
 (`d012_button_prompts.cpp`: `pad_cap`, the face, plain, shoulder and letters slots), `symbol_at` in
@@ -228,6 +271,29 @@ On main after the merge with patch 0148 (13 December), on the saved layout: Dodg
 move's own bit (0x4000000, where the branch sent R + × as 0x4200) and Jecht dodges in Training (motion 400, back to
 idle 43 reads later); the same paddle in Training's pause leaves the pause open on Return to Game; the Gamepad
 buttons page and its picture open as before, beside main's Stick camera speed and Mouse turn limit rows.
+
+L2 and R2 beside the moves (19 December, patch 0159), on Windows with the clang build and the USA disc, the script's
+virtual pad and keyboard, `D012_TRACE_PAD` and `D012_TRACE_COMBO_MOVES`, on copies of `data-training-pristine`,
+each capture looked at:
+
+- Gamepad buttons: the Dash row's help ends with the new sentence; Dash chosen and RT pulled gave Dash RT and left
+  R2 on RT, the picture naming RT "R2 / Dash"; `settings.ini` then held `input.pad.dash=Right Trigger` and
+  `input.pad.r2=Right Trigger`.
+- RT on Player Select did nothing (no `[move]` line). On the loading screen RT switched the music to BGM focus and
+  back (`[playlist] focus: BGM ...`, `focus: menu`), with no `[move]` line.
+- In a Quick Battle (Lightning against Lightning), RT made Lightning dash: `[move] pressed ra=08B30D48
+  mask=00000080:00000000`, the dash's own query (the same as R + △, [keyboard-controls.md](keyboard-controls.md)).
+- Keys and mouse buttons: 3 (R2's key) given to Dash read "R / 3", kept `input.bind.r2=3`, and the keyboard picture
+  lit 3 as Dash. On the loading screen 3 switched the music focus; in the fight it dashed (the same `[move]` line).
+- A file holding only `input.pad.dash=Right Trigger`: the trace read `r2=Right Trigger*` (the default, kept) and
+  `dash=Right Trigger`. RT pressed again on Dash left Dash with None and R2 with RT, and the file went back to no
+  `input.pad` rows (all default).
+- PortableKit's tests (`test_extras_beside_combos`: the rule, the keyboard's assign and saved file, every pad case
+  above, refusals and trades, R3 and a menu combo left out, the saved file) and the port's `d012_tests`.
+
+Not checked for it: a real pad's analog trigger (the virtual pad's axis only), the other five moves and L2 (the same
+code as Dash and R2), the skill pages' L2/R2 with a move on the button, online and replays, player 2, the Steam
+Deck, Linux, Android.
 
 Not checked here: a real pad's paddles, touchpad and share button (the virtual pad has them, a real one is the
 owner's), analog triggers bound to a face control on a real pad, the Nintendo style in the game, the Steam Deck,

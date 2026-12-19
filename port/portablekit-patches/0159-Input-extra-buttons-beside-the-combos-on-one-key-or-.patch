@@ -1,0 +1,709 @@
+From c505cb56bbf1fa09cd1b4bd66c45f216873ad622 Mon Sep 17 00:00:00 2001
+From: VCKing101 <59761021+VCKing101@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 20:08:26 +1030
+Subject: [PATCH] Input: extra buttons beside the combos, on one key or pad
+ button
+
+A player asked to dash with a trigger that their port already gives a
+meaning of its own as L2 or R2: the music switch before a fight. That
+port reads L2 and R2 only where the battle moves do nothing, so one
+press can be both. This lets a profile say so.
+
+GameProfile::extras_beside_combos names extra buttons (input::kExtraL2
+and the others) that may share a key or pad button with a combo whose
+keys are its own (not shares_keys); extras_beside_combos_note is a
+sentence for those rows' help saying where each acts.
+portablekit::binding_sharing() is sharing_combos() with these extra
+buttons from bit 8 (input::sharing_extras), and Controls and settings
+pass it as sharing. input::extra_beside_combo tells such a pair and
+may_share takes it in, so input::assign and keep_saved leave the key
+on both rows.
+
+On the pad, assign_pad and keep_saved_pad take sharing and use only
+that rule (pad buttons are otherwise still never shared): an extra
+button and a move take no button from each other, a shared button
+pressed again leaves only its row, even when it is the row's only
+button, and a shared button is not the row's to give in a trade.
+keep_saved_pad keeps saved rows on a shared button. pad_button_on tells
+whether a row holds a button. The pad picture names both controls on a
+shared button ("R2 / Dash"); the keyboard picture lights the focused
+row's.
+
+Tested with Dissidia 012 on Windows, clang build, USA disc, scripted
+with the virtual pad and the keyboard: Dash on RT beside R2; RT did
+nothing on Player Select, switched the music on the loading screen and
+dashed in Quick Battle; key 3 on Dash and R2 the same; a settings.ini
+with only Dash on RT kept R2 on it too; RT pressed again on Dash left
+R2 on RT. The input tests (test_extras_beside_combos) and the
+framework's tests, 24 of 24 (ad hoc excluded). Not tested: a real
+pad's analog trigger, L2 and the other moves one by one, online,
+player 2, Android, Linux, the Steam Deck, another game.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ docs/PROFILE_GUIDE.md        |   4 +-
+ host/input/bindings.cpp      |  12 ++++
+ host/input/bindings.hpp      |  17 ++++-
+ host/input/pad_bindings.cpp  |  80 +++++++++++++--------
+ host/input/pad_bindings.hpp  |  27 ++++++--
+ host/profile.cpp             |   4 ++
+ host/profile.hpp             |  15 ++++
+ host/settings/settings.cpp   |   5 +-
+ host/ui/binding_pictures.cpp |  29 +++++---
+ host/ui/menu.cpp             |  46 +++++++++++--
+ tests/input_tests.cpp        | 130 +++++++++++++++++++++++++++++++++++
+ 11 files changed, 314 insertions(+), 55 deletions(-)
+
+diff --git a/docs/PROFILE_GUIDE.md b/docs/PROFILE_GUIDE.md
+index 4c5f7a1..f66d7d2 100644
+--- a/docs/PROFILE_GUIDE.md
++++ b/docs/PROFILE_GUIDE.md
+@@ -69,7 +69,9 @@ Two more are for a port that goes further than the PSP did, and both are null un
+ 
+ `extra_buttons` names the buttons a modern pad has and a PSP lacks (`input::kExtraL2`, `kExtraR2`, `kExtraL3`, `kExtraR3`) that the port itself gives a meaning, reading them with `hle_extension::extra_buttons()`; the game never sees them. With L2 or R2 named, the triggers press those instead of copies of L and R (a trigger profile the player picks still wins), and Keys and mouse buttons (a page opened from the Controls page's Keyboard and mouse section) lists bindings for the buttons named (`input.bind.l2` and so on; 1 and 3 are L2 and R2 by default). Gamepad buttons (a page opened from its Gamepad section) lists a row for each too (`input.pad.l2` and so on; LT, RT, the stick clicks by default), named by `extra_labels` when the profile gives one ("L2 (BGM menu or battle)"), else L2, R2, L3, R3. `<prefix>_NO_EXTRA_BUTTONS=1` treats it as empty. Without it the triggers press L and R and the menu lists none of them.
+ 
+-`combos` are moves the game makes from two of the PSP's buttons together, each a `ComboControl`: the key settings.ini keeps it under (`input.bind.<key>`), the label the menu shows, the SceCtrlButtons it presses, and the key or mouse button bound to it until the player says otherwise. Keys and mouse buttons lists one row each after the PSP's own controls, and so does Gamepad buttons (`input.pad.<key>`, no button by default); the key or pad button presses all of its buttons in the same read, which a game that tests "R held and × pressed" takes as the move. With an `own_bit` (a SceCtrlButtons bit the game never reads) it presses that bit instead, and the port makes the move from it itself, so the game's menus never see the buttons; `<prefix>_COMBOS_AS_BUTTONS=1` goes back to the buttons. The same row can stand for one button that the port gives a narrower meaning through its own bit, such as × only where the game's menus confirm. The touch controls show a button for each combo, unless its `touch` is false (one that only does what their own buttons already do). A combo whose `screen` is `ComboScreen::Confirm` or `ComboScreen::Back` also works on the framework's own screens (the menu, messages, save lists, the keyboard): its keys, mouse buttons and pad buttons do what Enter or Esc does there, except a key pressed while text is typed and the left mouse button. A combo with `shares_keys` may have keys and mouse buttons that another control has too: Controls takes none from that control for it, nor from it for that control (two such combos still never share one; pad buttons are never shared), and the buttons held only by such keys are reported apart (`input::PadInput::shared`, `hle_extension::shared_buttons()`, `SecondPad::shared`), for the port to hide where the combo acts. At most `input::kCombos`. Dissidia 012 lists its dodge (R + ×), dash, EX Mode, summon and two assists, and a confirm and a back for its menus alone, which its screens take as OK and back and whose keys may also be another control's (the right mouse button confirms in its menus and attacks with ○ in a fight).
++`extras_beside_combos` names those of them the port reads only where the game makes no combo (its menus, say). A key or a pad button may then be on one of them and on a combo whose keys are its own (not `shares_keys`) at once: Controls takes it from neither for the other, a button pressed again on one of its rows leaves that row only, and the one press is the extra button where the port reads it and the combo where the game makes it. A shared pad button is not its row's to give in a trade. `extras_beside_combos_note` is a sentence for those rows' help saying where each acts. `portablekit::binding_sharing()` is what the menu and settings pass as `sharing`: `sharing_combos()`, and these extra buttons from bit 8 (`input::sharing_extras`). Dissidia 012 names L2 and R2, its loading screen's music switch, which may share a button with its battle moves.
++
++`combos` are moves the game makes from two of the PSP's buttons together, each a `ComboControl`: the key settings.ini keeps it under (`input.bind.<key>`), the label the menu shows, the SceCtrlButtons it presses, and the key or mouse button bound to it until the player says otherwise. Keys and mouse buttons lists one row each after the PSP's own controls, and so does Gamepad buttons (`input.pad.<key>`, no button by default); the key or pad button presses all of its buttons in the same read, which a game that tests "R held and × pressed" takes as the move. With an `own_bit` (a SceCtrlButtons bit the game never reads) it presses that bit instead, and the port makes the move from it itself, so the game's menus never see the buttons; `<prefix>_COMBOS_AS_BUTTONS=1` goes back to the buttons. The same row can stand for one button that the port gives a narrower meaning through its own bit, such as × only where the game's menus confirm. The touch controls show a button for each combo, unless its `touch` is false (one that only does what their own buttons already do). A combo whose `screen` is `ComboScreen::Confirm` or `ComboScreen::Back` also works on the framework's own screens (the menu, messages, save lists, the keyboard): its keys, mouse buttons and pad buttons do what Enter or Esc does there, except a key pressed while text is typed and the left mouse button. A combo with `shares_keys` may have keys and mouse buttons that another control has too: Controls takes none from that control for it, nor from it for that control (two such combos still never share one; nor do they share pad buttons), and the buttons held only by such keys are reported apart (`input::PadInput::shared`, `hle_extension::shared_buttons()`, `SecondPad::shared`), for the port to hide where the combo acts. At most `input::kCombos`. Dissidia 012 lists its dodge (R + ×), dash, EX Mode, summon and two assists, and a confirm and a back for its menus alone, which its screens take as OK and back and whose keys may also be another control's (the right mouse button confirms in its menus and attacks with ○ in a fight).
+ 
+ `keyboard_defaults` changes the framework's keyboard and mouse for a game played otherwise. Only bindings settings.ini does not hold are taken from it, with one exception: the mouse wheel. Wheel Up and Wheel Down are bindings like a key (each notch presses its control for two of the game's pad reads and lets go for two, `<prefix>_WHEEL_HOLD` and `<prefix>_WHEEL_GAP` change that), and a settings.ini from before they existed held every binding; so a file without `input.bindings_version=2` gets the defaults' wheel bindings added where their control has room and the wheel is bound nowhere else, once. Binding the wheel to D-pad up and down there makes it move through the game's lists. With Num Lock off, the keypad's number keys are keys of their own, named after the keys printed under the numbers (Keypad Up for 8, Keypad Clear for 5, Keypad Home for 7 and so on), so one keypad key can press one control with Num Lock on and another with it off; a keypad key bound only one way presses it whatever Num Lock says (`input::key_held`). `<prefix>_NO_NUM_LOCK_KEYS=1` reads the numbers whatever Num Lock says.
+ 
+diff --git a/host/input/bindings.cpp b/host/input/bindings.cpp
+index de15b4c..5be0f54 100644
+--- a/host/input/bindings.cpp
++++ b/host/input/bindings.cpp
+@@ -153,6 +153,18 @@ std::string_view trim(std::string_view text) {
+ 
+ } // namespace
+ 
++bool extra_beside_combo(Action a, Action b, std::uint32_t sharing) {
++    const std::uint32_t extras = sharing >> kSharingExtrasShift;
++    const auto beside = [&](Action extra, Action combo) {
++        return (extra_bit(extra) & extras) != 0u && combo_index(combo) >= 0 && !shares_keys(combo, sharing);
++    };
++    return beside(a, b) || beside(b, a);
++}
++
++bool may_share(Action a, Action b, std::uint32_t sharing) {
++    return shares_keys(a, sharing) != shares_keys(b, sharing) || extra_beside_combo(a, b, sharing);
++}
++
+ void keep_saved(Bindings &bindings, const std::array<bool, kActions> &saved, std::uint32_t sharing) {
+     for (std::size_t i = 0; i < kActions; ++i) {
+         if (saved[i]) continue;
+diff --git a/host/input/bindings.hpp b/host/input/bindings.hpp
+index 00c6085..724e81e 100644
+--- a/host/input/bindings.hpp
++++ b/host/input/bindings.hpp
+@@ -171,10 +171,21 @@ bool parse(std::string_view text, Slots &slots);
+     const int combo = combo_index(action);
+     return combo >= 0 && ((sharing >> combo) & 1u) != 0u;
+ }
+-// Whether `a` and `b` may have the same key.
+-[[nodiscard]] constexpr bool may_share(Action a, Action b, std::uint32_t sharing) {
+-    return shares_keys(a, sharing) != shares_keys(b, sharing);
++// From bit 8 of `sharing`, the extra buttons (kExtra* bits) that may have the
++// key or pad button of a combo whose keys are its own, one that does not
++// share them (GameProfile::extras_beside_combos): one press is then the extra
++// button where the port reads it and the combo where the game makes it.
++inline constexpr unsigned kSharingExtrasShift = 8u;
++static_assert(kCombos <= kSharingExtrasShift);
++[[nodiscard]] constexpr std::uint32_t sharing_extras(std::uint32_t extras) {
++    return (extras & (kExtraL2 | kExtraR2 | kExtraL3 | kExtraR3)) << kSharingExtrasShift;
+ }
++// Whether one of `a` and `b` is such an extra button and the other a combo
++// that does not share its keys.
++[[nodiscard]] bool extra_beside_combo(Action a, Action b, std::uint32_t sharing);
++// Whether `a` and `b` may have the same key: a combo that shares its keys and
++// a control that does not, or an extra button beside a combo.
++[[nodiscard]] bool may_share(Action a, Action b, std::uint32_t sharing);
+ 
+ // After settings.ini is read: the actions it held keep what it said, and
+ // the others, left at the defaults, lose any key or button one of those
+diff --git a/host/input/pad_bindings.cpp b/host/input/pad_bindings.cpp
+index 4be88fa..72c3b0b 100644
+--- a/host/input/pad_bindings.cpp
++++ b/host/input/pad_bindings.cpp
+@@ -203,75 +203,96 @@ bool parse_pad(std::string_view text, PadSlots &slots) {
+     return true;
+ }
+ 
+-void keep_saved_pad(PadBindings &bindings, const std::array<bool, kActions> &saved, const PadBindings &defaults) {
+-    // A button the file gave two saved rows stays with the first.
+-    std::uint32_t taken = 0u;
+-    for (std::size_t i = 0; i < kActions; ++i) {
+-        if (!saved[i]) continue;
++void keep_saved_pad(PadBindings &bindings, const std::array<bool, kActions> &saved, const PadBindings &defaults,
++                    std::uint32_t sharing) {
++    // The rows that kept each button so far, bit n for Action n.
++    static_assert(kActions <= 64u);
++    std::array<std::uint64_t, kPadButtons> holders{};
++    const auto keep = [&](std::size_t i) {
+         for (PadButton &button : bindings[i]) {
+-            if ((taken & pad_bit(button)) != 0u) button = PadButton::None;
+-            taken |= pad_bit(button);
++            if (button == PadButton::None) continue;
++            std::uint64_t &h = holders[static_cast<std::size_t>(button)];
++            for (std::size_t j = 0; j < kActions && button != PadButton::None; ++j)
++                if (((h >> j) & 1u) != 0u && !extra_beside_combo(static_cast<Action>(i), static_cast<Action>(j), sharing))
++                    button = PadButton::None;
++            if (button != PadButton::None) h |= std::uint64_t{1} << i;
+         }
+         compact(bindings[i]);
+-    }
+-    for (std::size_t i = 0; i < kActions; ++i) {
+-        if (saved[i]) continue;
+-        for (PadButton &button : bindings[i])
+-            if ((taken & pad_bit(button)) != 0u) button = PadButton::None;
+-        compact(bindings[i]);
+-        for (const PadButton button : bindings[i]) taken |= pad_bit(button);
+-    }
++    };
++    // A button the file gave two saved rows stays with the first, unless the
++    // two may share it.
++    for (std::size_t i = 0; i < kActions; ++i)
++        if (saved[i]) keep(i);
++    for (std::size_t i = 0; i < kActions; ++i)
++        if (!saved[i]) keep(i);
+     // A PSP control the file left with no button gets its own back, where
+     // nothing else has it.
+     for (std::size_t i = 0; i < kActions; ++i) {
+         if (!pad_essential(static_cast<Action>(i)) || count(bindings[i]) != 0u) continue;
+         std::size_t n = 0;
+         for (const PadButton button : defaults[i]) {
+-            if (button == PadButton::None || (taken & pad_bit(button)) != 0u) continue;
++            if (button == PadButton::None || holders[static_cast<std::size_t>(button)] != 0u) continue;
+             bindings[i][n++] = button;
+-            taken |= pad_bit(button);
++            holders[static_cast<std::size_t>(button)] |= std::uint64_t{1} << i;
+         }
+     }
+ }
+ 
+-PadBindResult assign_pad(PadBindings &bindings, Action action, PadButton button, std::uint32_t extra_buttons) {
++PadBindResult assign_pad(PadBindings &bindings, Action action, PadButton button, std::uint32_t extra_buttons,
++                         std::uint32_t sharing) {
+     const auto a = static_cast<std::size_t>(action);
+     if (button == PadButton::None || button == PadButton::Count || !pad_bindable(action)) return {};
+     PadSlots &row = bindings[a];
+     compact(row);
++    // Whether a control the menu lists, other than the row, has `b` too: a
++    // button the row shares.
++    const auto shared = [&](PadButton b) {
++        for (std::size_t j = 0; j < kActions; ++j)
++            if (j != a && has(bindings[j], b) && listed(static_cast<Action>(j), extra_buttons)) return true;
++        return false;
++    };
+     if (has(row, button)) {
+-        if (count(row) < 2u) return {};
++        // The row's only button stays, unless the control sharing it keeps it.
++        if (count(row) < 2u && (pad_essential(action) || !shared(button))) return {};
+         remove(row, button);
+         return {PadChange::Removed};
+     }
+-    // The control that has it, if the menu lists one; a row it does not list
+-    // just loses it.
++    // The control that has it, if the menu lists one and it may not share
++    // the button with the row; a row it does not list just loses it.
+     std::size_t owner = kActions;
+     for (std::size_t j = 0; j < kActions; ++j) {
+         if (j == a || !has(bindings[j], button)) continue;
+-        if (owner == kActions && listed(static_cast<Action>(j), extra_buttons)) owner = j;
++        const auto other = static_cast<Action>(j);
++        const bool shown = listed(other, extra_buttons);
++        if (shown && extra_beside_combo(action, other, sharing)) continue;
++        if (owner == kActions && shown) owner = j;
+         else remove(bindings[j], button);
+     }
+-    if (owner == kActions) {
++    const auto add = [&] {
+         if (row[0] == PadButton::None) row[0] = button;
+         else if (row[1] == PadButton::None) row[1] = button;
+         else row[1] = button;
++    };
++    if (owner == kActions) {
++        add();
+         return {PadChange::Added};
+     }
+     PadSlots &theirs = bindings[owner];
+     const auto other = static_cast<Action>(owner);
+-    if (row[0] != PadButton::None) {
+-        const PadButton given = row[0];
++    // The row's first button of its own trades places with it; a button the
++    // row shares is not the row's to give.
++    for (PadButton &given : row) {
++        if (given == PadButton::None || shared(given)) continue;
+         if (has(theirs, given)) remove(theirs, button);
+         else
+             for (PadButton &slot : theirs)
+                 if (slot == button) slot = given;
+-        row[0] = button;
++        given = button;
+         return {PadChange::Swapped, other};
+     }
+     if (pad_essential(other) && count(theirs) < 2u) return {PadChange::Refused, other};
+     remove(theirs, button);
+-    row[0] = button;
++    add();
+     return {PadChange::Taken, other};
+ }
+ 
+@@ -313,6 +334,11 @@ PadButton first_pad_button(const PadBindings &bindings, Action action) {
+     return PadButton::None;
+ }
+ 
++bool pad_button_on(const PadBindings &bindings, Action action, PadButton button) {
++    const auto i = static_cast<std::size_t>(action);
++    return i < kActions && has(bindings[i], button);
++}
++
+ Action pad_button_action(const PadBindings &bindings, PadButton button) {
+     if (button == PadButton::None) return Action::Count;
+     for (std::size_t i = 0; i < kActions; ++i)
+diff --git a/host/input/pad_bindings.hpp b/host/input/pad_bindings.hpp
+index 6754c2e..70bf8c3 100644
+--- a/host/input/pad_bindings.hpp
++++ b/host/input/pad_bindings.hpp
+@@ -89,11 +89,17 @@ using PadBindings = std::array<PadSlots, kActions>;
+ // False, leaving `slots` alone, if a name is not known.
+ bool parse_pad(std::string_view text, PadSlots &slots);
+ 
++// `sharing` below is input::assign's (portablekit::binding_sharing()), of
++// which the pad takes only the extra buttons beside combos
++// (extra_beside_combo): those two may have one button, which then presses
++// both. A combo that shares its keys still never shares a pad button.
++
+ // After settings.ini is read: the actions it held keep what it said (a
+-// button it gave two keeps the first), and the others keep their defaults
+-// but the buttons those took. A PSP control left with none gets its default
+-// buttons back where they are free.
+-void keep_saved_pad(PadBindings &bindings, const std::array<bool, kActions> &saved, const PadBindings &defaults);
++// button it gave two keeps the first, unless the two may share it), and the
++// others keep their defaults but the buttons those took. A PSP control left
++// with none gets its default buttons back where they are free.
++void keep_saved_pad(PadBindings &bindings, const std::array<bool, kActions> &saved, const PadBindings &defaults,
++                    std::uint32_t sharing = 0u);
+ 
+ // What the menu did with a pressed button (assign_pad).
+ enum class PadChange : std::uint8_t {
+@@ -115,7 +121,13 @@ struct PadBindResult {
+ // takes another's only when that control keeps one or may have none. An
+ // extra button the port does not read (`extra_buttons`) has no row, so a
+ // button on it counts as free.
+-PadBindResult assign_pad(PadBindings &bindings, Action action, PadButton button, std::uint32_t extra_buttons);
++//
++// Two controls that may share a button (`sharing`) take none from each
++// other: the button is added and stays where it was. A shared button is
++// not the row's to give in a trade, and pressed on its row again it leaves
++// that row, even the row's only button, as the other control keeps it.
++PadBindResult assign_pad(PadBindings &bindings, Action action, PadButton button, std::uint32_t extra_buttons,
++                         std::uint32_t sharing = 0u);
+ 
+ // Whether, in the table as settings.ini keeps it, × and ○ are on each
+ // other's face button (× on the right, ○ on the bottom), or L and R on the
+@@ -131,7 +143,10 @@ PadBindResult assign_pad(PadBindings &bindings, Action action, PadButton button,
+ 
+ // The first pad button bound to an action, or None.
+ [[nodiscard]] PadButton first_pad_button(const PadBindings &bindings, Action action);
+-// The action a pad button presses, or Action::Count.
++// The action a pad button presses, or Action::Count: the first, for a button
++// two share (the order of Action).
+ [[nodiscard]] Action pad_button_action(const PadBindings &bindings, PadButton button);
++// Whether `button` is one of the action's.
++[[nodiscard]] bool pad_button_on(const PadBindings &bindings, Action action, PadButton button);
+ 
+ } // namespace portablekit::input
+diff --git a/host/profile.cpp b/host/profile.cpp
+index 6b114b3..e470e4d 100644
+--- a/host/profile.cpp
++++ b/host/profile.cpp
+@@ -71,6 +71,10 @@ std::uint32_t sharing_combos(std::span<const ComboControl> combos) {
+ 
+ std::uint32_t sharing_combos() { return sharing_combos(game().combos); }
+ 
++std::uint32_t binding_sharing() {
++    return sharing_combos() | input::sharing_extras(game().extras_beside_combos & active_extra_buttons());
++}
++
+ namespace {
+ const ProfileVariant *g_active_variant = nullptr;
+ }
+diff --git a/host/profile.hpp b/host/profile.hpp
+index 4a21fd4..4948abe 100644
+--- a/host/profile.hpp
++++ b/host/profile.hpp
+@@ -471,6 +471,16 @@ struct GameProfile {
+     // What each of them does, for its rows on the Controls page ("L2 (music
+     // switch)"), in the order L2, R2, L3, R3. Null: the button's name.
+     std::array<const char *, 4> extra_labels = {};
++    // Those of them the port reads only where the game makes no combo (its
++    // menus, say), so that a key or a pad button may be on one of them and
++    // on a combo whose keys are its own (not ComboControl::shares_keys) at
++    // once: the one press is the extra button where the port reads it and
++    // the combo where the game makes it. Controls then takes the button from
++    // neither for the other. 0: none.
++    std::uint32_t extras_beside_combos = 0u;
++    // A sentence for those rows' help on Controls, saying where each acts.
++    // Null: none.
++    const char *extras_beside_combos_note = nullptr;
+ 
+     // --- Hooks -------------------------------------------------------------
+     // Called after the framework has registered its own HLE, so a game can add
+@@ -684,6 +694,11 @@ void set_active_region_release(const RegionRelease *release);
+ [[nodiscard]] std::uint32_t sharing_combos(std::span<const ComboControl> combos);
+ // The same for the game's combos (GameProfile::combos).
+ [[nodiscard]] std::uint32_t sharing_combos();
++// What Controls and settings.ini take as `sharing` (input::assign,
++// input::keep_saved, input::assign_pad, input::keep_saved_pad):
++// sharing_combos(), and GameProfile::extras_beside_combos of the extra
++// buttons read (active_extra_buttons()) as input::sharing_extras.
++[[nodiscard]] std::uint32_t binding_sharing();
+ 
+ // getenv("<env_prefix>_" + name), so host code names the variable without the
+ // game's prefix: env("TRACE_GE") reads <prefix>_TRACE_GE in Yakumo.
+diff --git a/host/settings/settings.cpp b/host/settings/settings.cpp
+index f7f92ea..8092ca4 100644
+--- a/host/settings/settings.cpp
++++ b/host/settings/settings.cpp
+@@ -592,7 +592,7 @@ void load(State &s) {
+         saved[i] = !key.empty() && s.file.count(key) != 0u;
+         any_saved = any_saved || saved[i];
+     }
+-    if (any_saved) input::keep_saved(s.values.bindings, saved, portablekit::sharing_combos());
++    if (any_saved) input::keep_saved(s.values.bindings, saved, portablekit::binding_sharing());
+     // A file from before the wheel could be bound saved every binding then:
+     // the wheel's defaults are added to it, once (save() writes version 2).
+     if (const auto version = s.file.find("input.bindings_version");
+@@ -624,7 +624,8 @@ void load(State &s) {
+             pad_saved[i] = true;
+             any_pad_saved = true;
+         }
+-        if (any_pad_saved) input::keep_saved_pad(s.values.pad_buttons, pad_saved, defaults().pad_buttons);
++        if (any_pad_saved)
++            input::keep_saved_pad(s.values.pad_buttons, pad_saved, defaults().pad_buttons, portablekit::binding_sharing());
+     }
+     if (portablekit::env("TRACE_PAD") != nullptr) {
+         // As the game gets them: with Confirm button and Swap shoulders and
+diff --git a/host/ui/binding_pictures.cpp b/host/ui/binding_pictures.cpp
+index f4afb7c..e2515bd 100644
+--- a/host/ui/binding_pictures.cpp
++++ b/host/ui/binding_pictures.cpp
+@@ -605,17 +605,26 @@ void pad_picture(const input::PadBindings &bindings, input::PadKind kind, SDL_Ga
+     // a control is on.
+     struct Shown {
+         const Part *part;
+-        Action action;
++        Action action;     // the focused control if it is on the button, else the first
++        std::string name;  // every control on it: "R2 / Dash" for two that share it
+         bool held;
+     };
+     std::vector<Shown> shown;
+     for (const Part &part : layout.parts) {
+-        const Action action = input::pad_button_action(bindings, part.button);
+-        const bool bound = listed(controls, action);
++        Action action = Action::Count;
++        std::string name;
++        for (std::size_t i = 0; i < input::kActions; ++i) {
++            const auto a = static_cast<Action>(i);
++            if (!listed(controls, a) || !input::pad_button_on(bindings, a, part.button)) continue;
++            if (action == Action::Count || a == controls.focused) action = a;
++            name += (name.empty() ? "" : " / ") + controls.names[i];
++        }
++        if (name.empty()) name = name_of(controls, Action::Count);
++        const bool bound = action != Action::Count;
+         const bool has = pad != nullptr && SDL_GamepadHasButton(pad, input::to_sdl(part.button));
+         const bool own = part.button == PadButton::Touchpad && kind == input::PadKind::PlayStation;
+         if (optional_button(part.button) && !has && !bound && !own) continue;
+-        shown.push_back({&part, action, held_on(pad, part.button)});
++        shown.push_back({&part, action, std::move(name), held_on(pad, part.button)});
+     }
+ 
+     // The two columns of labels, the pad between them, and the rows above
+@@ -635,7 +644,7 @@ void pad_picture(const input::PadBindings &bindings, input::PadKind kind, SDL_Ga
+         const bool bound = listed(controls, s.action);
+         Callout c;
+         c.side = side_of(*s.part);
+-        c.text = name_of(controls, s.action);
++        c.text = s.name;
+         // A button the picture cannot name on itself is named in its label.
+         if (s.part->form == Form::Pill || s.part->form == Form::Touchpad)
+             c.before = input::pad_button_name(kind, s.part->button);
+@@ -909,7 +918,7 @@ void keys_picture(const input::Bindings &bindings, const ControlNames &controls,
+     const ImVec2 start = ImGui::GetCursorScreenPos();
+ 
+     // What each key and mouse button presses: the first control the page
+-    // lists that has it.
++    // lists that has it, or the focused one of two that share it.
+     std::vector<Action> on_key(input::kKeyPositions, Action::Count);
+     std::array<Action, 8> on_mouse{};  // 1-5 the buttons, 6 wheel up, 7 down
+     on_mouse.fill(Action::Count);
+@@ -919,13 +928,15 @@ void keys_picture(const input::Bindings &bindings, const ControlNames &controls,
+         if (!listed(controls, action)) continue;
+         for (const input::Binding b : bindings[i]) {
+             if (const int position = input::key_position(b); position >= 0) {
+-                if (on_key[static_cast<std::size_t>(position)] == Action::Count) on_key[static_cast<std::size_t>(position)] = action;
++                Action &on = on_key[static_cast<std::size_t>(position)];
++                if (on == Action::Count || action == controls.focused) on = action;
+                 keypad = keypad || keypad_usage(position);
+             } else if (const int button = input::mouse_button_of(b); button != 0) {
+-                if (on_mouse[static_cast<std::size_t>(button)] == Action::Count) on_mouse[static_cast<std::size_t>(button)] = action;
++                Action &on = on_mouse[static_cast<std::size_t>(button)];
++                if (on == Action::Count || action == controls.focused) on = action;
+             } else if (const int wheel = input::wheel_of(b); wheel != 0) {
+                 const std::size_t slot = wheel > 0 ? 6u : 7u;
+-                if (on_mouse[slot] == Action::Count) on_mouse[slot] = action;
++                if (on_mouse[slot] == Action::Count || action == controls.focused) on_mouse[slot] = action;
+             }
+         }
+     }
+diff --git a/host/ui/menu.cpp b/host/ui/menu.cpp
+index bd2d400..24fcd02 100644
+--- a/host/ui/menu.cpp
++++ b/host/ui/menu.cpp
+@@ -872,6 +872,27 @@ bool key_row_listed(input::Action action) {
+     return true;
+ }
+ 
++// Whether `action` may have the button or key of another row the page lists:
++// an extra button beside a combo (GameProfile::extras_beside_combos).
++bool beside_combos(input::Action action, bool pad) {
++    const std::uint32_t sharing = portablekit::binding_sharing();
++    for (std::size_t i = 0; i < input::kActions; ++i) {
++        const auto other = static_cast<input::Action>(i);
++        if (other != action && (pad ? pad_row_listed(other) : key_row_listed(other)) &&
++            input::extra_beside_combo(action, other, sharing))
++            return true;
++    }
++    return false;
++}
++
++// A key row's help with the profile's sentence on sharing after it, for a
++// row beside_combos() names.
++std::string with_sharing_note(std::string help, input::Action action) {
++    const char *note = portablekit::game().extras_beside_combos_note;
++    if (note != nullptr && beside_combos(action, false)) help = help + " " + note;
++    return help;
++}
++
+ // A control's name in the pictures: its row's name without what follows in
+ // brackets ("Dodge", "×", "L2").
+ std::string short_label(input::Action action) {
+@@ -949,7 +970,8 @@ bool Menu::gamepad_buttons() {
+             const auto button = static_cast<input::PadButton>(*pressed);
+             bool swap_face = s.confirm_south != cross_confirms;
+             input::PadBindings seen = input::with_switches(s.pad_buttons, swap_face, s.swap_triggers);
+-            const input::PadBindResult done = input::assign_pad(seen, *pad_binding_, button, extras);
++            const input::PadBindResult done =
++                input::assign_pad(seen, *pad_binding_, button, extras, portablekit::binding_sharing());
+             if (done.change == input::PadChange::Refused) {
+                 pad_refusal_ = {*pad_binding_, done.other, ImGui::GetTime()};
+             } else if (done.change != input::PadChange::None) {
+@@ -982,6 +1004,14 @@ bool Menu::gamepad_buttons() {
+                        "(two at most); one another control has trades places with this control's. Its own button, "
+                        "or Esc, leaves it as it is; pressed again, a second button is removed.",
+                        kPadPicture};
++    // A row that may share its button: a shared button pressed again leaves
++    // the row, and the profile says where each acts.
++    RowOptions shares = o;
++    shares.description =
++        "Press a gamepad button to put this control on it. A button no control has is added (two at most); one "
++        "another control has trades places with this control's. Its own button, or Esc, leaves it as it is; "
++        "pressed again, a second or shared button is removed.";
++    if (const char *note = portablekit::game().extras_beside_combos_note) shares.description += std::string(" ") + note;
+     // The PSP's buttons first, then the D-pad, the extra buttons and the moves.
+     static constexpr input::Action kOrder[] = {
+         input::Action::Cross, input::Action::Circle, input::Action::Square, input::Action::Triangle,
+@@ -1001,7 +1031,7 @@ bool Menu::gamepad_buttons() {
+         else if (pad_refusal_.row == action && ImGui::GetTime() - pad_refusal_.when < 3.0)
+             value = "The only button of " + control_label(pad_refusal_.other);
+         const std::string label = control_label(action);
+-        if (value_row(label.c_str(), value, o) && !pad_binding_ && !off) {
++        if (value_row(label.c_str(), value, beside_combos(action, true) ? shares : o) && !pad_binding_ && !off) {
+             pad_binding_ = action;
+             pad_refusal_ = {};
+             layer.begin_pad_capture();
+@@ -1045,7 +1075,7 @@ bool Menu::key_bindings() {
+     if (binding_) {
+         if (const auto pressed = layer.take_captured_binding()) {
+             if (*pressed != input::kNone) {
+-                input::assign(s.bindings, *binding_, *pressed, portablekit::sharing_combos());
++                input::assign(s.bindings, *binding_, *pressed, portablekit::binding_sharing());
+                 settings::save();
+             }
+             binding_.reset();
+@@ -1067,9 +1097,11 @@ bool Menu::key_bindings() {
+                                      "has already to remove it; Esc cancels. The key can stay on another control "
+                                      "too: the game decides which of the two acts. A notch of the wheel is a short "
+                                      "press."
+-                                   : "Press a key or a mouse button, or turn the mouse wheel, to add it, or one it "
+-                                     "has already to remove it; Esc cancels. A key taken from another control leaves "
+-                                     "that one. A notch of the wheel is a short press.",
++                                   : with_sharing_note(
++                                         "Press a key or a mouse button, or turn the mouse wheel, to add it, or one "
++                                         "it has already to remove it; Esc cancels. A key taken from another control "
++                                         "leaves that one. A notch of the wheel is a short press.",
++                                         action),
+                            kKeysPicture};
+         const std::string label = control_label(action);
+         if (value_row(label.c_str(), value, o) && !binding_) {
+@@ -1097,7 +1129,7 @@ bool Menu::key_bindings() {
+             kept[i] = !combo;
+             if (combo) classic[i] = s.bindings[i];
+         }
+-        input::keep_saved(classic, kept, portablekit::sharing_combos());
++        input::keep_saved(classic, kept, portablekit::binding_sharing());
+         s.bindings = classic;
+         settings::save();
+     }
+diff --git a/tests/input_tests.cpp b/tests/input_tests.cpp
+index 13f2b62..db8da80 100644
+--- a/tests/input_tests.cpp
++++ b/tests/input_tests.cpp
+@@ -774,6 +774,135 @@ void test_pad_assign() {
+           "the usual table is neither");
+ }
+ 
++// Extra buttons beside combos (GameProfile::extras_beside_combos): L2 and R2
++// may share a key or a pad button with a combo whose keys are its own, and
++// with no other control. Combo 8 shares its keys, as a menu confirm does.
++void test_extras_beside_combos() {
++    constexpr std::uint32_t sharing = sharing_extras(kExtraL2 | kExtraR2) | (1u << 7u);
++    const Action dodge = combo_action(0), dash = combo_action(1), confirm = combo_action(7);
++    check(sharing_extras(kExtraR3) == (kExtraR3 << kSharingExtrasShift) && sharing_extras(0xF0u) == 0u,
++          "the extra buttons are kept from bit 8");
++    check(extra_beside_combo(Action::R2, dash, sharing) && extra_beside_combo(dash, Action::L2, sharing) &&
++              !extra_beside_combo(Action::R3, dash, sharing) && !extra_beside_combo(Action::R2, confirm, sharing) &&
++              !extra_beside_combo(Action::R2, Action::Cross, sharing) &&
++              !extra_beside_combo(Action::L2, Action::R2, sharing) && !extra_beside_combo(dodge, dash, sharing),
++          "an extra button named may be beside a combo whose keys are its own, and nothing else");
++    check(may_share(Action::R2, dash, sharing) && !may_share(Action::R3, dash, sharing) &&
++              !may_share(Action::R2, Action::Cross, sharing) && !may_share(dodge, dash, sharing) &&
++              may_share(confirm, Action::Cross, sharing) && !may_share(Action::R2, dash, 0u),
++          "the keyboard's rule takes them in beside the sharing combos'");
++
++    // The keyboard.
++    const Binding three = from_name("3"), c = from_name("C");
++    Bindings k{};
++    k[static_cast<std::size_t>(Action::R2)] = {three, kNone};
++    k[static_cast<std::size_t>(dodge)] = {c, kNone};
++    assign(k, dash, three, sharing);
++    check(slots_of(k, dash)[0] == three && slots_of(k, Action::R2)[0] == three, "a move takes R2's key and R2 keeps it");
++    assign(k, Action::R2, c, sharing);
++    check(slots_of(k, Action::R2)[1] == c && slots_of(k, dodge)[0] == c, "and R2 a move's");
++    assign(k, dodge, three, sharing);
++    check(slots_of(k, dodge)[1] == three && slots_of(k, dash)[0] == kNone && slots_of(k, Action::R2)[0] == three,
++          "another move takes it from the move, not from R2");
++    assign(k, Action::Cross, three, sharing);
++    check(slots_of(k, Action::Cross)[0] == three && slots_of(k, Action::R2)[0] == c && slots_of(k, dodge)[1] == kNone,
++          "a PSP control takes it from both");
++    Bindings file{};
++    file[static_cast<std::size_t>(dash)] = {three, kNone};
++    file[static_cast<std::size_t>(Action::R2)] = {three, kNone};
++    std::array<bool, kActions> saved{};
++    saved[static_cast<std::size_t>(dash)] = true;
++    keep_saved(file, saved, sharing);
++    check(slots_of(file, Action::R2)[0] == three, "R2's default key stays beside a move saved on it");
++
++    // The pad.
++    const std::uint32_t reads = kReadsL2R2R3;
++    const auto held = [](PadButton b) { return pad_bit(b); };
++    PadBindings b = default_pad_bindings(reads);
++    PadBindResult done = assign_pad(b, dash, PadButton::RightTrigger, reads, sharing);
++    check(done.change == PadChange::Added && pad_of(b, dash)[0] == PadButton::RightTrigger &&
++              pad_of(b, Action::R2)[0] == PadButton::RightTrigger,
++          "Dash on RT leaves RT on R2");
++    PadInput in = read_pad(b, held(PadButton::RightTrigger));
++    check(in.extra == kExtraR2 && in.combos == 2u && in.buttons == 0u, "RT then presses R2 and Dash");
++    check(pad_button_on(b, Action::R2, PadButton::RightTrigger) && pad_button_on(b, dash, PadButton::RightTrigger) &&
++              pad_button_action(b, PadButton::RightTrigger) == Action::R2,
++          "both have it; the first is R2");
++    done = assign_pad(b, dash, PadButton::RightTrigger, reads, sharing);
++    check(done.change == PadChange::Removed && pad_of(b, dash)[0] == PadButton::None &&
++              pad_of(b, Action::R2)[0] == PadButton::RightTrigger,
++          "pressed again on Dash it leaves Dash, though it was Dash's only button");
++    (void)assign_pad(b, dash, PadButton::RightTrigger, reads, sharing);
++    done = assign_pad(b, Action::R2, PadButton::RightTrigger, reads, sharing);
++    check(done.change == PadChange::Removed && pad_of(b, Action::R2)[0] == PadButton::None &&
++              pad_of(b, dash)[0] == PadButton::RightTrigger,
++          "and pressed on R2 it leaves R2");
++    done = assign_pad(b, Action::R2, PadButton::RightTrigger, reads, sharing);
++    check(done.change == PadChange::Added && pad_of(b, Action::R2)[0] == PadButton::RightTrigger &&
++              pad_of(b, dash)[0] == PadButton::RightTrigger,
++          "R2 takes it back beside Dash");
++    done = assign_pad(b, dodge, PadButton::RightTrigger, reads, sharing);
++    check(done.change == PadChange::Taken && done.other == dash && pad_of(b, dodge)[0] == PadButton::RightTrigger &&
++              pad_of(b, dash)[0] == PadButton::None && pad_of(b, Action::R2)[0] == PadButton::RightTrigger,
++          "another move takes it from Dash; R2 keeps it");
++    // A shared button is not the row's to give.
++    done = assign_pad(b, dodge, PadButton::North, reads, sharing);
++    check(done.change == PadChange::Refused && done.other == Action::Triangle &&
++              pad_of(b, dodge) == PadSlots{PadButton::RightTrigger, PadButton::None} &&
++              pad_of(b, Action::Triangle)[0] == PadButton::North,
++          "a move with only a shared button cannot take triangle's only button");
++    done = assign_pad(b, Action::R2, PadButton::West, reads, sharing);
++    check(done.change == PadChange::Refused && done.other == Action::Square &&
++              pad_of(b, Action::R2) == PadSlots{PadButton::RightTrigger, PadButton::None},
++          "nor can R2 take square's");
++    (void)assign_pad(b, dodge, PadButton::RightPaddle1, reads, sharing);
++    done = assign_pad(b, dodge, PadButton::North, reads, sharing);
++    check(done.change == PadChange::Swapped && done.other == Action::Triangle &&
++              pad_of(b, dodge) == PadSlots{PadButton::RightTrigger, PadButton::North} &&
++              pad_of(b, Action::Triangle) == PadSlots{PadButton::RightPaddle1, PadButton::None} &&
++              pad_of(b, Action::R2)[0] == PadButton::RightTrigger,
++          "with a button of its own the move trades that one");
++    done = assign_pad(b, Action::Cross, PadButton::RightTrigger, reads, sharing);
++    check(done.change == PadChange::Swapped && done.other == Action::R2 &&
++              pad_of(b, Action::Cross)[0] == PadButton::RightTrigger && pad_of(b, Action::R2)[0] == PadButton::South &&
++              pad_of(b, dodge) == PadSlots{PadButton::North, PadButton::None},
++          "a PSP control takes it from both, trading with R2");
++    // R3 is not named, and a combo that shares its keys never shares a pad
++    // button; without sharing, a move takes R2's button as before.
++    b = default_pad_bindings(reads);
++    done = assign_pad(b, dash, PadButton::RightStick, reads, sharing);
++    check(done.change == PadChange::Taken && pad_of(b, Action::R3)[0] == PadButton::None, "R3's button moves");
++    done = assign_pad(b, confirm, PadButton::RightTrigger, reads, sharing);
++    check(done.change == PadChange::Taken && pad_of(b, Action::R2)[0] == PadButton::None,
++          "a menu combo takes R2's button");
++    b = default_pad_bindings(reads);
++    done = assign_pad(b, dash, PadButton::RightTrigger, reads);
++    check(done.change == PadChange::Taken && pad_of(b, Action::R2)[0] == PadButton::None,
++          "without sharing, Dash takes R2's button");
++
++    // settings.ini.
++    const PadBindings defaults = default_pad_bindings(reads);
++    b = defaults;
++    std::array<bool, kActions> pad_saved{};
++    b[static_cast<std::size_t>(dash)] = {PadButton::RightTrigger, PadButton::None};
++    pad_saved[static_cast<std::size_t>(dash)] = true;
++    keep_saved_pad(b, pad_saved, defaults, sharing);
++    check(pad_of(b, Action::R2)[0] == PadButton::RightTrigger && pad_of(b, dash)[0] == PadButton::RightTrigger,
++          "R2's default stays beside a move saved on its button");
++    b[static_cast<std::size_t>(dodge)] = {PadButton::RightTrigger, PadButton::None};
++    pad_saved[static_cast<std::size_t>(Action::R2)] = pad_saved[static_cast<std::size_t>(dodge)] = true;
++    keep_saved_pad(b, pad_saved, defaults, sharing);
++    check(pad_of(b, Action::R2)[0] == PadButton::RightTrigger && pad_of(b, dodge)[0] == PadButton::RightTrigger &&
++              pad_of(b, dash)[0] == PadButton::None,
++          "a file giving it R2 and two moves keeps it on R2 and the first move (Dodge)");
++    b = defaults;
++    pad_saved = {};
++    b[static_cast<std::size_t>(dash)] = {PadButton::RightTrigger, PadButton::None};
++    pad_saved[static_cast<std::size_t>(dash)] = true;
++    keep_saved_pad(b, pad_saved, defaults);
++    check(pad_of(b, Action::R2)[0] == PadButton::None, "without sharing, R2 loses it");
++}
++
+ void test_pad_prompts() {
+     PadBindings b = default_pad_bindings(kReadsL2R2R3);
+     ButtonPrompts p = button_prompts(PromptSetting::Xbox, PadKind::Xbox, true, true, false, b);
+@@ -824,6 +953,7 @@ int main() {
+     test_pad_names();
+     test_pad_saved();
+     test_pad_assign();
++    test_extras_beside_combos();
+     test_pad_prompts();
+     test_button_prompts();
+     test_keep_saved();
+-- 
+2.53.0.windows.1
+

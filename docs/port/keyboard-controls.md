@@ -148,6 +148,16 @@ How a shared key is kept apart (`ComboControl::shares_keys`, which Dissidia sets
   bits) a shared key presses only its other control.
 - `D012_TRACE_COMBO_MOVES=1` logs each hidden answer (`[move] ... hid 00000008`).
 
+## L2 and R2 beside the moves
+
+> 19 December 2026, [issue 40](https://github.com/VCKing101/Dissidia012-pc/issues/40), PortableKit patch 0159.
+
+A key on L2 or R2 (1 and 3 by default) can also be one of the six moves' keys, and a move's key can be added to L2
+or R2: neither takes it from the other. The key then does both: in a fight the move, on the loading screen and the
+skill pages L2 or R2. Another move or a PSP control still takes it, as before. The rows' help says so. The rule and
+why it holds are in [gamepad-buttons.md](gamepad-buttons.md#l2-and-r2-beside-the-moves), where it began, for the
+pad's triggers.
+
 ## The mouse wheel
 
 **Wheel Up** and **Wheel Down** can be bound to any control. Each notch is one short press: the control is held for
