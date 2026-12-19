@@ -4,6 +4,7 @@
 
 #include "profile.hpp"
 
+#include <cstddef>
 #include <cstdint>
 #include <span>
 
@@ -22,5 +23,10 @@ namespace d012 {
 // Whether the 10 Skills row is on (and Use cheats). Read by the Skill pages
 // (d012_skill_pages.cpp).
 [[nodiscard]] bool skill_pages_on();
+
+// The Opponent Level row's setting: 0 Off, n its n-th choice
+// (d012_opponent_level_rules.hpp); 0 too while Use cheats is off or the game
+// is online. Read as the game builds the opponent (d012_opponent_level.cpp).
+[[nodiscard]] std::size_t opponent_level_setting();
 
 } // namespace d012

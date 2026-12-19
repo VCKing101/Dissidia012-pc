@@ -100,8 +100,8 @@ each step of the portable version on Windows, with pictures.
   The pause has tabs: change either fighter's attacks in the middle of the fight; save the fight as it is and go
   back to it; change the fighters, their assists, the stage and the rules; and set whether the opponent recovers in
   the air or dodges in a chase ([guide](docs/port/training.md)).
-- **Cheats** on the menu's Cheats page: gil, KP, PP, AP, items, 10 Skills, battle cheats, Jecht timing, and PPSSPP
-  cheat files ([below](#cheats)).
+- **Cheats** on the menu's Cheats page: gil, KP, PP, AP, items, 10 Skills, battle cheats, the opponent's level,
+  Jecht timing, and PPSSPP cheat files ([below](#cheats)).
 - **Save a Labyrinth run**: when you leave the Labyrinth, choose **Save run and exit**. The next time you choose
   Labyrinth you can continue the run where you left it, discard it and start a new one, or go back. A saved run is
   continued once ([notes](docs/port/labyrinth-save.md)).
@@ -563,11 +563,17 @@ Open the menu (Esc, or L3 + R3 on a controller) and go to **Cheats**:
 - **Battle:** Infinite HP, Max HP 999,999, Bravery 9,999, Infinite EX, Infinite Assist and Level 100 for you;
   Bravery 0, Max HP 100, No EX and No Assist for the opponent, and Defeat with Select. **Jecht timing** shows when
   to press for Jecht Rush's strong hits, and for an HP attack after two of them.
+- **Opponent level:** the opponent's level in each fight in Story Mode, Quick Battle, Arcade and the Labyrinth.
+  Choose your level −10, −5, the same, +5, +10 or +20, or level 1, 10, 25, 50, 75 or 100.
 - **Use cheats** at the top turns them all off at once.
 - **Online, cheats pause:** in Communication Mode none run. The ones you had on come back on when you leave.
 
 PP shows its new amount the next time you open the PP Catalog. **Level 100** really levels up the character you
 fight with: it stays at level 100 after you turn the cheat off.
+
+**Opponent level** changes the opponent as the fight starts. The VS screen and the battle show the new level. Story
+Mode's board, the Labyrinth's cards and Quick Battle's set-up still show the game's. An opponent above your level
+gets the game's Bravery Bonus, as it does without the cheat. It replaces Quick Battle's own Level setting.
 
 **10 Skills** puts your Skills on two pages of five. L2 or R2 turns the page, on the world map, in gateways and in
 the Moogle shop. A hint by the Skills shows the buttons and the page. A new Skill goes on the other page when the

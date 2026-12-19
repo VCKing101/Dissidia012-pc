@@ -36,6 +36,7 @@
 #include "d012_rollback_delay.hpp"
 #include "d012_rollback_ring.hpp"
 #include "d012_stick_round.hpp"
+#include "d012_opponent_level_rules.hpp"
 #include "d012_skill_pages_rules.hpp"
 #include "d012_stick_rest.hpp"
 #include "d012_summon_slot_rules.hpp"
@@ -3164,6 +3165,36 @@ portablekit::cheats::Cheat cheat_of(const char *code) {
 // Each battle cheat writes the fighter's own status block, whatever the word
 // the public list's codes go through (0x08B633B0) holds: it is 0 in some
 // battles, which is why Defeat with Select sometimes did nothing.
+void test_opponent_level() {
+    namespace ol = d012::opponent_level;
+    expect(std::size(ol::kChoices) == 12u, "twelve choices");
+    // Off, and a setting past the choices, leave the game's level.
+    expect(ol::level_for(0u, 25u) == 0u, "Off leaves the game's level");
+    expect(ol::level_for(std::size(ol::kChoices) + 1u, 25u) == 0u, "an unknown setting leaves the game's level");
+    // Your level and an amount: settings 1 to 6.
+    const std::uint32_t from_25[] = {15u, 20u, 25u, 30u, 35u, 45u};
+    for (std::size_t i = 0; i < std::size(from_25); ++i)
+        expect(ol::level_for(i + 1u, 25u) == from_25[i], "your level 25 and the choice's amount");
+    // Kept to the game's levels.
+    expect(ol::level_for(1u, 3u) == 1u, "your level 3 less 10 is level 1");
+    expect(ol::level_for(2u, 1u) == 1u, "your level 1 less 5 is level 1");
+    expect(ol::level_for(4u, 98u) == 100u, "your level 98 and 5 is level 100");
+    expect(ol::level_for(6u, 100u) == 100u, "your level 100 and 20 is level 100");
+    expect(ol::level_for(3u, 100u) == 100u, "the same as your level 100");
+    // Without a level of yours, a choice that needs it leaves the game's.
+    expect(ol::level_for(3u, 0u) == 0u, "no level of yours: the game's level");
+    expect(ol::level_for(5u, 101u) == 0u, "a level past 100 is not yours");
+    // A level of its own: settings 7 to 12, whatever yours is.
+    const std::uint32_t fixed[] = {1u, 10u, 25u, 50u, 75u, 100u};
+    for (std::size_t i = 0; i < std::size(fixed); ++i)
+        for (const std::uint32_t yours : {0u, 1u, 50u, 100u})
+            expect(ol::level_for(i + 7u, yours) == fixed[i], "a level of its own");
+    // Every choice has its own label.
+    for (std::size_t i = 0; i < std::size(ol::kChoices); ++i)
+        for (std::size_t j = i + 1u; j < std::size(ol::kChoices); ++j)
+            expect(std::string(ol::kChoices[i].label) != ol::kChoices[j].label, "the labels differ");
+}
+
 void test_battle_cheats() {
     namespace codes = d012::battle_cheat_codes;
     constexpr std::uint32_t kManagerPointer = 0x089D6A10u, kManager = 0x08B87668u, kListWord = 0x08B633B0u;
@@ -4425,6 +4456,7 @@ int main(int argc, char **argv) {
     test_summon_slots();
     test_skill_pages();
     test_jecht_timing();
+    test_opponent_level();
     test_battle_cheats();
     test_package_index();
     test_original_moves();

@@ -47,6 +47,7 @@
 #include "snapshot.hpp"
 #include "d012_decomp_harness.hpp"
 #include "d012_input.hpp"
+#include "d012_opponent_level.hpp"
 #include "d012_rollback.hpp"
 #include "d012_sync.hpp"
 #include "d012_training.hpp"
@@ -1105,6 +1106,11 @@ void run_list_rewards(Guest *g, const decomp::CallState &in, GuestRegs &) {
 // +0xF34..+0xF39), then again from player 1's save record for that
 // character with those fields put back: the controller type stays the CPU's,
 // so the field setup still asks for the AI mode that becomes player 2's.
+//
+// Outside versus and Training this is where the Opponent Level cheat gives
+// the CPU of Quick Battle, Arcade and the Labyrinth its level
+// (d012_opponent_level.cpp): the builder's fourth argument, a level above 0
+// used as it is.
 constexpr std::uint32_t kBuildCpuSide = 0x088FA2ACu;
 constexpr std::uint32_t kBuildSavedSide = 0x088F9BB0u;
 constexpr std::uint32_t kSideSetups = 0x09AFB8A0u;
@@ -1119,6 +1125,10 @@ void run_build_cpu_side(Guest *g, const decomp::CallState &in, GuestRegs &) {
     if (trace_party_on())
         std::printf("[party] build CPU side %u character %d from 0x%08X\n", in.gpr[4], static_cast<std::int8_t>(in.gpr[5] & 0xFFu),
                     in.gpr[31]);
+    if (!(active() || training::active()) && in.gpr[4] == 1u)
+        if (const std::uint32_t level = cheat_opponent_level(g, "CPU", static_cast<std::int32_t>(in.gpr[7]));
+            level != 0u)
+            regs.a[3] = level;
     decomp::call_original(g, kBuildCpuSide, regs);
     const std::uint32_t side = in.gpr[4];
     if (!(active() || training::active()) || side != 1u) return;
@@ -1473,6 +1483,13 @@ void customize_header_draw() {
 
 struct Install {
     Install() {
+        // The opponent's build is the Opponent Level cheat's too, so it is
+        // always in; outside versus and Training it runs the game's own.
+        static const decomp::Override builds[] = {
+            {kBuildCpuSide, "versus_build_cpu_side", decomp::Module::Main, decomp::Returns::Nothing,
+             &run_build_cpu_side},
+        };
+        decomp::add_overrides(builds, sizeof builds / sizeof builds[0], true);
         // The rewards and the opponent's build are Training's too.
         if (!enabled() && !training::enabled()) return;
         static const decomp::Override overrides[] = {
@@ -1482,8 +1499,6 @@ struct Install {
              &run_give_rewards},
             {kListRewards, "versus_list_rewards", decomp::Module::BattleOverlay, decomp::Returns::Nothing,
              &run_list_rewards},
-            {kBuildCpuSide, "versus_build_cpu_side", decomp::Module::Main, decomp::Returns::Nothing,
-             &run_build_cpu_side},
             {kPlayer2PickUpdate, "versus_player2_pick", decomp::Module::MenuOverlay, decomp::Returns::Nothing,
              &run_player2_pick, true, nullptr, &check_player2_pick},
         };
