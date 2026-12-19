@@ -160,6 +160,7 @@ portablekit_add_game(D012Native ${d012_corpus}
             "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_title_quit.cpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_labyrinth.cpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_labyrinth_rules.cpp"
+            "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_labyrinth_view.cpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_no_window.cpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_no_window_rules.cpp"
             ${d012_game_code})
