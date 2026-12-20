@@ -36,6 +36,7 @@
 #include "d012_rollback_delay.hpp"
 #include "d012_rollback_ring.hpp"
 #include "d012_stick_round.hpp"
+#include "d012_survey_rules.hpp"
 #include "d012_opponent_level_rules.hpp"
 #include "d012_skill_pages_rules.hpp"
 #include "d012_stick_rest.hpp"
@@ -1040,6 +1041,84 @@ void test_data_install_rules() {
     expect(!rules::offered(nullptr) && !rules::offered("") && !rules::offered("0"),
            "unset, empty and 0 leave Data Install off");
     expect(rules::offered("1"), "D012_DATA_INSTALL=1 offers the game's own");
+}
+
+// The survey notice's reading of online/survey.json and when it shows
+// (host/d012_survey_rules.cpp).
+void test_survey_rules() {
+    namespace rules = d012::survey_rules;
+    const std::string form = "https://docs.google.com/forms/d/e/1FAIpQLSf/viewform";
+    std::string error;
+
+    auto survey = rules::parse_survey("{\"url\": \"" + form + "\", \"until\": \"2027-01-31\"}", error);
+    expect(survey && survey->url == form && survey->until == "2027-01-31" && survey->key.size() == 16 && error.empty(),
+           "a survey is read: " + error);
+    const std::string key = survey ? survey->key : "";
+    survey = rules::parse_survey("{\"until\": \"2027-01-31\", \"url\": \"" + form + "\"}", error);
+    expect(survey && survey->key == key, "the same address is the same survey");
+    survey = rules::parse_survey("{\"url\": \"" + form + "?x=1\"}", error);
+    expect(survey && survey->key != key && survey->until.empty(), "another address is another survey, open with no end");
+
+    expect(!rules::parse_survey("{\"url\": \"\", \"until\": \"\"}", error) && error.empty(), "an empty url: no survey");
+    expect(!rules::parse_survey("{}", error) && error.empty(), "no url: no survey");
+    expect(!rules::parse_survey("{\"url\": null}", error) && error.empty(), "a null url: no survey");
+    expect(!rules::parse_survey("{\"url\": \"https://example.com/forms/\"}", error) && !error.empty(),
+           "another site is refused");
+    expect(!rules::parse_survey("{\"url\": \"" + form + "\", \"until\": \"31/01/2027\"}", error) && !error.empty(),
+           "an until that is not a date is refused");
+    expect(!rules::parse_survey("{\"url\": 5}", error) && !error.empty(), "a url that is not text is refused");
+    expect(!rules::parse_survey("<html>", error) && !error.empty(), "an answer that is not JSON is refused");
+    expect(!rules::parse_survey("[]", error) && !error.empty(), "an answer that is not an object is refused");
+
+    expect(rules::allowed_address("https://forms.gle/abc123") &&
+               rules::allowed_address("https://www.surveymonkey.com/r/ABC") &&
+               rules::allowed_address(form + "?usp=pp_url&entry.1={version}&entry.2={platform}"),
+           "survey sites, and the two fields, are allowed");
+    expect(!rules::allowed_address("http://forms.gle/abc123"), "an address without https is refused");
+    expect(!rules::allowed_address("https://forms.gle/"), "a site with nothing after it is refused");
+    expect(!rules::allowed_address("https://forms.gle.example.com/x") &&
+               !rules::allowed_address("https://docs.google.com/document/d/x"),
+           "a look-alike site, and another part of the site, are refused");
+    expect(!rules::allowed_address("https://forms.gle/a b") && !rules::allowed_address("https://forms.gle/a\"b") &&
+               !rules::allowed_address("https://forms.gle/a\nb"),
+           "spaces, quotes and control characters are refused");
+    expect(!rules::allowed_address("https://forms.gle/{name}") && !rules::allowed_address("https://forms.gle/a}"),
+           "other braces are refused");
+    expect(!rules::allowed_address("https://forms.gle/" + std::string(2000, 'a')), "a very long address is refused");
+
+    expect_text(rules::fill_address(form + "?entry.1={version}&entry.2={platform}", "0.10.3", "Steam Deck"),
+                form + "?entry.1=0.10.3&entry.2=Steam%20Deck", "the fields are filled in and encoded");
+    expect_text(rules::fill_address("https://forms.gle/x", "0.10.3", "Windows"), "https://forms.gle/x",
+                "an address without fields stays as it is");
+    expect_text(rules::fill_address("https://forms.gle/x?v={version}", "1.0.0-rc.1&a=b", "Linux"),
+                "https://forms.gle/x?v=1.0.0-rc.1%26a%3Db", "a value cannot add a field");
+
+    expect(rules::is_date("2027-01-31") && !rules::is_date("2027-13-01") && !rules::is_date("2027-1-31") &&
+               !rules::is_date("2027-01-32") && !rules::is_date(""),
+           "dates are read");
+    rules::Survey open;
+    open.url = form;
+    open.key = key;
+    open.until = "2027-01-31";
+    expect(rules::open_on(open, "2027-01-31") && rules::open_on(open, "2026-12-20"), "open until its last day");
+    expect(!rules::open_on(open, "2027-02-01"), "closed after its last day");
+    expect(rules::open_on(open, ""), "open when the clock cannot be read");
+    rules::Survey endless = open;
+    endless.until.clear();
+    expect(rules::open_on(endless, "2099-01-01"), "a survey with no end stays open");
+
+    expect(rules::notices_shown(rules::notices_value(key, 2), key) == 2, "the count of starts is read back");
+    expect(rules::notices_shown(rules::notices_value("0123456789abcdef", 2), key) == 0, "another survey's count is 0");
+    expect(rules::notices_shown("", key) == 0 && rules::notices_shown(key + ":x", key) == 0, "no count reads as 0");
+
+    expect(rules::notice_due(open, "2027-01-01", "", ""), "the notice shows for an open survey");
+    expect(!rules::notice_due(open, "2027-01-01", key, ""), "not once opened or turned off");
+    expect(rules::notice_due(open, "2027-01-01", "0123456789abcdef", ""), "another survey's choice does not count");
+    expect(rules::notice_due(open, "2027-01-01", "", rules::notices_value(key, rules::kNoticeStarts - 1)),
+           "on its last start");
+    expect(!rules::notice_due(open, "2027-01-01", "", rules::notices_value(key, rules::kNoticeStarts)),
+           "not after its starts");
+    expect(!rules::notice_due(open, "2027-02-01", "", ""), "not once the survey has closed");
 }
 
 // What the player is told when the game cannot open its window, and its off
@@ -4429,6 +4508,7 @@ int main(int argc, char **argv) {
     test_undo();
     test_psp_iso();
     test_update_rules();
+    test_survey_rules();
     test_no_window_rules();
     test_data_install_rules();
     test_discord_rules();

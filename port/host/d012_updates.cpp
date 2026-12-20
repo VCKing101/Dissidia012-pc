@@ -502,7 +502,7 @@ void save_check_at_start(bool on) {
 }
 
 // Whether this run checks by itself once its interface is up.
-bool checks_at_start() {
+bool checking_at_start() {
     if (const char *forced = env("D012_UPDATE_CHECK"); forced != nullptr) return std::strcmp(forced, "0") != 0;
     if (env("D012_UPDATE_URL") != nullptr) return check_at_start().load();
     if (kFromSource || env("D012_INPUT_SCRIPT") != nullptr) return false;
@@ -521,7 +521,7 @@ bool g_notice_done = false;
 // Called every frame the interface draws the game: the check at start begins
 // here, so a run with no interface never checks.
 bool notice_visible() {
-    if (!g_started.exchange(true) && checks_at_start()) start_check("at start");
+    if (!g_started.exchange(true) && checking_at_start()) start_check("at start");
     const Result r = result();
     return r.stage == Stage::Available && r.when - g_start <= kNoticeWithin && !g_notice_done &&
            Clock::now() - g_start < kNoticeAtMost;
@@ -541,31 +541,12 @@ void notice_draw() {
     g_notice_drawn = now;
     g_notice_buttons = buttons;
     const Result r = result();
-    const portablekit::ui::GamePicture picture = portablekit::ui::game_picture();
-    const float sx = picture.width / 480.0f;
-    const float sy = picture.height / 272.0f;
-    const auto at = [&](float x, float y) { return ImVec2(picture.left + x * sx, picture.top + y * sy); };
-    ImDrawList *draw = ImGui::GetForegroundDrawList();
-    ImFont *font = portablekit::ui::game_text_font();
-    const std::string title = "Version " + r.latest + " is available";
 #if defined(__ANDROID__)
     const char *hint = "Menu (or Back): System, Updates";
 #else
     const char *hint = "Esc (or L3 + R3): System, Updates";
 #endif
-    // A band at the top right, clear of the title screen's choices.
-    const float left = 292.0f;
-    const float right = 472.0f;
-    const float top = 8.0f;
-    draw->AddRectFilled(at(left, top), at(right, top + 34.0f), IM_COL32(10, 14, 40, 220), 4.0f * sy);
-    draw->AddRect(at(left, top), at(right, top + 34.0f), IM_COL32(255, 196, 64, 255), 4.0f * sy, 0, 1.2f * sy);
-    const auto text = [&](float size, float y, ImU32 colour, const char *line) {
-        const ImVec2 extent = font->CalcTextSizeA(size * sy, 1.0e9f, 0.0f, line);
-        const ImVec2 middle = at((left + right) * 0.5f, y);
-        draw->AddText(font, size * sy, ImVec2(middle.x - extent.x * 0.5f, middle.y - extent.y * 0.5f), colour, line);
-    };
-    text(10.0f, top + 11.0f, IM_COL32(255, 255, 255, 255), title.c_str());
-    text(7.5f, top + 25.0f, IM_COL32(255, 220, 140, 255), hint);
+    draw_title_band("Version " + r.latest + " is available", hint);
 }
 
 // --- The System page -------------------------------------------------------
@@ -671,8 +652,8 @@ void system_rows() {
     if (kFromSource) ui::info_row("Built from source", "To update: git pull, then run setup.ps1 again");
 
     ui::RowOptions at_start;
-    at_start.description = "Each time the game starts, asks GitHub whether a newer version is out, and says so "
-                           "over the title screen.";
+    at_start.description = "Each time the game starts, asks GitHub whether a newer version is out or a player "
+                           "survey is open, and says so over the title screen.";
     bool on = check_at_start().load();
     if (const char *forced = env("D012_UPDATE_CHECK"); forced != nullptr) {
         at_start.disabled = true;
@@ -724,6 +705,38 @@ void system_rows() {
 #endif
 
 } // namespace
+
+bool checks_at_start() {
+    return checking_at_start();
+}
+
+bool newer_version_found() {
+    return result().stage == Stage::Available;
+}
+
+#if defined(PORTABLEKIT_HAS_RENDERER)
+void draw_title_band(const std::string &title, const char *hint) {
+    const portablekit::ui::GamePicture picture = portablekit::ui::game_picture();
+    const float sx = picture.width / 480.0f;
+    const float sy = picture.height / 272.0f;
+    const auto at = [&](float x, float y) { return ImVec2(picture.left + x * sx, picture.top + y * sy); };
+    ImDrawList *draw = ImGui::GetForegroundDrawList();
+    ImFont *font = portablekit::ui::game_text_font();
+    // A band at the top right, clear of the title screen's choices.
+    const float left = 292.0f;
+    const float right = 472.0f;
+    const float top = 8.0f;
+    draw->AddRectFilled(at(left, top), at(right, top + 34.0f), IM_COL32(10, 14, 40, 220), 4.0f * sy);
+    draw->AddRect(at(left, top), at(right, top + 34.0f), IM_COL32(255, 196, 64, 255), 4.0f * sy, 0, 1.2f * sy);
+    const auto text = [&](float size, float y, ImU32 colour, const char *line) {
+        const ImVec2 extent = font->CalcTextSizeA(size * sy, 1.0e9f, 0.0f, line);
+        const ImVec2 middle = at((left + right) * 0.5f, y);
+        draw->AddText(font, size * sy, ImVec2(middle.x - extent.x * 0.5f, middle.y - extent.y * 0.5f), colour, line);
+    };
+    text(10.0f, top + 11.0f, IM_COL32(255, 255, 255, 255), title.c_str());
+    text(7.5f, top + 25.0f, IM_COL32(255, 220, 140, 255), hint);
+}
+#endif
 
 void install(portablekit::HleRegistrar &) {
     static bool installed = false;

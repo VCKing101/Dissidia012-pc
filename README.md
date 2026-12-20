@@ -459,6 +459,9 @@ until you press a button.
   - Android: **Install the update** asks Android to install it. Android asks you to confirm, and the first time to
     allow the app to install apps. It then closes the game and installs the update: open the game again afterwards.
 - **Check when the game starts**, on the same page, turns the check at start off. The button still works.
+- When a player survey is open, the check at start finds it too, and a notice on the title screen says so.
+  **Open the survey**, on the System page, opens it in your browser with your version and platform filled in.
+  **Survey notice** turns the notice off.
 - The check sends GitHub only its request, which names the port's version. Nothing is downloaded or installed unless you
   choose to.
 - A copy built from source (`setup.ps1`) does not check by itself: update it with `git pull` and `setup.ps1`.

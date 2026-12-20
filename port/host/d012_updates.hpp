@@ -29,4 +29,20 @@ struct Fetched {
 };
 [[nodiscard]] Fetched get(const std::string &url);
 
+// Whether this run asks GitHub by itself once its interface is up: the System
+// page's "Check when the game starts", in a copy the setup made, unless a test
+// switch decides (D012_UPDATE_CHECK, D012_UPDATE_URL, D012_INPUT_SCRIPT). The
+// survey notice (d012_survey.cpp) looks for a survey then too.
+[[nodiscard]] bool checks_at_start();
+
+// Whether a check found a newer version than this one.
+[[nodiscard]] bool newer_version_found();
+
+#if defined(PORTABLEKIT_HAS_RENDERER)
+// The band at the top right of the logos and the title screen that the update
+// notice draws, and the survey notice: `title` over `hint`. Call it from a
+// game overlay's draw.
+void draw_title_band(const std::string &title, const char *hint);
+#endif
+
 } // namespace d012::updates
