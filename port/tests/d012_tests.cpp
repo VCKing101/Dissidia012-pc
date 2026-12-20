@@ -25,6 +25,7 @@
 #include "d012_jecht_timing_rules.hpp"
 #include "d012_json.hpp"
 #include "d012_labyrinth_rules.hpp"
+#include "d012_labyrinth_view_rules.hpp"
 #include "d012_manikin_rules.hpp"
 #include "d012_mod_manifest.hpp"
 #include "d012_no_window_rules.hpp"
@@ -4491,6 +4492,45 @@ void test_labyrinth_rules() {
            "labyrinth: no assists reads None");
 }
 
+// The Labyrinth's map cursor and held Job Cards (d012_labyrinth_view_rules.hpp).
+void test_labyrinth_view_rules() {
+    namespace vr = d012::labyrinth_view_rules;
+    // Rooms as a run's map has them: across in steps of 4, rows at odd y.
+    //   0 (5,5)  1 (9,5)  2 (13,5)
+    //            3 (9,7)  4 (13,7) not found
+    //   5 (5,9)
+    const std::vector<vr::Room> rooms{{5, 5, true}, {9, 5, true}, {13, 5, true}, {9, 7, true}, {13, 7, false}, {5, 9, true}};
+    expect(vr::step(rooms, 0, 1, 0) == 1, "labyrinth view: right goes to the next room in the row");
+    expect(vr::step(rooms, 1, 1, 0) == 2, "labyrinth view: right again to the one after");
+    expect(vr::step(rooms, 2, 1, 0) == 2, "labyrinth view: nothing right of the last room, it stays");
+    expect(vr::step(rooms, 3, 1, 0) == 2, "labyrinth view: a room not found is passed over, for the next one that way");
+    expect(vr::step(rooms, 1, 0, 1) == 3, "labyrinth view: down goes to the room below");
+    expect(vr::step(rooms, 0, 0, 1) == 5, "labyrinth view: down keeps to the column before a nearer row across");
+    expect(vr::step(rooms, 3, 0, -1) == 1, "labyrinth view: up goes back");
+    expect(vr::step(rooms, 5, 1, 0) == 3, "labyrinth view: right from a lone room finds the nearest that way");
+    expect(vr::step(rooms, 0, 0, 0) == 0 && vr::step(rooms, 9, 1, 0) == 9, "labyrinth view: no move, or no such room");
+
+    const std::vector<int> floors{1, 2, 3, 4, 5, 6};
+    expect(vr::start(rooms, floors, 4) == 3, "labyrinth view: the cursor starts on the player's room");
+    expect(vr::start(rooms, floors, 5) == 0, "labyrinth view: or the first found room when that one is not found");
+    expect(vr::start(std::vector<vr::Room>{{1, 1, false}}, std::vector<int>{1}, 1) == -1,
+           "labyrinth view: no cursor without a found room");
+
+    // The view, 40 cells across: moved only as far as it takes.
+    expect(vr::follow(0, 9, 4, 40, 100) == 0, "labyrinth view: a room in view leaves the view");
+    expect(vr::follow(0, 41, 4, 40, 100) == 6, "labyrinth view: a room right of the view brings its right edge in");
+    expect(vr::follow(20, 9, 4, 40, 100) == 8, "labyrinth view: a room left of it brings its left edge in");
+    expect(vr::follow(0, 0, 4, 40, 100) == 0 && vr::follow(0, 120, 4, 40, 50) == 50,
+           "labyrinth view: within the map's edges");
+
+    const std::array<int, 3> held{4, -1, 9};
+    expect(vr::first_card(held) == 0 && vr::first_card(std::array<int, 3>{-1, -1, 2}) == 2 &&
+               vr::first_card(std::array<int, 3>{-1, -1, -1}) == -1,
+           "labyrinth view: the first held card, or none");
+    expect(vr::next_card(held, 0, 1) == 2 && vr::next_card(held, 2, -1) == 0, "labyrinth view: an empty slot is passed over");
+    expect(vr::next_card(held, 2, 1) == 2 && vr::next_card(held, 0, -1) == 0, "labyrinth view: no card further that way");
+}
+
 int main(int argc, char **argv) {
     if (argc == 2 && std::string(argv[1]) == "--print-cases") {
         test_shared_cases(true);
@@ -4545,6 +4585,7 @@ int main(int argc, char **argv) {
     test_combo_moves();
     test_replay_track();
     test_labyrinth_rules();
+    test_labyrinth_view_rules();
     test_training_attacks();
     test_training_panel();
     test_training_assists();

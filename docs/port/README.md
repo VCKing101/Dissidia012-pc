@@ -197,6 +197,13 @@ disassembler and the new `tools/port/` scripts cover the analysis.
   Mode; what a run is (the board block, the mode block, the save's Labyrinth section), how the game's own start and
   end of a run are reused, and how the fourth row is grafted onto the Labyrinth's dialog.
 
+## Labyrinth map cursor and held Job Cards (19 December 2026)
+
+- [Labyrinth view](labyrinth-view.md): a cursor over the rooms of a run's map with the room's name in place of the
+  legend, and Square on the board to look at the held Job Cards; the map block (marks, rooms, view, kinds), the
+  info panel's record, how a prompt with button icons is measured, and why only functions called through the
+  function table can be overridden.
+
 ## Closing the game from the title screen (6 November 2026)
 
 - [Title quit](title-quit.md): circle on the title screen's menu asks "Close the game?"; how the port tells the title

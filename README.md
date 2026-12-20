@@ -108,6 +108,9 @@ each step of the portable version on Windows, with pictures.
 - **Save a Labyrinth run**: when you leave the Labyrinth, choose **Save run and exit**. The next time you choose
   Labyrinth you can continue the run where you left it, discard it and start a new one, or go back. A saved run is
   continued once ([notes](docs/port/labyrinth-save.md)).
+- **Labyrinth map and Job Cards**: on the map, the D-pad moves a cursor over the rooms and shows each room's
+  Cloister and floor in place of the legend. On the board, Square shows the Job Cards you hold; left and right
+  pick one ([notes](docs/port/labyrinth-view.md)).
 
 ### Music and mods
 
