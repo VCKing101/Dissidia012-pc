@@ -701,7 +701,7 @@ pass through it); Vultr's test hosts `mex-mx-ping.vultr.com` and `mia-us-ping.vu
   (`ProtectSystem=strict` and the rest), `--ban-list /etc/dissidia012/bans.txt` (the owner edits it as root; read
   again within 5 s).
 - The firewall (ufw, on in Vultr's image): SSH, TCP 27312 to 27313 and UDP 27420, nothing else.
-- The log is the journal (`journalctl -u dissidia012-server`), kept 7 days (`/etc/systemd/journald.conf.d/
+- The log is the journal (`journalctl -u dissidia012-server`), kept 40 days (`/etc/systemd/journald.conf.d/
   dissidia-retention.conf`): it holds players' addresses.
 - System updates installed at set-up and a reboot; Ubuntu's unattended upgrades stay on.
 

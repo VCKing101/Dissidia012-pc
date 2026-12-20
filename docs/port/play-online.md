@@ -199,8 +199,8 @@ Everyone plays online, or hosts or joins one session. Then, in the game:
 ## What the server sees
 
 - **The game's server** sees each player's internet address, nickname, the game's ID (the MAC on the Network page)
-  and its release. Its log keeps them for a week, to turn away players who cause trouble. There are no accounts and
-  no passwords.
+  and its release. Its log keeps them for 40 days, to turn away players who cause trouble and to count players for a
+  monthly report. There are no accounts and no passwords.
 - **In a battle that goes straight between two games**, each game learns the other's internet address and its
   address on its home network, as everyone in a hosted session learns the host's. **Always through the server**
   keeps them hidden.
