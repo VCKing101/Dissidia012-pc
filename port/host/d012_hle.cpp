@@ -29,6 +29,7 @@
 #include "d012_replay.hpp"
 #include "d012_rollback.hpp"
 #include "d012_skill_pages.hpp"
+#include "d012_survey.hpp"
 #include "d012_sync.hpp"
 #include "d012_test_switches.hpp"
 #include "d012_updates.hpp"
@@ -181,6 +182,8 @@ void register_extra_hle(portablekit::HleRegistrar &hle) {
     test_switches::install(hle);
     // Checking for a newer version (d012_updates.cpp).
     updates::install(hle);
+    // The player survey's notice and its System page rows (d012_survey.cpp).
+    survey::install(hle);
     // A modded disc on and off, on the System page (d012_disc_mod.cpp).
     disc_mod::install(hle);
     // Mods and DLC through Android's file picker (d012_android_import.cpp).

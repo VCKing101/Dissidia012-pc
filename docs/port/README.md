@@ -300,6 +300,12 @@ disassembler and the new `tools/port/` scripts cover the analysis.
   VS page, Opponent Info and the results are left alone (FIELD `+0x48`, the battle's phase). The gateway boards
   are the next candidate.
 
+## Player survey (20 December 2026)
+
+- [Player survey](survey.md): while `online/survey.json` on main names an open survey (Google Forms or
+  SurveyMonkey), a notice over the title screen says so and the System page opens it in the browser, with the
+  game's version and platform filled in. Opening and closing a survey needs no release.
+
 ## Next steps
 
 1. ~~Read PortableKit's sources.~~ Done; see above.
