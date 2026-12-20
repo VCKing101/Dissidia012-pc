@@ -138,12 +138,12 @@ in), `redo_each` (ms this device takes to run a frame again), `rt` (round trip i
 wrong) with `wrong_parts` (buttons, left stick, right stick, mouse), `end` (`ended`, `they_left` or `lost`), then the
 battle's `frames`, `back` (times it went back), `rerun` (frames run again), `most_at_once`, `ran_on_guess`,
 `redo_ms`, `late` (frames begun over 40 ms after the one before), `longest_gap_ms`, `save_ms` and `restore_ms` (each,
-on average). A server built before battle reports drops them unread. The official server keeps a week, with this in
+on average). A server built before battle reports drops them unread. The official server keeps 40 days, with this in
 `/etc/systemd/journald.conf.d/dissidia-retention.conf` (then `systemctl restart systemd-journald`):
 
 ```
 [Journal]
-MaxRetentionSec=7day
+MaxRetentionSec=40day
 ```
 
 ## Updating it
