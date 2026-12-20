@@ -410,8 +410,12 @@ and 1 with a Lv1 save); the cheat goes past it and replaces what it says.
   Lightning against a Lv1 player, with "Bravery Bonus: Lv +5".
 - Opponent Info draws an HP total above 9,999 in red with its fifth digit left off (a Lv100 Lightning, 6,999 + 2,610:
   "960"). The battle has the right HP: 9,972 on the HUD.
-- The game works a battle's rewards out from the opponent's record, so a higher level should give more EXP. Not
-  checked.
+- The game works a battle's rewards out from the opponent's record, so a higher level gives more. In Story Mode a
+  Lv100 opponent gave 8,748 EXP and 10,500 gil where the same Lv2 opponent gave 1,326 EXP and 14 gil. Quick Battle
+  gave no EXP at any level, the cheat on or off; its gil is 11 per opponent level (Lv1: 11, Lv100: 1,100); AP and PP
+  stay the same.
+- In Quick Battle (Party) each CPU fighter gets the level as it comes in. Yours is the level of your fighter in front
+  at that moment. A CPU fighter that wins and stays on keeps the level it came in with.
 
 **Checked** (input scripts and window captures; test saves, none of the player's):
 
@@ -424,11 +428,14 @@ and 1 with a Lv1 save); the cheat goes past it and replaces what it says.
 | Arcade, the Quick course | Cloud Lv20 | Yours +10 | VS: Cloud Lv20 against Tidus Lv30 |
 | Story Mode, chapter 1's first gateway | Lightning Lv5 | Yours +10 | Scan Mode: Fleeting Flash Lv 2; VS and Opponent Info: Lv15, base HP 1,848, the story's own gear (Cracked Shield, Charred Helm, Rusted Armor), "Bravery Bonus: Lv +10" |
 | The Labyrinth, a saved run on Cloister of Beginnings 2F | Lightning Lv100 | Yours −10 | the card: Shantotto Lv 84; VS and Opponent Info: Lv90, base HP 6,393, Leather Hat, no Bravery Bonus |
+| Story Mode, the same gateway, won with Defeat with Select | Lightning Lv5 (26,574 EXP) | Off, then 100 | Off: Lv2, +1,326 EXP, +14 gil. 100: Lv100, "Bravery Bonus: Lv +95", +8,748 EXP (Lv5 to Lv7), +10,500 gil; Retry after a loss kept Lv100 |
+| Quick Battle 1-on-1, CPU Lightning, won with Defeat with Select | Onion Knight Lv1 | Off, then 100 | Off: 11 gil, 1 AP, 10 PP. 100: 1,100 gil, 1 AP, 10 PP. No EXP either time (Customization: total 0) |
+| Quick Battle (Party), Tournament | Lightning Lv5, Laguna Lv1 | Yours +10 | Lightning, Vaan and Laguna each came in at Lv15 against Lightning ("Bravery Bonus: Lv +10", 165 gil a win); the Laguna that stayed on after a win kept Lv15; a new Vaan against Laguna came in at Lv11 |
 | The same | Lightning Lv100 | 25 | three cards in a row (Shantotto Lv 84, Zidane Lv 92, Jecht Lv 96) fought at Lv25 (Shantotto's HP 1,472 in the battle), won with Defeat with Select; after each the board went on: medals 4 to 9, chain 2 to 5, points 35 to 105, the next card at the game's level |
 
 `d012_tests` checks the twelve choices, the clamps at 1 and 100, and no change without your level.
 
-Not checked: Quick Battle (Party), the rewards, the European disc, Linux, the Steam Deck and Android.
+Not checked: why Quick Battle gives no EXP, the European disc, Linux, the Steam Deck and Android.
 
 ## Switches
 
