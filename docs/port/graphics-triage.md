@@ -306,3 +306,50 @@ two frames, drawn where they should be. Quick Battles on World of Darkness and O
 differ from run to run, so they do not compare frame by frame.
 
 **Not verified.** The Steam Deck, Linux, Android, and the other story scenes.
+
+## The EX Mode glow and the bloom lag behind between frames
+
+> 21 December 2026. Reported by the owner: at 60 fps and up, the glow round a character in EX Mode jumps about. Two
+> faults of frame interpolation, and a third found beside them. The frames the game draws are right; only the frames
+> made between them were wrong. PortableKit: patch 0163.
+
+**The glow.** The aura is a few glow sprites, four ribbons of rays and a list of 70 to 200 sparks. The game writes them
+again every frame with their places in their vertices, under one matrix that does not move, into scratch memory at
+addresses that change. In-between frames blended matrices and skinned vertices only, so the glow stood where the older
+frame had it, 8 to 25 pixels off, while the character moved on. The vertices of such draws (blended, not skinned, not
+2D) are now kept for both frames, and each piece is paired with the one it becomes: they keep their order, old sparks
+drop out and new ones join at the end, so the pairs are the best alignment of the two lists by distance. Place, colour
+and slow texture scrolls are blended; a piece with no partner stays. Off switch
+`D012_INTERPOLATION_NO_WRITTEN_VERTICES`.
+
+**The bloom.** `0x0885E150` shrinks the screen into the scratch buffer and lays it back over the screen, softly. An
+in-between frame laid the older frame's copy over its own picture, so everything that moved had a faint second image
+where it had been. The owner guessed the bloom. In-between frames now make their own copy: the draws that shrink the
+screen, the fills under them and the layers that bring it back are drawn again from the picture being made
+(`plan_screen_copies()`). The scratch buffer starts from what the older frame's held, which gives it the right alpha
+(the layers are tested by it) and the right pixels past the copy's edges. Off switch
+`D012_INTERPOLATION_NO_SCREEN_COPIES`.
+
+**The dots behind the EX crystal.** Each is four quads under one matrix, two sizes at one place. Only a quad's eight
+nearest candidates were considered, and these ties crowded out its own partner. The partner it had by drawing order now
+stays in the running.
+
+**Verified** (Windows, USA disc, clang release build, 60 fps, internal scale 2). `D012_CHECK_REPLAY` draws the older
+frame again and compares it with the real one. Colours, with the new code:
+
+| Run | Checks | Exact | Off by one step | More |
+| --- | --- | --- | --- | --- |
+| Cosmos and the Warrior of Light (`1D131C6E`) | 282 | 282 | 0 | 0 |
+| Zidane's ending (`37BBA7B2`) | 279 | 159 | 119 | 1 (46 pixels) |
+| World map, a gateway | 108 | 70 | 38 | 0 |
+
+A Quick Battle on Order's Sanctuary (EX Mode, running, dashing, jumping, hits) has up to about 480 pixels off in some
+checks; with both changes off it had up to about 2,700. The same battle frames drawn with and without the changes show
+the glow with the character and no second image. The two story scenes blend as before. Cost for each in-between frame on
+this PC: 0.03 ms more CPU, and 0.02 ms more GPU at scale 2 or 0.12 ms at scale 4. 24 framework tests (not ad hoc) and
+`d012_tests` pass.
+
+**Not verified.** The Steam Deck (cost and look), Linux, Android, frame rates above 60, other characters' EX Modes.
+**Left as they were:** a split screen keeps the older frame's bloom; the bloom's additive layer, made from shapes drawn
+into the scratch buffer rather than from the screen, still comes from the older frame; ribbons whose number of vertices
+changes (weapon trails) still only follow the camera.
