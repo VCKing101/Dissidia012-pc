@@ -1,0 +1,467 @@
+From fb3072ccaa5b0a97f31117a5e29cb299870652a9 Mon Sep 17 00:00:00 2001
+From: VCKing101 <59761021+VCKing101@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 17:32:43 +1030
+Subject: [PATCH] Install: a disc image cut short is refused, or warned of when
+ only movies are missing
+
+A player's disc image had stopped 643 MB short, in the middle of the
+game's data. Nothing said so: reads past the end of the image return
+nothing, so the game went on from data it never read and stopped on a
+white screen, then crashed.
+
+IsoImage::listed_end() is where the furthest file the image lists ends,
+incomplete() whether that is past the end of the file, and cut_files()
+the files that end there (empty files take no sectors and are left
+out). A whole image has room after its last file (16 KiB on the discs
+measured), so a full dump, one with extra bytes at the end, or one
+trimmed of its padding is never incomplete.
+
+install::incomplete_image() tells which: only movies (.PMF) cut, the
+game can be played; anything else cut, code or data, it cannot. The
+setup (check_image) refuses an image that cannot be played and takes
+one missing only movies, with a warning. At start, main() shows the
+problem screen for the first ("Disc image incomplete", Quit) and a
+warning with Play and Quit for the second (ui::show_warning,
+install::report_warning, an SDL dialog where the screens cannot be
+shown, Play where neither can). Both name the image's size, the size
+its files need and where to put the whole image.
+
+Tested with Dissidia 012 on Windows, the clang build, the USA disc cut
+to 1030 MiB and to the end of its game data: setup refuses the first
+and takes the second; at start the first stops at its screen and the
+second warns, Play goes to the title and New Game, where the missing
+opening movie leaves a white screen until Start, then the tutorial
+plays; Quit closes without starting. The whole disc sets up and starts
+as before. disc_patch_tests checks a made-up disc whole, cut inside its
+last file, and with room after it. Not run: Linux, the Steam Deck,
+Android, the European disc, another game.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ CMakeLists.txt                     |  1 +
+ host/install/front_end.cpp         | 12 ++++++
+ host/install/installer.cpp         | 37 ++++++++++++++++
+ host/install/installer.hpp         | 21 +++++++++
+ host/install/installer_dialogs.cpp |  9 ++++
+ host/kernel/iso_image.cpp          | 13 ++++++
+ host/kernel/iso_image.hpp          | 10 +++++
+ host/main.cpp                      | 14 ++++++
+ host/ui/setup_screens.cpp          | 17 +++++---
+ host/ui/ui.hpp                     |  4 +-
+ tests/disc_patch_tests.cpp         | 68 +++++++++++++++++++++++++++++-
+ 11 files changed, 198 insertions(+), 8 deletions(-)
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 72a641e..7edf9f0 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -371,6 +371,7 @@ if(PSPRECOMP_BUILD_TESTS)
+         "${PORTABLEKIT_ROOT}/tests/test_profile.cpp"
+         "${PORTABLEKIT_ROOT}/host/profile.cpp"
+         "${PORTABLEKIT_ROOT}/host/disc_patch.cpp"
++        "${PORTABLEKIT_ROOT}/host/kernel/iso_image.cpp"
+         "${PORTABLEKIT_ROOT}/host/install/user_data.cpp")
+     target_include_directories(portablekit_disc_patch_tests PRIVATE "${PORTABLEKIT_ROOT}/host")
+     target_link_libraries(portablekit_disc_patch_tests PRIVATE psprecomp_core)
+diff --git a/host/install/front_end.cpp b/host/install/front_end.cpp
+index 160b5d4..8d57a70 100644
+--- a/host/install/front_end.cpp
++++ b/host/install/front_end.cpp
+@@ -30,4 +30,16 @@ bool report_problem(const std::string &title, const std::string &message, bool a
+     return report_problem_in_dialog(title, message, ask_setup);
+ }
+ 
++bool report_warning(const std::string &title, const std::string &message) {
++    std::cerr << title << ": " << message << "\n";
++#if defined(PORTABLEKIT_HAS_RENDERER)
++    switch (ui::show_warning(title, message)) {
++    case ui::ProblemAnswer::Play: return true;
++    case ui::ProblemAnswer::Unavailable: break;
++    default: return false;
++    }
++#endif
++    return report_warning_in_dialog(title, message).value_or(true);
++}
++
+ } // namespace portablekit::install
+diff --git a/host/install/installer.cpp b/host/install/installer.cpp
+index aad82f9..696d3b0 100644
+--- a/host/install/installer.cpp
++++ b/host/install/installer.cpp
+@@ -69,6 +69,29 @@ std::vector<std::uint8_t> read_file(IsoImage &iso, const IsoImage::Entry &entry)
+     return data;
+ }
+ 
++bool is_movie(const std::string &path) {
++    return path.size() > 4u && path.compare(path.size() - 4u, 4u, ".PMF") == 0;
++}
++
++std::optional<IncompleteImage> incompleteness(const std::string &name, const IsoImage &iso) {
++    if (!iso.incomplete()) return std::nullopt;
++    IncompleteImage result;
++    const std::vector<std::string> cut = iso.cut_files();
++    result.movies_cut = static_cast<std::size_t>(std::count_if(cut.begin(), cut.end(), is_movie));
++    result.playable = result.movies_cut == cut.size();
++    const std::string sizes = "\"" + name + "\" is incomplete: it is " + megabytes(iso.size_bytes()) +
++                              ", and the files on the disc need " + megabytes(iso.listed_end()) + ". ";
++    if (result.playable) {
++        const std::string count = result.movies_cut == 1u ? "1 movie is" : std::to_string(result.movies_cut) + " movies are";
++        result.message = sizes + "The game's data is all there, but " + count +
++                         " missing. Where one should play, the screen stays white until you press Start. Copy the "
++                         "image again, or make it again from your disc, to have them.";
++    } else {
++        result.message = sizes + "It was cut short. Copy it again, or make it again from your disc.";
++    }
++    return result;
++}
++
+ // String values of a PARAM.SFO (PSF) file.
+ std::map<std::string, std::string> parse_sfo(const std::vector<std::uint8_t> &sfo) {
+     std::map<std::string, std::string> values;
+@@ -158,6 +181,11 @@ Inspection inspect(const std::filesystem::path &path) {
+         throw InstallError(what);
+     }
+ 
++    if (const auto incomplete = incompleteness(name, *iso)) {
++        if (!incomplete->playable) throw InstallError(incomplete->message);
++        std::cerr << "warning: " << incomplete->message << "\n";
++    }
++
+     const RegionRelease *region = portablekit::find_region_release(disc_id->second);
+     const char *disc_display = region != nullptr ? region->disc_id_display : portablekit::game().disc_id_display;
+ 
+@@ -287,6 +315,15 @@ void install_checked(const std::filesystem::path &image, ImageStorage storage, c
+ 
+ ImageInfo check_image(const std::filesystem::path &path) { return inspect(path).info; }
+ 
++std::optional<IncompleteImage> incomplete_image(const std::filesystem::path &image) {
++    try {
++        const IsoImage iso(image);
++        return incompleteness(display_name(image), iso);
++    } catch (const std::exception &) {
++        return std::nullopt;
++    }
++}
++
+ std::optional<std::string> disc_id_of(const std::filesystem::path &image) {
+     try {
+         IsoImage iso(image);
+diff --git a/host/install/installer.hpp b/host/install/installer.hpp
+index 159c6a2..167563f 100644
+--- a/host/install/installer.hpp
++++ b/host/install/installer.hpp
+@@ -47,6 +47,21 @@ struct ImageInfo {
+ // InstallError saying plainly what is wrong otherwise.
+ ImageInfo check_image(const std::filesystem::path &path);
+ 
++// An image that ends before files it lists (IsoImage::incomplete): a copy or
++// download that stopped early. Only movies cut (the .PMF files) leave the
++// game playable: Dissidia 012 waits on a white screen where a missing movie
++// should play, and Start, which skips a movie, goes on. Any other file cut,
++// code or data, and the game stops partway (reads past the end return
++// nothing, and the game works from data that was never read).
++struct IncompleteImage {
++    bool playable = false;
++    std::size_t movies_cut = 0;
++    std::string message; // for the player, naming the file
++};
++// Nothing when the image is complete or is not one that can be read.
++// check_image refuses an image that is not playable, with the same message.
++[[nodiscard]] std::optional<IncompleteImage> incomplete_image(const std::filesystem::path &image);
++
+ // DISC_ID in an image's PSP_GAME/PARAM.SFO; nothing when the image or the
+ // file cannot be read. Checks nothing else.
+ [[nodiscard]] std::optional<std::string> disc_id_of(const std::filesystem::path &image);
+@@ -119,6 +134,12 @@ std::unique_ptr<InstallerUi> make_dialog_ui();
+ // again and returns whether the player chose to.
+ bool report_problem(const std::string &title, const std::string &message, bool ask_setup);
+ bool report_problem_in_dialog(const std::string &title, const std::string &message, bool ask_setup);
++// Tells the player of a problem the game can start with anyway, offering Play
++// and Quit: true for Play, and when neither the screens nor a dialog can be
++// shown (the console has the message).
++bool report_warning(const std::string &title, const std::string &message);
++// The dialog's answer; nothing when no dialog can be shown.
++std::optional<bool> report_warning_in_dialog(const std::string &title, const std::string &message);
+ 
+ // Both restarts below, on Linux: the program quits as it always does, and the
+ // new run starts once it has exited.
+diff --git a/host/install/installer_dialogs.cpp b/host/install/installer_dialogs.cpp
+index d691458..60c9d0c 100644
+--- a/host/install/installer_dialogs.cpp
++++ b/host/install/installer_dialogs.cpp
+@@ -219,12 +219,21 @@ bool report_problem_in_dialog(const std::string &title, const std::string &messa
+                 {0, "Quit", SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT}}) == 1;
+ }
+ 
++std::optional<bool> report_warning_in_dialog(const std::string &title, const std::string &message) {
++    if (!dialogs_available()) return std::nullopt;
++    return ask(SDL_MESSAGEBOX_WARNING, title.c_str(), message,
++               {{1, "Play", SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT},
++                {0, "Quit", SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT}}) == 1;
++}
++
+ #else
+ 
+ std::unique_ptr<InstallerUi> make_dialog_ui() { return nullptr; }
+ 
+ bool report_problem_in_dialog(const std::string &, const std::string &, bool) { return false; }
+ 
++std::optional<bool> report_warning_in_dialog(const std::string &, const std::string &) { return std::nullopt; }
++
+ #endif
+ 
+ } // namespace portablekit::install
+diff --git a/host/kernel/iso_image.cpp b/host/kernel/iso_image.cpp
+index d461cc6..d74bb57 100644
+--- a/host/kernel/iso_image.cpp
++++ b/host/kernel/iso_image.cpp
+@@ -56,6 +56,7 @@ IsoImage::IsoImage(const std::filesystem::path &path)
+     const std::uint32_t root_lba = read_le32(primary, 156u + 2u);
+     const std::uint32_t root_size = read_le32(primary, 156u + 10u);
+     entries_[""] = Entry{root_lba, root_size, true};
++    listed_end_ = static_cast<std::uint64_t>(root_lba) * kSectorSize + root_size;
+     scan_directory(root_lba, root_size, "", 0);
+ }
+ 
+@@ -129,6 +130,9 @@ void IsoImage::scan_directory(std::uint32_t lba, std::uint32_t size, const std::
+         if (const auto version = name.find(';'); version != std::string::npos) name.resize(version);
+         const std::string full = normalize(prefix.empty() ? name : prefix + "/" + name);
+         entries_[full] = Entry{entry_lba, entry_size, directory, name};
++        // An empty file takes no sectors, wherever it says it starts.
++        if (entry_size != 0u)
++            listed_end_ = std::max(listed_end_, static_cast<std::uint64_t>(entry_lba) * kSectorSize + entry_size);
+         if (directory) scan_directory(entry_lba, entry_size, full, depth + 1);
+     }
+ }
+@@ -149,6 +153,15 @@ std::size_t IsoImage::read(std::uint64_t offset, std::span<std::uint8_t> output)
+     return static_cast<std::size_t>(file_.gcount());
+ }
+ 
++std::vector<std::string> IsoImage::cut_files() const {
++    std::vector<std::string> cut;
++    for (const auto &[path, entry] : entries_)
++        if (!entry.directory && entry.size != 0u &&
++            static_cast<std::uint64_t>(entry.lba) * kSectorSize + entry.size > size_bytes_)
++            cut.push_back(path);
++    return cut;
++}
++
+ std::vector<std::string> IsoImage::list(std::string directory) const {
+     const std::string prefix = normalize(std::move(directory));
+     std::vector<std::string> names;
+diff --git a/host/kernel/iso_image.hpp b/host/kernel/iso_image.hpp
+index 5bb9aca..1d8b1a9 100644
+--- a/host/kernel/iso_image.hpp
++++ b/host/kernel/iso_image.hpp
+@@ -43,6 +43,15 @@ public:
+ 
+     [[nodiscard]] std::optional<Entry> find(std::string path) const;
+     [[nodiscard]] std::uint64_t size_bytes() const noexcept { return size_bytes_; }
++    // Where the furthest file or directory the image lists ends. Past
++    // size_bytes() the image is incomplete: a copy or download that stopped
++    // early. Reads there return nothing, and the game works from data that
++    // was never read.
++    [[nodiscard]] std::uint64_t listed_end() const noexcept { return listed_end_; }
++    [[nodiscard]] bool incomplete() const noexcept { return listed_end_ > size_bytes_; }
++    // The files (paths as find() takes them) that end past size_bytes(),
++    // whole or in part.
++    [[nodiscard]] std::vector<std::string> cut_files() const;
+     // Reads up to output.size() bytes at an absolute image offset.
+     std::size_t read(std::uint64_t offset, std::span<std::uint8_t> output);
+     [[nodiscard]] std::vector<std::string> list(std::string directory) const;
+@@ -69,6 +78,7 @@ private:
+     std::unique_ptr<disc_patch::Layer> layer_;
+     std::ifstream file_;
+     std::uint64_t size_bytes_{};
++    std::uint64_t listed_end_{};
+     std::map<std::string, Entry> entries_;
+     std::thread reader_;
+     std::atomic<bool> stop_{false};
+diff --git a/host/main.cpp b/host/main.cpp
+index 033c6e3..698c5e3 100644
+--- a/host/main.cpp
++++ b/host/main.cpp
+@@ -385,6 +385,20 @@ int main(int argc, char **argv) {
+ 
+         const std::optional<GameFiles> files = locate_game(options);
+         if (!files) return 1;
++        // An image that ends before the files it lists: with its data cut,
++        // the game would run until it reads past the end and then show
++        // nothing or stop, so it does not start; with only movies cut, it
++        // plays on without them if the player chooses.
++        if (!files->disc_image.empty())
++            if (const auto incomplete = portablekit::install::incomplete_image(files->disc_image)) {
++                const std::string message = incomplete->message + "\n\nPut the complete image in place of:\n" +
++                                            portablekit::install::path_to_utf8(files->disc_image);
++                if (!incomplete->playable) {
++                    portablekit::install::report_problem("Disc image incomplete", message, false);
++                    return 1;
++                }
++                if (!portablekit::install::report_warning("Disc image incomplete", message)) return 0;
++            }
+         const std::filesystem::path &executable = files->executable;
+         portablekit::ProfilePaths paths;
+         paths.disc_image = files->disc_image;
+diff --git a/host/ui/setup_screens.cpp b/host/ui/setup_screens.cpp
+index eb35d98..f4424b6 100644
+--- a/host/ui/setup_screens.cpp
++++ b/host/ui/setup_screens.cpp
+@@ -442,8 +442,10 @@ void SetupScreens::finished(const fs::path &data_dir) {
+     layer.set_interactive(false);
+ }
+ 
+-// The screen for a problem found before the game starts.
+-ProblemAnswer run_problem(const std::string &title, const std::string &message, bool ask_setup) {
++// The screen for a problem found before the game starts. `yes` (Set up
++// again, or Play) is offered beside Quit when it is not Quit.
++ProblemAnswer run_problem(const std::string &title, const std::string &message, ProblemAnswer yes) {
++    const bool ask_setup = yes != ProblemAnswer::Quit;
+     Layer &layer = Layer::get();
+     layer.set_interactive(true);
+     int answer = 0;
+@@ -460,7 +462,7 @@ ProblemAnswer run_problem(const std::string &title, const std::string &message,
+             paragraph(message);
+             ImGui::Dummy({0.0f, font() * 0.8f});
+             if (ask_setup) {
+-                answer = button_pair("Set up again", "Quit", first);
++                answer = button_pair(yes == ProblemAnswer::Play ? "Play" : "Set up again", "Quit", first);
+             } else {
+                 if (first) focus_next_row();
+                 if (big_button("Quit", std::min(font() * 13.0f, ImGui::GetContentRegionAvail().x), true)) answer = 1;
+@@ -474,7 +476,7 @@ ProblemAnswer run_problem(const std::string &title, const std::string &message,
+         false);
+     layer.set_interactive(false);
+     if (!window_open) return ProblemAnswer::Quit;
+-    return ask_setup && answer == 1 ? ProblemAnswer::SetUpAgain : ProblemAnswer::Quit;
++    return ask_setup && answer == 1 ? yes : ProblemAnswer::Quit;
+ }
+ 
+ } // namespace
+@@ -486,7 +488,12 @@ std::unique_ptr<install::InstallerUi> make_setup_screens() {
+ 
+ ProblemAnswer show_problem(const std::string &title, const std::string &message, bool ask_setup) {
+     if (ensure_renderer() == nullptr || !Layer::get().attached()) return ProblemAnswer::Unavailable;
+-    return run_problem(title, message, ask_setup);
++    return run_problem(title, message, ask_setup ? ProblemAnswer::SetUpAgain : ProblemAnswer::Quit);
++}
++
++ProblemAnswer show_warning(const std::string &title, const std::string &message) {
++    if (ensure_renderer() == nullptr || !Layer::get().attached()) return ProblemAnswer::Unavailable;
++    return run_problem(title, message, ProblemAnswer::Play);
+ }
+ 
+ } // namespace portablekit::ui
+diff --git a/host/ui/ui.hpp b/host/ui/ui.hpp
+index 0fc8909..7552309 100644
+--- a/host/ui/ui.hpp
++++ b/host/ui/ui.hpp
+@@ -118,7 +118,9 @@ std::unique_ptr<install::InstallerUi> make_setup_screens();
+ 
+ // Shows a problem that keeps the game from starting. With ask_setup, offers
+ // to run the setup again. Unavailable when there is no window to show it in.
+-enum class ProblemAnswer { Unavailable, Quit, SetUpAgain };
++enum class ProblemAnswer { Unavailable, Quit, SetUpAgain, Play };
+ ProblemAnswer show_problem(const std::string &title, const std::string &message, bool ask_setup);
++// A problem the game can start with anyway: Play or Quit.
++ProblemAnswer show_warning(const std::string &title, const std::string &message);
+ 
+ } // namespace portablekit::ui
+diff --git a/tests/disc_patch_tests.cpp b/tests/disc_patch_tests.cpp
+index 9e25f03..872beeb 100644
+--- a/tests/disc_patch_tests.cpp
++++ b/tests/disc_patch_tests.cpp
+@@ -1,11 +1,12 @@
+ // Disc patches (host/disc_patch.hpp) on a made-up disc of a few sectors: a
+ // VCDIFF patch and an already patched image prepared into layers, the layer
+ // read back as the patched image, and the identity online play keeps modded
+-// copies apart by. Also the streaming SHA-256 and the version tag of a modded
+-// copy. No game data.
++// copies apart by. Also the streaming SHA-256, the version tag of a modded
++// copy, and an image cut short (IsoImage::incomplete). No game data.
+ 
+ #include "adhoc/protocol.hpp"
+ #include "disc_patch.hpp"
++#include "kernel/iso_image.hpp"
+ 
+ #include "psprecomp/sha256.hpp"
+ 
+@@ -59,6 +60,47 @@ std::uint32_t adler32(const Bytes &data) {
+     return (b << 16u) | a;
+ }
+ 
++void le32(Bytes &out, std::size_t at, std::uint32_t value) {
++    for (int i = 0; i < 4; ++i) out[at + static_cast<std::size_t>(i)] = static_cast<std::uint8_t>(value >> (8 * i));
++}
++
++// One ISO9660 directory record at `at`, both byte orders filled.
++std::size_t directory_record(Bytes &out, std::size_t at, std::uint32_t lba, std::uint32_t size, bool directory,
++                             const std::string &name) {
++    const std::size_t length = (33u + name.size() + 1u) & ~std::size_t{1};
++    out[at] = static_cast<std::uint8_t>(length);
++    le32(out, at + 2u, lba);
++    le32(out, at + 10u, size);
++    for (int i = 0; i < 4; ++i) {
++        out[at + 6u + static_cast<std::size_t>(i)] = static_cast<std::uint8_t>(lba >> (24 - 8 * i));
++        out[at + 14u + static_cast<std::size_t>(i)] = static_cast<std::uint8_t>(size >> (24 - 8 * i));
++    }
++    out[at + 25u] = directory ? 2u : 0u;
++    out[at + 32u] = static_cast<std::uint8_t>(name.size());
++    std::copy(name.begin(), name.end(), out.begin() + static_cast<std::ptrdiff_t>(at + 33u));
++    return at + length;
++}
++
++// A disc of 22 sectors: the volume descriptor at 16, the root directory at
++// 18, a folder at 19 and in it DATA.BIN of two sectors and a half at 20,
++// so the last file ends 1024 bytes into sector 22.
++Bytes small_disc() {
++    Bytes image(22u * kSector + 1024u);
++    const std::size_t pvd = 16u * kSector;
++    image[pvd] = 1u;
++    std::copy_n("CD001", 5, image.begin() + static_cast<std::ptrdiff_t>(pvd + 1u));
++    directory_record(image, pvd + 156u, 18u, kSector, true, std::string(1, '\0'));
++    std::size_t at = 18u * kSector;
++    at = directory_record(image, at, 18u, kSector, true, std::string(1, '\0'));
++    at = directory_record(image, at, 18u, kSector, true, std::string(1, '\1'));
++    directory_record(image, at, 19u, kSector, true, "FOLDER");
++    at = 19u * kSector;
++    at = directory_record(image, at, 19u, kSector, true, std::string(1, '\0'));
++    at = directory_record(image, at, 18u, kSector, true, std::string(1, '\1'));
++    directory_record(image, at, 20u, 2u * kSector + 1024u, false, "DATA.BIN;1");
++    return image;
++}
++
+ Bytes read_layer(const std::filesystem::path &layer_path, const std::filesystem::path &release) {
+     auto layer = portablekit::disc_patch::Layer::open(layer_path);
+     if (!layer) return {};
+@@ -205,6 +247,28 @@ int main() {
+     check(!stopped.ok && stopped.message == "Cancelled" && !std::filesystem::exists(dir / "stopped.pkdisc"),
+           "a cancelled preparation keeps nothing");
+ 
++    // An image cut short: the end of its last file is past the end of the file.
++    {
++        const Bytes disc = small_disc();
++        write_file(dir / "whole.iso", disc);
++        Bytes cut = disc;
++        cut.resize(21u * kSector);
++        write_file(dir / "cut.iso", cut);
++        Bytes padded = disc;
++        padded.resize(24u * kSector);
++        write_file(dir / "padded.iso", padded);
++        const portablekit::IsoImage whole(dir / "whole.iso");
++        check(whole.find("FOLDER/DATA.BIN").has_value() && whole.listed_end() == 22u * kSector + 1024u &&
++                  !whole.incomplete(),
++              "a whole image lists its last file's end and is complete");
++        const portablekit::IsoImage short_image(dir / "cut.iso");
++        check(short_image.incomplete() && short_image.size_bytes() == 21u * kSector,
++              "an image that stops inside its last file is incomplete");
++        check(short_image.cut_files() == std::vector<std::string>{"FOLDER/DATA.BIN"} && whole.cut_files().empty(),
++              "the cut file is named, and a whole image has none");
++        check(!portablekit::IsoImage(dir / "padded.iso").incomplete(), "an image with room after its files is complete");
++    }
++
+     // The version tag of a modded copy.
+     namespace ctl = portablekit::adhoc::ctl;
+     const std::string identity(64, 'a');
+-- 
+2.53.0.windows.1
+

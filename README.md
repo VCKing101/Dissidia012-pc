@@ -279,7 +279,9 @@ Both settings are kept in `settings.ini`, not in the game's save ([notes](docs/p
 Pick your system's file from the [Download](#download) table, then follow its steps below. Every way needs your own
 copy of the game as an `.iso` file, a disc image (the whole game disc in one file): the USA release (**ULUS10566**)
 or the European release (**ULES01505**). The game is made from it on your own machine, which takes a few minutes,
-once.
+once. The whole image is 1,754,529,792 bytes (1673 MB), USA or Europe. An image cut short by a download or copy
+that stopped early is refused when game data is missing. When only movies are missing, the game warns and can still
+be played: where a missing movie should play, the screen stays white until you press Start.
 
 On Windows there are two choices. The setup installs the game with Start menu shortcuts, an uninstaller and updates
 from the game's menu. The portable version is a folder you unzip anywhere, such as a USB drive, and nothing is
