@@ -1,6 +1,6 @@
 #pragma once
 
-// "Renovatio", the project's name, under the logo on the title screen: text
+// "Recomp Project" under the logo on the title screen: text
 // only, in Cinzel, shown with the title's menu (d012_title_name.cpp,
 // docs/port/title-name.md). D012_NO_TITLE_NAME=1 leaves the title as the game
 // draws it.

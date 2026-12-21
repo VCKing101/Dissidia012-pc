@@ -209,9 +209,9 @@ disassembler and the new `tools/port/` scripts cover the analysis.
 - [Title quit](title-quit.md): circle on the title screen's menu asks "Close the game?"; how the port tells the title
   screen apart (its handler's pad call, `menu:0x089DF330`), and PortableKit's `ui::request_quit()` (patch 0087).
 
-## Renovatio on the title screen (10 December 2026)
+## Recomp Project on the title screen, and Project Renovatio in the menus (10 December 2026)
 
-- [Title name](title-name.md): "Renovatio" under the logo, text only, in Cinzel with a bronze shade; drawn over the
+- [Title name](title-name.md): "Recomp Project" under the logo, text only, in Cinzel with a bronze shade; drawn over the
   game's picture while the title's menu takes input, and under the port's question over the title.
 - The port's own screens call it Project Renovatio: the pause screen's title (Project, Renovatio in the theme's
   highlight colour), the settings screen, About, the setup, the credit line and the error messages. The menu themes

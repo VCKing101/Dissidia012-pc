@@ -1,9 +1,9 @@
-// "Renovatio" under the logo on the title screen: the project's name, as text
+// "Recomp Project" under the logo on the title screen: a short label, as text
 // only (docs/port/title-name.md).
 //
 // The letters are Cinzel SemiBold, the menu's heading face, compiled into the
-// program (port/CMakeLists.txt): a capital R, then the face's lowercase, which
-// are its small capitals, spaced wide. They are shaded from dark bronze at the
+// program (port/CMakeLists.txt): each word a capital, then the face's
+// lowercase, which are its small capitals, spaced wide. They are shaded from dark bronze at the
 // top of the capitals to champagne at their foot, with a thin sepia rim, a
 // pale edge, a soft shadow and a faint white glow that keeps them apart from
 // the art behind them. Drawn with ImGui over the game's picture
@@ -58,8 +58,8 @@ namespace {
 namespace ui = portablekit::ui;
 using Clock = std::chrono::steady_clock;
 
-// A capital, then Cinzel's small capitals.
-constexpr char kName[] = "Renovatio";
+// Each word a capital, then Cinzel's small capitals.
+constexpr char kName[] = "Recomp Project";
 constexpr std::size_t kLetters = sizeof kName - 1;
 
 // Its place on the PSP's 480x272 screen: centred under the logo's "012",
@@ -71,11 +71,12 @@ constexpr float kCapPerEm = 0.70f;   // Cinzel's capitals: 700 units of 1000
 // The gap between letters' ink, in em, and the open shapes set closer (the
 // face's own kerning is not applied when letters are placed one by one).
 constexpr float kTracking = 0.30f;
+constexpr float kWordGap = 0.75f;  // the gap between the words' ink
 struct Pair {
     char first, second;
     float em;
 };
-constexpr Pair kPairs[] = {{'v', 'a', -0.20f}, {'a', 't', -0.07f}, {'o', 'v', -0.04f}, {'t', 'i', -0.03f}};
+constexpr Pair kPairs[] = {{'P', 'r', -0.04f}, {'r', 'o', -0.04f}, {'c', 't', -0.03f}};
 
 // The fill, from the top of the capitals (0) to their foot (1).
 struct Stop {
@@ -184,8 +185,9 @@ void draw(float alpha) {
     float pen[kLetters]{};
     float x = 0.0f;
     for (std::size_t i = 0; i < kLetters; ++i) {
+        if (kName[i] == ' ') continue;  // the next letter's gap is the space
         const ImFontGlyph *g = baked->FindGlyph(static_cast<ImWchar>(kName[i]));
-        if (i > 0) x += (kTracking + pair_em(kName[i - 1], kName[i])) * em;
+        if (i > 0) x += (kName[i - 1] == ' ' ? kWordGap : kTracking + pair_em(kName[i - 1], kName[i])) * em;
         pen[i] = x - g->X0;
         x += g->X1 - g->X0;
     }
@@ -202,6 +204,7 @@ void draw(float alpha) {
     // of the way: the passes below are fractions of a pixel apart at ×1.
     const auto letters = [&](float dx, float dy, ImU32 colour, const ImVec4 *clip) {
         for (std::size_t i = 0; i < kLetters; ++i) {
+            if (kName[i] == ' ') continue;
             const ImVec2 at{left + pen[i] + dx, line_top + dy};
             const ImVec2 whole{std::floor(at.x), std::floor(at.y)};
             const int from = d->VtxBuffer.Size;

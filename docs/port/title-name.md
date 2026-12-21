@@ -1,19 +1,20 @@
-# Renovatio under the title screen's logo
+# Recomp Project under the title screen's logo
 
-> 10 December 2026. `port/host/d012_title_name.cpp`. Windows, clang build, USA disc.
+> 10 December 2026. `port/host/d012_title_name.cpp`. Windows, clang build, USA disc. It said "Renovatio" until
+> 21 December 2026.
 
-The title screen shows the project's name, **Renovatio**, under the game's logo, centred below "012". It is text
+The title screen shows **Recomp Project** under the game's logo, centred below "012". It is text
 only, drawn by the port over the game's picture; the logo and the rest of the title are the game's, unchanged.
 
 ## The letters
 
 - **Face:** Cinzel SemiBold (Natanael Gama, SIL Open Font License 1.1), the menu's heading face, already compiled
-  into the program (`port/CMakeLists.txt`, `kHeadingFont`). Its lowercase letters are small capitals, so the name
-  is drawn as "Renovatio": a capital R and small capitals after it.
+  into the program (`port/CMakeLists.txt`, `kHeadingFont`). Its lowercase letters are small capitals, so each
+  word is a capital with small capitals after it.
 - **Size and place**, on the PSP's 480x272 screen: the R 12.5 pixels high, the baseline at 225.75, centred on
   x = 240. That is under the logo's "012", above the copyright line and left of the title's menu.
-- **Spacing:** an even gap of 0.30 em between the letters' ink, closed up for the open pairs (VA −0.20 em, AT
-  −0.07, OV −0.04, TI −0.03). The letters are placed one by one, so the face's own kerning does not apply.
+- **Spacing:** an even gap of 0.30 em between the letters' ink, closed up for the open pairs (PR −0.04 em, RO
+  −0.04, CT −0.03), and 0.75 em between the words. The letters are placed one by one, so the face's own kerning does not apply.
 - **Finish:** a vertical shade from dark bronze at the top of the capitals to champagne at their foot (stops
   `#342C22` at 0, `#625846` at 0.45, `#AAA088` at 0.80, `#D6CEB8` at 1), a sepia rim `#1C150D` 0.35 PSP pixels
   wide, a pale edge `#EEE6CD` outside it to 0.625 pixels, a soft shadow (0.5, 0.75) pixels down and to the right,
@@ -54,6 +55,7 @@ of main `0x08872088` that the title quit uses notes the time of each of those ca
 
 Through input scripts, with window captures (a test data folder, no saves):
 
+- 21 December 2026, "Recomp Project": the title only, looked at. The rest below was run with "Renovatio".
 - The title: the name under "012", clear of the menu's hand and the copyright line. It appears once the menu has
   slid in.
 - Circle: "Close the game?" over the title with the name under its dimming; No: the title and the name as before.

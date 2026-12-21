@@ -101,7 +101,7 @@ usual Windows file window instead, if you prefer it.
 
 **4. Keep a copy, or use it where it is?** The game checks the file first. A green line says it passed. Then choose:
 
-- **Copy it into Dissidia 012 Native's data folder** (recommended). The game keeps its own copy, so it keeps working if
+- **Copy it into the data folder** (recommended). The game keeps its own copy, so it keeps working if
   you move or delete your ISO later. It needs 1.8 GB more space.
 - **Use it where it is.** Saves the space, but your ISO must then stay where it is. If you move it, the game asks you
   to set it up again.
