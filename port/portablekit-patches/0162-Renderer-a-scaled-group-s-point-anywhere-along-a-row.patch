@@ -1,0 +1,50 @@
+From c7261108ef2a92f49b494c26122a2cfcca2b9013 Mon Sep 17 00:00:00 2001
+From: VCKing101 <59761021+VCKing101@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 11:54:13 +1030
+Subject: [PATCH] Renderer: a scaled group's point anywhere along a row
+
+A part of a HUD can move from one corner's layout to the other's. With
+only the nine grid points to shrink towards, it jumps from one to the
+next on its way. kScaleAnchorAcross names a row and an x from 0 to 480,
+so the port can move the point evenly with the part.
+
+Built and run with Dissidia 012 on Windows. Not run elsewhere.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ host/gpu/vulkan_renderer.cpp | 3 +++
+ host/gpu/vulkan_renderer.hpp | 4 ++++
+ 2 files changed, 7 insertions(+)
+
+diff --git a/host/gpu/vulkan_renderer.cpp b/host/gpu/vulkan_renderer.cpp
+index f234aa3..b2993b6 100644
+--- a/host/gpu/vulkan_renderer.cpp
++++ b/host/gpu/vulkan_renderer.cpp
+@@ -8751,6 +8751,9 @@ VulkanRenderer::Impl::PlaneFit VulkanRenderer::Impl::scale_place(float left, flo
+         } else if (anchor >= 1u && anchor <= 9u) {
+             group->anchor_x = static_cast<float>((anchor - 1u) % 3u) * 0.5f * width;
+             group->anchor_y = static_cast<float>((anchor - 1u) / 3u) * 0.5f * height;
++        } else if ((anchor & kScaleAnchorAcross) != 0u) {
++            group->anchor_x = std::min(static_cast<float>(anchor & 0x1FFu), width);
++            group->anchor_y = static_cast<float>(std::min((anchor >> 9u) & 3u, 2u)) * 0.5f * height;
+         } else {
+             const int column = middle_x < width / 3.0f ? 0 : (middle_x > 2.0f * width / 3.0f ? 2 : 1);
+             const int row = middle_y < height / 3.0f ? 0 : (middle_y > 2.0f * height / 3.0f ? 2 : 1);
+diff --git a/host/gpu/vulkan_renderer.hpp b/host/gpu/vulkan_renderer.hpp
+index 2ddb098..b0814ca 100644
+--- a/host/gpu/vulkan_renderer.hpp
++++ b/host/gpu/vulkan_renderer.hpp
+@@ -247,6 +247,10 @@ public:
+         // middle, the bottom): 1 the top left corner, 9 the bottom right.
+         kScaleAnchorOwnMiddle = 10u,  // the group's own middle: a part pinned to the scene
+         kScaleAnchorNone = 11u,       // drawn as the game puts it
++        // kScaleAnchorAcross | row << 9 | x: a point anywhere along a row
++        // (0 the top, 1 the middle, 2 the bottom), x 0 to 480 in screen
++        // pixels, for a part on its way from one edge's point to another's.
++        kScaleAnchorAcross = 0x800u,
+     };
+     void set_interface_scale(float scale);
+     // A pinned part left out of the frame (InterfaceZoom::pin_by_profile).
+-- 
+2.53.0.windows.1
+
