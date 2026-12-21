@@ -209,6 +209,15 @@ disassembler and the new `tools/port/` scripts cover the analysis.
 - [Title quit](title-quit.md): circle on the title screen's menu asks "Close the game?"; how the port tells the title
   screen apart (its handler's pad call, `menu:0x089DF330`), and PortableKit's `ui::request_quit()` (patch 0087).
 
+## Renovatio on the title screen (10 December 2026)
+
+- [Title name](title-name.md): "Renovatio" under the logo, text only, in Cinzel with a bronze shade; drawn over the
+  game's picture while the title's menu takes input, and under the port's question over the title.
+- The port's own screens call it Project Renovatio: the pause screen's title (Project, Renovatio in the theme's
+  highlight colour), the settings screen, About, the setup, the credit line and the error messages. The menu themes
+  are Renovatio and Renovatio (white) (`d012` and `d012-white` in settings.ini, as before). The data folder, the
+  settings, the program's file name, the shortcuts and the release files keep their names.
+
 ## Discord status (9 November 2026)
 
 - [Discord status](discord-status.md): the player's Discord profile shows the menus, a Quick Battle, an online
@@ -268,8 +277,8 @@ disassembler and the new `tools/port/` scripts cover the analysis.
 ## Menu themes (30 November 2026)
 
 - [The menu's look](menu.md#the-look): System > Menu theme chooses the colours of every screen of the port's own,
-  and a change shows at once (patch 0139). Dissidia 012 from its logo is the default (pewter on sepia ink, Chaos's
-  slate); there are also Dissidia 012 (white), Chaos, Cosmos, Cosmos (white) and one from each of the Final Fantasy
+  and a change shows at once (patch 0139). Renovatio, from the Dissidia 012 logo's colours, is the default (pewter
+  on sepia ink, Chaos's slate); there are also Renovatio (white), Chaos, Cosmos, Cosmos (white) and one from each of the Final Fantasy
   I to XIII logos. The night blue of before is gone: another recompilation's menu looks much the same.
 - [Disc mods](disc-mods.md#for-the-player) have a settings tab of their own, between Cheats and System.
 

@@ -288,12 +288,12 @@ constexpr MenuColours kMenuColours[] = {
     // The Dissidia 012 logo: its letters' champagne pewter on the sepia ink round
     // them, Chaos's slate for section names and the bar's far end, 012 in
     // champagne.
-    {"d012", "Dissidia 012", 0x0D0B08EEu, 0x18150FF2u, 0xE8E2D438u, 0xE1D8BC1Au, 0x6D6957D9u, 0x505F6F50u, 0x8A8569FFu,
+    {"d012", "Renovatio", 0x0D0B08EEu, 0x18150FF2u, 0xE8E2D438u, 0xE1D8BC1Au, 0x6D6957D9u, 0x505F6F50u, 0x8A8569FFu,
      0xD4C8A7FFu, 0xF2F0EAFFu, 0xA0AFC0FFu, 0xE6E3DBFFu, 0xB3AEA2FFu, 0x868174FFu, 0x5B574DFFu, 0xD5D0C4FFu,
      0xE4705EFFu, 0xA9C98AFFu, 0xE8E2D429u},
     // The same as the logo is printed, on white: ink text, a pewter bar, slate
     // switches, 012 in pewter bronze.
-    {"d012-white", "Dissidia 012 (white)", 0xF2F0EBE8u, 0xFAF9F5F5u, 0x1F160C2Eu, 0x1F160C10u, 0xC4BFA7E6u,
+    {"d012-white", "Renovatio (white)", 0xF2F0EBE8u, 0xFAF9F5F5u, 0x1F160C2Eu, 0x1F160C10u, 0xC4BFA7E6u,
      0xA9B4C260u, 0x60758BFFu, 0x847858FFu, 0x1A140CFFu, 0x6B7E91FFu, 0x241E16FFu, 0x4F493FFFu, 0x7A7468FFu,
      0xA8A397FFu, 0x2F2920FFu, 0xB8392BFFu, 0x3D7A3AFFu, 0x1F160C33u},
     // Dissidia's two gods. Chaos: obsidian and crimson, gold 012.
@@ -394,9 +394,8 @@ const std::array<InterfaceTheme, kMenuThemeCount> &menu_themes() {
                 .heading_font = {d012::kHeadingFont, d012::kHeadingFontSize},
                 .body_font = {d012::kBodyFont, d012::kBodyFontSize},
                 .caps_font = {d012::kCapsFont, d012::kCapsFontSize},
-                .title = "Dissidia",
-                .title_accent = "012",
-                .subtitle = "Duodecim Final Fantasy",
+                .title = "Project",
+                .title_accent = "Renovatio",
             };
         }
         return out;
@@ -419,7 +418,7 @@ const std::array<ThemeChoice, kMenuThemeCount> &menu_theme_choices() {
 const GameProfile &game() {
     static const GameProfile profile{
         .app_name = "D012Native",
-        .project_name = "Dissidia 012 Native",
+        .project_name = "Project Renovatio",
         .project_version = d012::kVersion,
         .env_prefix = "D012",
         .data_organization = "Decomp-Dissidia",
@@ -427,7 +426,10 @@ const GameProfile &game() {
 
         .disc_id = "ULUS10566",
         .disc_id_display = "ULUS-10566",
-        .game_title = "Dissidia 012 Duodecim Final Fantasy",
+        // What the player needs a copy of, in the setup's and the menu's
+        // sentences ("needs your own copy of the original PSP game (ULUS-10566
+        // or ULES-01505)"): the disc ids say which game.
+        .game_title = "the original PSP game",
         .executable_path_on_disc = "PSP_GAME/SYSDIR/EBOOT.BIN",
         .param_sfo_path_on_disc = "PSP_GAME/PARAM.SFO",
         .release_name = "the North American release",
@@ -555,9 +557,9 @@ const GameProfile &game() {
         // Bloom (d012_bloom.cpp) leaves out what the game draws: the paused
         // game shows it one way only, so the menu shows these.
         .setting_pictures = setting_pictures(),
-        .pause_credit = "PC recompilation by VCKing101, not affiliated with Square Enix.\n"
-                        "DISSIDIA 012 [duodecim] FINAL FANTASY\n"
-                        "\u00A9 2008, 2011 SQUARE ENIX CO., LTD. All Rights Reserved.",
+        .pause_credit = "Project Renovatio, a PC recompilation of Dissidia 012 Duodecim by VCKing101, not affiliated "
+                        "with Square Enix.\n"
+                        "Original game \u00A9 2008, 2011 SQUARE ENIX CO., LTD. All Rights Reserved.",
     };
     return profile;
 }

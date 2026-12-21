@@ -90,7 +90,7 @@ namespace {
 void say(const std::string &message) {
     std::cerr << "[game-code] " << message << "\n";
     // The program is started from a shortcut, with no console to read.
-    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Dissidia 012 (PC port)", message.c_str(), nullptr);
+    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Project Renovatio", message.c_str(), nullptr);
 }
 
 } // namespace

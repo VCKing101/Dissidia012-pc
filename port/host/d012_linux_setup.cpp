@@ -78,7 +78,10 @@ namespace fs = std::filesystem;
 namespace install = portablekit::install;
 namespace ui = portablekit::ui;
 
-constexpr const char *kAppName = "Dissidia 012 (PC port)";
+constexpr const char *kAppName = "Project Renovatio";
+// The name in the desktop's menus: the same as the Windows setup's shortcut
+// (tools/port/installer/dissidia012.iss), which players and the guides look for.
+constexpr const char *kShortcutName = "Dissidia 012 (PC port)";
 constexpr const char *kSubtitle = "Setup";
 constexpr const char *kMenuEntry = "dissidia012-pc.desktop";
 constexpr const char *kCopying = "Copying the program";
@@ -212,8 +215,8 @@ Answer ask_where(const fs::path &dir, const std::string &note) {
             ui::begin_content();
             ImGui::Dummy({0.0f, font() * 0.3f});
             ui::paragraph(std::string("This sets up ") + kAppName + " " + d012::kVersion +
-                          " from your own copy of the game: the .iso of your Dissidia 012 Duodecim Final Fantasy "
-                          "disc, USA (ULUS10566) or Europe (ULES01505).");
+                          " from your own copy of the game: the .iso of your original PSP disc, USA (ULUS10566) or "
+                          "Europe (ULES01505).");
             ImGui::Dummy({0.0f, font() * 0.4f});
             ui::paragraph("Once the program is copied, the game asks for the disc image, decrypts the game's program "
                           "and compiles the game's code on this computer, which takes several minutes. Nothing is "
@@ -434,7 +437,7 @@ std::string menu_entry(const fs::path &dir) {
     return std::string("[Desktop Entry]\n"
                        "Type=Application\n"
                        "Name=") +
-           kAppName +
+           kShortcutName +
            "\n"
            "Comment=Dissidia 012 Duodecim Final Fantasy, from your own disc\n"
            "Exec=" +

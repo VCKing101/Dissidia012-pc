@@ -15,11 +15,16 @@
 // where the dialog's sounds are played: the game polls none of its own
 // dialogs meanwhile. D012_NO_TITLE_QUIT=1: circle does nothing there.
 //
+// The same override notes when the title's menu last asked
+// (d012_title_quit.hpp), for the name under the logo (d012_title_name.cpp).
+//
 // MIT licence; see port/README.md.
 
+#include "d012_title_quit.hpp"
 #include "d012_combo_moves.hpp"
 #include "d012_decomp_harness.hpp"
 #include "d012_dialogs.hpp"
+#include "d012_title_name.hpp"
 
 #if defined(PORTABLEKIT_HAS_RENDERER)
 #include "hle/hle_common.hpp"
@@ -29,6 +34,7 @@
 #include "ui/ui.hpp"
 #endif
 
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
@@ -36,6 +42,12 @@
 
 namespace d012::title_quit {
 namespace {
+
+using Clock = std::chrono::steady_clock;
+
+// menu_last_seen(), in the clock's ticks: written on the game's thread, read
+// where the interface is drawn.
+std::atomic<Clock::rep> g_menu_seen{0};
 
 #if defined(PORTABLEKIT_HAS_RENDERER)
 
@@ -46,7 +58,12 @@ constexpr std::uint32_t kCircle = 0x2000u;            // PSP_CTRL_CIRCLE
 constexpr std::uint32_t kBack = kCircle | combo_moves::kMenuBack;
 
 namespace ui = portablekit::ui;
-using Clock = std::chrono::steady_clock;
+
+// Circle asks "Close the game?" (not D012_NO_TITLE_QUIT).
+bool quit_enabled() {
+    static const bool on = std::getenv("D012_NO_TITLE_QUIT") == nullptr;
+    return on;
+}
 
 struct State {
     bool circle_held{};
@@ -87,9 +104,11 @@ void run_player_pad(Guest *g, const decomp::CallState &in, GuestRegs &out) {
     out.v0 = regs.v0;
     if (in.gpr[31] != kTitleMenuPoll) return;
 
+    const Clock::time_point now = Clock::now();
+    g_menu_seen.store(now.time_since_epoch().count(), std::memory_order_relaxed);
+    if (!quit_enabled()) return;
     dialogs::play_queued_sounds(g);
     State &s = state();
-    const Clock::time_point now = Clock::now();
     // Not a circle that a key the player also gave Menu confirm holds.
     const portablekit::SecondPadSample pad = portablekit::first_pad_sample_now();
     const bool held = (pad.buttons & ~pad.shared & kBack) != 0u;
@@ -104,10 +123,9 @@ void run_player_pad(Guest *g, const decomp::CallState &in, GuestRegs &out) {
 
 struct Install {
     Install() {
-        if (std::getenv("D012_NO_TITLE_QUIT") != nullptr) {
-            std::cout << "[title] D012_NO_TITLE_QUIT: circle does nothing on the title screen\n";
-            return;
-        }
+        if (!quit_enabled()) std::cout << "[title] D012_NO_TITLE_QUIT: circle does nothing on the title screen\n";
+        // The name under the logo follows the title's menu through it too.
+        if (!quit_enabled() && !title_name::enabled()) return;
         static const decomp::Override overrides[] = {
             {kPlayerPad, "title_quit_player_pad", decomp::Module::Main, decomp::Returns::Integer, &run_player_pad},
         };
@@ -118,4 +136,9 @@ struct Install {
 #endif
 
 } // namespace
+
+Clock::time_point menu_last_seen() {
+    return Clock::time_point(Clock::duration(g_menu_seen.load(std::memory_order_relaxed)));
+}
+
 } // namespace d012::title_quit

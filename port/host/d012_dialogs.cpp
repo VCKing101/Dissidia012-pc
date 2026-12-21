@@ -34,6 +34,7 @@
 #include "gpu/vulkan_renderer.hpp"
 
 #include "d012_button_prompts.hpp"
+#include "d012_title_name.hpp"
 
 #include <imgui.h>
 #include <imgui_internal.h>
@@ -968,6 +969,8 @@ std::vector<std::string> wrap(const Canvas &c, const std::string &text, float wi
 void message(const ui::MessageSkinView &view, ui::SkinPointer &pointer) {
     const Canvas c = canvas();
     const ImVec2 display = ImGui::GetIO().DisplaySize;
+    // Over the title, the name under its logo stays, under the question.
+    title_name::draw_under_dialog();
     c.draw->AddRectFilled({0.0f, 0.0f}, display, rgba(20, 18, 50, 120));
     TextStyle style;
     style.bold = true;

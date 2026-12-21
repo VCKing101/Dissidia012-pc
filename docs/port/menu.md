@@ -17,14 +17,15 @@ the game) keep their own size.
 
 What the menu opens on. The game stays in view on the right; the left darkens under:
 
-- the title, from the profile (`Dissidia 012`, with `Duodecim Final Fantasy` under it), and Paused or Running;
+- the title, from the profile (`Project Renovatio`, Renovatio in the theme's highlight colour), and Paused or
+  Running;
 - **Resume**, **Settings** (the Video page), **Controls** and **Cheats** (with how many are on), each opening the
   settings screen at its page;
 - **Quick settings**: Resolution and Frame rate, changed in place with left and right;
 - **Quit game**, which asks first, as before;
 - the focused item's description, the button hints, and in the bottom right corner Online, Disc and Build, with
-  the profile's credit under them (`GameProfile::pause_credit`): a PC recompilation by VCKing101, not affiliated
-  with Square Enix, and the game's copyright line as its title screen gives it.
+  the profile's credit under them (`GameProfile::pause_credit`): Project Renovatio, a PC recompilation of
+  Dissidia 012 Duodecim by VCKing101, not affiliated with Square Enix, and the original game's copyright line.
 
 Back (or Esc) resumes the game. Start resumes it from either screen.
 
@@ -105,8 +106,8 @@ left edge of the focused row's bar; they differ only in colour.
 
 | Theme | Key | Its colours |
 |---|---|---|
-| Dissidia 012 (the default) | `d012` | From the Dissidia 012 logo: its letters' champagne pewter on the sepia ink round them. The bar fades from pewter into Chaos's slate; section names in slate, 012 in champagne |
-| Dissidia 012 (white) | `d012-white` | The logo as printed, on white: ink text, a pewter bar, slate switches, 012 in pewter bronze |
+| Renovatio (the default) | `d012` | From the Dissidia 012 logo: its letters' champagne pewter on the sepia ink round them. The bar fades from pewter into Chaos's slate; section names in slate, 012 in champagne |
+| Renovatio (white) | `d012-white` | The logo as printed, on white: ink text, a pewter bar, slate switches, 012 in pewter bronze |
 | Chaos | `chaos` | Obsidian and crimson, 012 in gold; Quit in orange, so it still stands apart |
 | Cosmos | `cosmos` | Graphite and silver, 012 in crimson |
 | Cosmos (white) | `cosmos-white` | Pearl white and silver, dark text, crimson switches and 012 |

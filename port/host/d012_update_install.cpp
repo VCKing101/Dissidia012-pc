@@ -1029,7 +1029,7 @@ bool finish_at_start() {
         return false;
     }
     const fs::path setup = folder() / rules::setup_file_name(version);
-    const std::wstring title = L"Dissidia 012 (PC port)";
+    const std::wstring title = L"Project Renovatio";
     if (!fs::is_regular_file(setup, ec)) {
         fs::remove(pending, ec);
         MessageBoxW(nullptr,
