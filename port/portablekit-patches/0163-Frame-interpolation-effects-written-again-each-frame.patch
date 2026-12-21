@@ -1,0 +1,1505 @@
+From afc294d6df938b4bd4b283837a042674a18d1103 Mon Sep 17 00:00:00 2001
+From: VCKing101 <59761021+VCKing101@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 13:21:50 +1030
+Subject: [PATCH] Frame interpolation: effects written again each frame move,
+ and a bloom is drawn again
+
+A character's aura jumped about at 60 fps, and moving things had a faint
+second image. Both were wrong only in the frames made between two of the
+game's.
+
+Effects whose places are in their vertices (blended, not skinned, not
+through mode) stood where the older frame had them: only matrices and
+skinned vertices were blended. Their vertices are now kept for both
+frames. Matcher::pair_written pairs each piece with the one it becomes,
+by the best alignment in drawing order of the two frames' lists (pieces
+drop out and join), and replay() blends place, colour and slow texture
+scrolls. <prefix>_INTERPOLATION_NO_WRITTEN_VERTICES turns it off.
+
+A bloom shrinks the screen into a scratch buffer and stretches it back.
+A replay laid the older frame's copy over the picture it was making. The
+draws that make and use such a copy are now drawn again from that
+picture (plan_screen_copies), in buffers of their own, each started from
+what the older frame's buffer held: its alpha, and what lies past the
+copy's edges. Split screens keep the older frame's.
+<prefix>_INTERPOLATION_NO_SCREEN_COPIES turns it off.
+
+Of a few quads under one matrix, a quad's nearest candidates could all
+be its neighbours, leaving out the partner it had. That one now stays in
+the running.
+
+Tested with Dissidia 012 on Windows (clang build, USA disc, 60 fps,
+scale 2): a fight, the world map and two story scenes, against the real
+frames with <prefix>_CHECK_REPLAY. The framework's tests pass without the
+ad hoc ones. Not run: Linux, the Steam Deck, Android, above 60 fps.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ host/gpu/frame_interpolation.cpp | 281 ++++++++++++++++-
+ host/gpu/frame_interpolation.hpp |  61 ++++
+ host/gpu/vulkan_renderer.cpp     | 513 +++++++++++++++++++++++++------
+ tests/interpolation_tests.cpp    | 141 +++++++++
+ 4 files changed, 894 insertions(+), 102 deletions(-)
+
+diff --git a/host/gpu/frame_interpolation.cpp b/host/gpu/frame_interpolation.cpp
+index 718b02e..36804cb 100644
+--- a/host/gpu/frame_interpolation.cpp
++++ b/host/gpu/frame_interpolation.cpp
+@@ -61,6 +61,29 @@ std::uint64_t sprite_pool_of(const DrawSummary &draw) noexcept {
+            std::uint64_t{draw.split_view & 3u};
+ }
+ 
++// Written effects (CutThresholds::written_vertices). Of max_own_motion, how
++// far a piece may be from its partner, on average over its vertices.
++constexpr float kWrittenReach = 0.2f;
++// How many places an older piece's partner may lie ahead of or behind it,
++// beyond the difference in their number.
++constexpr std::size_t kWrittenBand = 32u;
++// A pool larger than this many pairs to weigh stays as it is.
++constexpr std::size_t kMaxWrittenCells = std::size_t{1} << 18u;
++// Up to this many pieces, as many in both frames, may move as a whole.
++constexpr std::size_t kFewPieces = 16u;
++constexpr std::uint32_t kSpriteTriangles = 6u;  // vertices a sprite is drawn with
++
++// The draws that may be one another's: one texture, vertex format, primitive,
++// view and, unless it is a list of sprites, number of vertices.
++std::uint64_t written_pool_of(const DrawSummary &draw) noexcept {
++    const std::uint32_t count = draw.primitive == PrimitiveType::Sprites ? 0u : draw.kept_count;
++    std::uint64_t hash = std::uint64_t{draw.texture_address} << 32u | draw.vertex_type;
++    hash = (hash ^ (hash >> 29u)) * 0xBF58476D1CE4E5B9ull;
++    hash ^= std::uint64_t{count} << 8u | std::uint64_t{static_cast<std::uint8_t>(draw.primitive) & 7u} << 2u |
++            std::uint64_t{draw.split_view & 3u};
++    return (hash ^ (hash >> 32u)) * 0x94D049BB133111EBull;
++}
++
+ constexpr float kPi = 3.14159265358979f;
+ 
+ float length3(const float *v) noexcept { return std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]); }
+@@ -95,6 +118,11 @@ void mark_eligible(std::vector<DrawSummary> &draws, std::uint32_t displayed, boo
+         draw.eligible = (draw.perspective || (orthographic && draw.transformed)) && draw.target == displayed;
+ }
+ 
++bool keeps_vertices(const DrawCall &call) noexcept {
++    return call.blend.enabled && !call.through && !call.clear_mode && ((call.vertex_type >> 9u) & 3u) == 0u &&
++           call.raw_vertices == nullptr;
++}
++
+ bool is_orthographic(const Matrix &projection) noexcept {
+     // A perspective projection copies -z into w: row 3 is (0, 0, -1, 0).
+     return std::fabs(projection[11]) < 1e-6f;
+@@ -136,12 +164,213 @@ Matcher::Key Matcher::key_of(const DrawSummary &draw) noexcept {
+ 
+ const Matching &Matcher::match(const std::vector<DrawSummary> &older, const std::vector<DrawSummary> &newer,
+                                const CutThresholds &thresholds) {
++    static const std::vector<DrawnVertex> none;
++    return match(older, newer, thresholds, none, none);
++}
++
++// Pairs a pool's older pieces with its newer ones, both in drawing order, so
++// that the partners keep that order: the least total of the pairs' distances,
++// where a piece left without a partner costs half of `reach`. A longest common
++// subsequence, but by distance, along the diagonal.
++void Matcher::align_pieces(const std::vector<DrawnVertex> &older_vertices,
++                           const std::vector<DrawnVertex> &newer_vertices, float reach) {
++    const std::size_t olds = older_pieces_.size(), news = newer_pieces_.size();
++    const std::size_t band = kWrittenBand + (olds > news ? olds - news : news - olds);
++    const std::size_t width = 2u * band + 1u;  // column j - i + band of row i
++    const float skip = 0.5f * reach;
++    const bool few = olds == news && olds <= kFewPieces;
++    // The mean distance between two pieces' vertices, from up to 8 of them;
++    // of a sprite, its two opposite corners.
++    const auto distance = [&](const Piece &from, const Piece &to, bool in_place) {
++        const std::uint32_t step = from.count == kSpriteTriangles ? 2u : std::max(1u, from.count / 8u);
++        const std::uint32_t end = from.count == kSpriteTriangles ? 3u : from.count;
++        std::array<float, 3> mean{};
++        float total = 0.0f, looks = 0.0f;
++        std::uint32_t taken = 0u;
++        for (std::uint32_t v = 0; v < end; v += step, ++taken) {
++            const DrawnVertex &a = older_vertices[from.first + v];
++            const DrawnVertex &b = newer_vertices[to.first + v];
++            const float x = b.x - a.x, y = b.y - a.y, z = b.z - a.z;
++            total += std::sqrt(x * x + y * y + z * z);
++            mean[0] += x;
++            mean[1] += y;
++            mean[2] += z;
++            // Another colour (a fade changes the alpha alone) or another part
++            // of the texture is likely another piece.
++            if (v == 0u && (((a.color ^ b.color) & 0xFFFFFFu) != 0u || !scrolls(a.u, b.u) || !scrolls(a.v, b.v)))
++                looks = 0.5f * skip;
++        }
++        const float samples = static_cast<float>(taken);
++        total /= samples;
++        if (in_place && few && total > skip) {
++            // The glows on a character that dashes move further than sparks
++            // may, but all alike: only how the piece itself changed counts
++            // in full. At max_own_motion this reaches `reach`.
++            for (float &axis : mean) axis /= samples;
++            float changed = 0.0f;
++            for (std::uint32_t v = 0; v < end; v += step) {
++                const DrawnVertex &a = older_vertices[from.first + v];
++                const DrawnVertex &b = newer_vertices[to.first + v];
++                const float x = b.x - a.x - mean[0], y = b.y - a.y - mean[1], z = b.z - a.z - mean[2];
++                changed += std::sqrt(x * x + y * y + z * z);
++            }
++            const float moved = std::sqrt(mean[0] * mean[0] + mean[1] * mean[1] + mean[2] * mean[2]);
++            total = std::min(total, skip + changed / samples + 0.5f * kWrittenReach * moved);
++        }
++        return total + looks;
++    };
++    enum Step : std::uint8_t { kPair, kSkipOlder, kSkipNewer };
++    constexpr float kFar = 1e30f;
++    align_cost_.assign((olds + 1u) * width, kFar);
++    align_step_.assign((olds + 1u) * width, kSkipNewer);
++    for (std::size_t i = 0; i <= olds; ++i) {
++        const std::size_t first = i > band ? i - band : 0u;
++        const std::size_t last = std::min(news, i + band);
++        for (std::size_t j = first; j <= last; ++j) {
++            const std::size_t column = j + band - i;
++            float best = i == 0u && j == 0u ? 0.0f : kFar;
++            Step step = kSkipNewer;
++            if (j > first && align_cost_[i * width + column - 1u] + skip < best)
++                best = align_cost_[i * width + column - 1u] + skip;
++            if (i > 0u && column + 1u < width && align_cost_[(i - 1u) * width + column + 1u] + skip < best) {
++                best = align_cost_[(i - 1u) * width + column + 1u] + skip;
++                step = kSkipOlder;
++            }
++            if (i > 0u && j > 0u && align_cost_[(i - 1u) * width + column] < best) {
++                const float cost = distance(older_pieces_[i - 1u], newer_pieces_[j - 1u], i == j);
++                if (cost < reach && align_cost_[(i - 1u) * width + column] + cost <= best) {
++                    best = align_cost_[(i - 1u) * width + column] + cost;
++                    step = kPair;
++                }
++            }
++            align_cost_[i * width + column] = best;
++            align_step_[i * width + column] = step;
++        }
++    }
++    piece_partner_.assign(olds, -1);
++    for (std::size_t i = olds, j = news; i > 0u;) {
++        const std::uint8_t step = align_step_[i * width + j + band - i];
++        if (step == kPair) {
++            piece_partner_[--i] = static_cast<std::int32_t>(--j);
++        } else if (step == kSkipOlder) {
++            --i;
++        } else {
++            --j;
++        }
++    }
++}
++
++// Effects written out again each frame (CutThresholds::written_vertices).
++void Matcher::pair_written(const std::vector<DrawSummary> &older, const std::vector<DrawSummary> &newer,
++                           const CutThresholds &thresholds, const std::vector<DrawnVertex> &older_vertices,
++                           const std::vector<DrawnVertex> &newer_vertices) {
+     Matching &out = result_;
+-    // The vector keeps its capacity from one frame to the next.
++    const auto collect = [](const std::vector<DrawSummary> &draws,
++                            std::vector<std::pair<std::uint64_t, std::int32_t>> &pools) {
++        pools.clear();
++        for (std::size_t i = 0; i < draws.size(); ++i)
++            if (draws[i].eligible && draws[i].kept_count != 0u)
++                pools.push_back({written_pool_of(draws[i]), static_cast<std::int32_t>(i)});
++        std::sort(pools.begin(), pools.end());
++    };
++    collect(older, older_written_);
++    collect(newer, newer_written_);
++    if (older_written_.empty() || newer_written_.empty()) return;
++    out.newer_vertex.assign(older_vertices.size(), -1);
++    taken_.assign(newer.size(), 0u);
++    const auto same_place = [](const DrawSummary &a, const DrawSummary &b) {
++        return a.world == b.world && a.view == b.view;
++    };
++    // The same vertices at the same address: a mark on the floor, a pane of
++    // glass. Its address says who it is, and nothing about it is to blend.
++    const auto still = [&](const DrawSummary &from, const DrawSummary &to) {
++        if (from.vertex_address != to.vertex_address || from.kept_count != to.kept_count) return false;
++        for (std::uint32_t v = 0; v < from.kept_count; ++v) {
++            const DrawnVertex &a = older_vertices[from.kept_first + v];
++            const DrawnVertex &b = newer_vertices[to.kept_first + v];
++            if (a.x != b.x || a.y != b.y || a.z != b.z || a.color != b.color) return false;
++        }
++        return true;
++    };
++    // A pool's pieces; false when its draws stand under different matrices,
++    // which tell them apart already.
++    const auto cut_up = [&](const std::vector<DrawSummary> &draws, const auto first, const auto last,
++                            std::vector<Piece> &pieces, bool only_free) {
++        pieces.clear();
++        const DrawSummary *one = nullptr;
++        for (auto at = first; at != last; ++at) {
++            const DrawSummary &draw = draws[static_cast<std::size_t>(at->second)];
++            if (only_free && taken_[static_cast<std::size_t>(at->second)] != 0u) continue;
++            if (one != nullptr && !same_place(*one, draw)) return false;
++            one = &draw;
++            const std::uint32_t size = draw.primitive == PrimitiveType::Sprites ? kSpriteTriangles : draw.kept_count;
++            for (std::uint32_t v = 0; v + size <= draw.kept_count; v += size)
++                pieces.push_back({at->second, draw.kept_first + v, size});
++        }
++        return !pieces.empty();
++    };
++    auto newer_first = newer_written_.begin();
++    for (auto first = older_written_.begin(); first != older_written_.end();) {
++        const std::uint64_t pool = first->first;
++        auto last = first;
++        while (last != older_written_.end() && last->first == pool) ++last;
++        while (newer_first != newer_written_.end() && newer_first->first < pool) ++newer_first;
++        auto newer_last = newer_first;
++        while (newer_last != newer_written_.end() && newer_last->first == pool) ++newer_last;
++        // What stands still keeps its partner and leaves the pool.
++        auto moving = first;
++        for (auto at = first; at != last; ++at) {
++            const std::int32_t partner = out.newer_of[static_cast<std::size_t>(at->second)];
++            if (partner >= 0 && still(older[static_cast<std::size_t>(at->second)],
++                                      newer[static_cast<std::size_t>(partner)])) {
++                taken_[static_cast<std::size_t>(partner)] = 1u;
++                continue;
++            }
++            *moving++ = *at;
++        }
++        if (cut_up(older, first, moving, older_pieces_, false) &&
++            cut_up(newer, newer_first, newer_last, newer_pieces_, true)) {
++            const std::size_t olds = older_pieces_.size(), news = newer_pieces_.size();
++            const std::size_t band = kWrittenBand + (olds > news ? olds - news : news - olds);
++            if ((olds + 1u) * (2u * band + 1u) <= kMaxWrittenCells) {
++                align_pieces(older_vertices, newer_vertices, kWrittenReach * thresholds.max_own_motion);
++                for (auto at = first; at != moving; ++at) {
++                    std::int32_t &partner = out.newer_of[static_cast<std::size_t>(at->second)];
++                    if (partner >= 0) --out.matched;
++                    partner = Matching::kNoPartner;
++                }
++                for (std::size_t i = 0; i < olds; ++i) {
++                    if (piece_partner_[i] < 0) continue;
++                    const Piece &from = older_pieces_[i];
++                    const Piece &to = newer_pieces_[static_cast<std::size_t>(piece_partner_[i])];
++                    std::int32_t &partner = out.newer_of[static_cast<std::size_t>(from.draw)];
++                    if (partner < 0) {
++                        partner = to.draw;
++                        ++out.matched;
++                    }
++                    for (std::uint32_t v = 0; v < from.count; ++v)
++                        out.newer_vertex[from.first + v] = static_cast<std::int32_t>(to.first + v);
++                    ++out.written;
++                }
++            }
++        }
++        first = last;
++        newer_first = newer_last;
++    }
++}
++
++const Matching &Matcher::match(const std::vector<DrawSummary> &older, const std::vector<DrawSummary> &newer,
++                               const CutThresholds &thresholds, const std::vector<DrawnVertex> &older_vertices,
++                               const std::vector<DrawnVertex> &newer_vertices) {
++    Matching &out = result_;
++    // The vectors keep their capacity from one frame to the next.
+     std::vector<std::int32_t> newer_of = std::move(out.newer_of);
++    std::vector<std::int32_t> newer_vertex = std::move(out.newer_vertex);
+     out = Matching{};
+     out.newer_of = std::move(newer_of);
+     out.newer_of.assign(older.size(), -1);
++    out.newer_vertex = std::move(newer_vertex);
++    out.newer_vertex.clear();
+ 
+     // The newer frame's eligible draws by key, in an open-addressed table
+     // rebuilt each frame: each key's draws are chained in drawing order, and
+@@ -441,6 +670,24 @@ const Matching &Matcher::match(const std::vector<DrawSummary> &older, const std:
+                         const std::int32_t older_draw = unsettled_[u].first;
+                         const DrawSummary &from = older[static_cast<std::size_t>(older_draw)];
+                         const std::array<float, 3> predicted = predicted_of(from);
++                        const OlderPose pose = poses ? older_pose(from) : OlderPose{};
++                        // How far one of the newer sprites is, its pose
++                        // counted; negative for another copy.
++                        const auto weigh = [&](std::int32_t to, float distance) {
++                            if (!poses) return distance;
++                            const float change = pose_change(pose, to);
++                            return change > kOtherPose ? -1.0f : distance + close * close * change / kSamePose;
++                        };
++                        // The partner it had stays in the running, ahead of
++                        // equals: of a few quads under one matrix (a glowing
++                        // dot made of four), all are as near, and those four
++                        // would be all that its neighbours consider too.
++                        if (const std::int32_t had = unsettled_[u].second;
++                            had >= 0 && taken_[static_cast<std::size_t>(had)] == 0u) {
++                            const float distance = squared_distance(predicted, had);
++                            const float weight = distance > reach ? -1.0f : weigh(had, distance);
++                            if (weight >= 0.0f) candidates_.push_back({0.999f * weight, older_draw, had});
++                        }
+                         std::array<std::pair<float, std::int32_t>, kNearestSprites> nearest{};
+                         std::size_t found = 0u;
+                         for (auto other = newer_first; other != newer_last; ++other) {
+@@ -452,15 +699,9 @@ const Matching &Matcher::match(const std::vector<DrawSummary> &older, const std:
+                             for (; at > 0u && nearest[at - 1u].first > distance; --at) nearest[at] = nearest[at - 1u];
+                             nearest[at] = {distance, other->second};
+                         }
+-                        const OlderPose pose = poses && found != 0u ? older_pose(from) : OlderPose{};
+                         for (std::size_t k = 0; k < found; ++k) {
+-                            float distance = nearest[k].first;
+-                            if (poses) {
+-                                const float change = pose_change(pose, nearest[k].second);
+-                                if (change > kOtherPose) continue;
+-                                distance += close * close * change / kSamePose;
+-                            }
+-                            candidates_.push_back({distance, older_draw, nearest[k].second});
++                            const float weight = weigh(nearest[k].second, nearest[k].first);
++                            if (weight >= 0.0f) candidates_.push_back({weight, older_draw, nearest[k].second});
+                         }
+                     }
+                 }
+@@ -471,6 +712,10 @@ const Matching &Matcher::match(const std::vector<DrawSummary> &older, const std:
+         }
+     }
+ 
++    if (thresholds.written_vertices && thresholds.max_own_motion > 0.0f && !older_vertices.empty() &&
++        !newer_vertices.empty())
++        pair_written(older, newer, thresholds, older_vertices, newer_vertices);
++
+     // Each pair's own motion: where its view's camera motion would have
+     // taken the older draw against where the newer one is, in eye space.
+     if (out.camera_found && thresholds.max_own_motion > 0.0f) {
+@@ -594,6 +839,24 @@ float blend_offset(float from, float to, float t, float max_scroll) noexcept {
+     return scrolls(from, to, max_scroll) ? from + (to - from) * t : from;
+ }
+ 
++DrawnVertex blend_vertex(const DrawnVertex &a, const DrawnVertex &b, float t) noexcept {
++    DrawnVertex out = a;
++    out.x += (b.x - a.x) * t;
++    out.y += (b.y - a.y) * t;
++    out.z += (b.z - a.z) * t;
++    out.u = blend_offset(a.u, b.u, t);
++    out.v = blend_offset(a.v, b.v, t);
++    if (a.color != b.color) {
++        out.color = 0u;
++        for (std::uint32_t shift = 0u; shift < 32u; shift += 8u) {
++            const float from = static_cast<float>((a.color >> shift) & 0xFFu);
++            const float to = static_cast<float>((b.color >> shift) & 0xFFu);
++            out.color |= static_cast<std::uint32_t>(from + (to - from) * t + 0.5f) << shift;
++        }
++    }
++    return out;
++}
++
+ bool affine_inverse(const Matrix &m, Matrix &out) noexcept {
+     // The 3x3 part by its adjugate; column-major, element (row, column) at
+     // column * 4 + row.
+diff --git a/host/gpu/frame_interpolation.hpp b/host/gpu/frame_interpolation.hpp
+index b5f5636..b055e39 100644
+--- a/host/gpu/frame_interpolation.hpp
++++ b/host/gpu/frame_interpolation.hpp
+@@ -17,6 +17,15 @@ namespace portablekit::gpu::interpolation {
+ 
+ using Matrix = std::array<float, 16>;  // column-major, as in DrawCall
+ 
++// A vertex as it is drawn, after the renderer has decoded the guest's and
++// turned sprites into triangles.
++struct DrawnVertex {
++    float x{}, y{}, z{}, w{1.0f};
++    float u{}, v{};
++    std::uint32_t color{};
++    float nx{}, ny{}, nz{};
++};
++
+ // What matching and blending need to know about one draw.
+ struct DrawSummary {
+     // Identity: the same object drawn in two frames reads the same vertices
+@@ -51,6 +60,11 @@ struct DrawSummary {
+     // render-to-texture passes are shown as the frame drew them.
+     bool eligible{};
+     bool skinned{};  // the vertices were blended by bone matrices
++    // A blended draw whose vertices were kept (CutThresholds::
++    // written_vertices): where they start in the frame's kept vertices, and
++    // how many. None kept: 0 of them.
++    std::uint32_t kept_first{};
++    std::uint32_t kept_count{};
+     Matrix world{};
+     Matrix view{};
+     Matrix projection{};
+@@ -68,6 +82,10 @@ void mark_eligible(std::vector<DrawSummary> &draws, std::uint32_t displayed, boo
+ // True for a projection without perspective division.
+ [[nodiscard]] bool is_orthographic(const Matrix &projection) noexcept;
+ 
++// True for a draw whose vertices are worth keeping for CutThresholds::
++// written_vertices: an effect, blended over the scene, not skinned.
++[[nodiscard]] bool keeps_vertices(const DrawCall &call) noexcept;
++
+ inline constexpr std::size_t kViews = 3u;  // DrawSummary::split_view
+ 
+ // How two consecutive frames' draws correspond.
+@@ -79,6 +97,11 @@ struct Matching {
+     std::vector<std::int32_t> newer_of;
+     static constexpr std::int32_t kNoPartner = -1;
+     static constexpr std::int32_t kFollowCamera = -2;
++    // For each vertex the older frame kept, the one of the newer frame's it
++    // becomes, or -1 (CutThresholds::written_vertices). Empty when no draw
++    // was paired by its vertices.
++    std::vector<std::int32_t> newer_vertex;
++    std::uint32_t written{};  // the older frame's pieces paired so: draws, or sprites
+     // Pairs given up because a draw moved too far on its own in one game
+     // frame, and of those, how many had other draws of the same key (the
+     // same mesh drawn more than once) it may have been mistaken for.
+@@ -171,6 +194,16 @@ struct CutThresholds {
+     // a cloud's puffs where neither frame had them. Off:
+     // <prefix>_INTERPOLATION_NO_SPRITE_POOLS.
+     bool sprite_pools{true};
++    // Effects a game writes out again each frame, places and all: an aura's
++    // glows, a stream of sparks in one draw. One matrix serves them all, so
++    // blending it moves none of them, and the scratch buffer they are written
++    // to gives them other addresses each frame. They stood still in the
++    // in-between frames while the character inside them moved. The blended
++    // draws of one texture and vertex format are paired by their vertices
++    // instead, in drawing order (a game appends the new and drops the old),
++    // each sprite of a list on its own, and their vertices are blended. Off:
++    // <prefix>_INTERPOLATION_NO_WRITTEN_VERTICES.
++    bool written_vertices{true};
+     // Blend draws with an orthographic projection too. A 2D game drawn with
+     // transformed vertices (Purun) has nothing else to blend; off, only
+     // perspective draws are, which keeps a 3D game's 2D interface as it is.
+@@ -186,6 +219,10 @@ public:
+     // next one continue its motion.
+     const Matching &match(const std::vector<DrawSummary> &older, const std::vector<DrawSummary> &newer,
+                           const CutThresholds &thresholds);
++    // With the vertices the two frames kept, for CutThresholds::written_vertices.
++    const Matching &match(const std::vector<DrawSummary> &older, const std::vector<DrawSummary> &newer,
++                          const CutThresholds &thresholds, const std::vector<DrawnVertex> &older_vertices,
++                          const std::vector<DrawnVertex> &newer_vertices);
+     // Forgets the previous pair, when the next call does not follow it.
+     void forget_motion() noexcept { previous_blended_ = false; }
+ 
+@@ -235,6 +272,26 @@ private:
+     // Sprites by pool (CutThresholds::sprite_pools): the pool, and the draw.
+     std::vector<std::pair<std::uint64_t, std::int32_t>> older_sprites_;
+     std::vector<std::pair<std::uint64_t, std::int32_t>> newer_sprites_;
++    // Effects by their vertices (CutThresholds::written_vertices): the draws
++    // of each pool, and one pool's pieces in drawing order: a whole draw, or
++    // one sprite of a list.
++    struct Piece {
++        std::int32_t draw;
++        std::uint32_t first;  // into the frame's kept vertices
++        std::uint32_t count;
++    };
++    void pair_written(const std::vector<DrawSummary> &older, const std::vector<DrawSummary> &newer,
++                      const CutThresholds &thresholds, const std::vector<DrawnVertex> &older_vertices,
++                      const std::vector<DrawnVertex> &newer_vertices);
++    void align_pieces(const std::vector<DrawnVertex> &older_vertices, const std::vector<DrawnVertex> &newer_vertices,
++                      float reach);
++    std::vector<std::pair<std::uint64_t, std::int32_t>> older_written_;
++    std::vector<std::pair<std::uint64_t, std::int32_t>> newer_written_;
++    std::vector<Piece> older_pieces_;
++    std::vector<Piece> newer_pieces_;
++    std::vector<std::int32_t> piece_partner_;  // for each older piece, a newer one or -1
++    std::vector<float> align_cost_;
++    std::vector<std::uint8_t> align_step_;
+     std::vector<std::uint8_t> shared_;  // for each older draw: its key had several newer draws
+     Matching result_;
+     // The previous pair's camera motion in each view, when that pair was
+@@ -269,6 +326,10 @@ inline constexpr float kMaxScrollStep = 0.1f;
+     return step < max_scroll;
+ }
+ 
++// A vertex a fraction `t` of the way to the one it becomes: its place and
++// colour, and its texture coordinates while they only scroll.
++[[nodiscard]] DrawnVertex blend_vertex(const DrawnVertex &a, const DrawnVertex &b, float t) noexcept;
++
+ // The inverse of an affine transform; false when it has none.
+ [[nodiscard]] bool affine_inverse(const Matrix &m, Matrix &out) noexcept;
+ 
+diff --git a/host/gpu/vulkan_renderer.cpp b/host/gpu/vulkan_renderer.cpp
+index b2993b6..236ba6a 100644
+--- a/host/gpu/vulkan_renderer.cpp
++++ b/host/gpu/vulkan_renderer.cpp
+@@ -207,12 +207,7 @@ constexpr float kPushDoubleAlpha = 4.0f;
+ // the object block's texgen.
+ constexpr float kPushEnvMap = 8.0f;
+ 
+-struct GpuVertex {
+-    float x{}, y{}, z{}, w{1.0f};
+-    float u{}, v{};
+-    std::uint32_t color{};
+-    float nx{}, ny{}, nz{};
+-};
++using GpuVertex = interpolation::DrawnVertex;
+ 
+ constexpr float kNoClamp = 1e30f;
+ 
+@@ -334,6 +329,9 @@ std::array<float, 4> unpack_color(std::uint32_t color, float alpha = 1.0f) {
+             static_cast<float>((color >> 16u) & 0xFFu) / 255.0f, alpha};
+ }
+ 
++// The corners of a screen-sized quad (draw_screen_quad()).
++constexpr std::uint32_t kQuadCorners = 6u;
++
+ // Pipeline variants the GE state can produce.
+ struct PipelineKey {
+     bool blend{};
+@@ -1990,6 +1988,7 @@ struct VulkanRenderer::Impl {
+     };
+     DrawGroup group{};
+     bool group_skinned{};  // the open group is of skinned draws recorded for drawing again
++    bool group_kept{};     // or of effects whose vertices are kept for it (FrameRecord::kept)
+     std::uint32_t draws_since_poll{};
+     VkBuffer index_buffer{};
+     VkDeviceMemory index_memory{};
+@@ -2055,6 +2054,17 @@ struct VulkanRenderer::Impl {
+     // with the newer frame's, from copies kept on the CPU) and only a lit
+     // draw whose world matrix moved writes a new object block.
+     static constexpr std::uint32_t kNone = 0xFFFFFFFFu;
++    // A render target a draw samples, for drawing the draw again with that
++    // target's picture drawn again too (plan_screen_copies()).
++    struct ScreenSource {
++        std::uint32_t address{};  // 0: none, or a palette view of one
++        bool opaque{};
++        std::array<float, 4> uv_transform{};  // for a copy of the whole target
++        // The target's alpha was made from its stencil for this draw
++        // (bring_alpha_up_to_date()), in this format of the target.
++        bool stencil_newer{};
++        std::uint32_t format{};
++    };
+     struct ReplayGroup {
+         DrawState state{};
+         std::uint32_t target{};
+@@ -2067,15 +2077,20 @@ struct VulkanRenderer::Impl {
+         std::uint32_t draws{};
+         std::uint32_t object{kNone};  // FrameRecord::objects, for a lit group
+         std::uint32_t skinned{kNone}; // FrameRecord::skinned: the vertices of a group of skinned draws
++        std::uint32_t kept{kNone};    // FrameRecord::kept: the vertices of a group of effects
+         bool raw{};                   // drawn from the guest's vertex bytes at vertex_base (first instance)
+         std::uint32_t raw_block{kNone}; // FrameRecord::raws: its format and bones
+         std::uint8_t split_view{};    // interpolation::DrawSummary::split_view
++        ScreenSource source{};        // the render target it samples, if any
++        bool fill{};                  // a plain 2D fill, without a texture
++        bool blended{};               // it adds to what is there
+     };
+     struct FrameRecord {
+         std::vector<interpolation::DrawSummary> summaries;
+         std::vector<std::uint32_t> group_of;  // for each summary, its group
+         std::vector<ReplayGroup> groups;
+         std::vector<GpuVertex> skinned;       // skinned draws' vertices
++        std::vector<GpuVertex> kept;          // effects' vertices (interpolation::keeps_vertices)
+         std::vector<ObjectBlock> objects;
+         std::uint32_t object_offset{kNone};   // where objects.back() lies
+         std::vector<RawBlock> raws;           // raw blocks of raw groups, for blending their bones
+@@ -2096,6 +2111,7 @@ struct VulkanRenderer::Impl {
+             group_of.clear();
+             groups.clear();
+             skinned.clear();
++            kept.clear();
+             objects.clear();
+             raws.clear();
+             raw_offset = kNone;
+@@ -2131,6 +2147,7 @@ struct VulkanRenderer::Impl {
+         std::uint32_t rejected{};        // pairs given up: moved too far on their own
+         std::uint32_t rejected_shared{}; // of those, with other draws of the same mesh
+         std::uint32_t reordered{};       // pairs taken out of drawing order: the nearest instance
++        std::uint32_t written{};         // pieces of effects paired by their vertices
+         float max_own_motion{};
+         std::chrono::steady_clock::duration blend_time{};  // CPU time of blended presents
+         std::chrono::steady_clock::duration plain_time{};  // CPU time of the other presents
+@@ -2165,6 +2182,30 @@ struct VulkanRenderer::Impl {
+     bool older_picture_valid{};
+     bool newer_picture_valid{};
+     std::array<Target, 2> blend_targets{};
++    // The draw being recorded samples this target (ReplayGroup::source).
++    ScreenSource screen_source{};
++    // The scratch buffers a replay draws again, by guest address, for the
++    // copies of the screen made in them (plan_screen_copies()). Each present
++    // draws them from scratch, so the two slots share them.
++    std::map<std::uint32_t, Target> replay_targets;
++    // The draw that starts a copy: the draw that reads it when it is done,
++    // whose texture has what the older frame's scratch buffer held.
++    std::map<std::size_t, std::size_t> screen_seeds;
++    std::vector<std::uint8_t> screen_copies;  // for each group of the older frame
++    void plan_screen_copies(const FrameRecord &frame);
++    bool make_target_copy(Target &target);
++    // `area` alone, once the copy holds a picture.
++    void copy_target(VkCommandBuffer commands, Target &target, const VkRect2D &area);
++    // What of each of replay_targets the replay draws, by guest address.
++    std::map<std::uint32_t, VkRect2D> screen_copy_areas;
++    // The screen-sized quads that make a target's alpha from its stencil.
++    struct StencilPass {
++        PipelineKey key{};
++        std::uint32_t color{};
++    };
++    static std::vector<StencilPass> stencil_to_alpha(std::uint32_t format);
++    [[nodiscard]] std::optional<VkDeviceSize> quad_vertices(std::uint32_t color) const;
++    [[nodiscard]] PushConstants quad_push(const std::array<float, 4> &texture_params) const;
+     // The presents between flips alternate between two command buffers, each
+     // with its fence, its scratch area of the vertex buffer and its pair of
+     // GPU timestamps.
+@@ -2335,7 +2376,10 @@ struct VulkanRenderer::Impl {
+     [[nodiscard]] bool interpolation_wanted() const;
+     [[nodiscard]] double wanted_rate() const;
+     void finish_interpolated_frame(VkImage source, std::uint32_t displayed, std::int64_t moment_us);
+-    void record_draw_for_replay(const DrawCall &call, bool lit, std::uint32_t skinned, const DrawState &state,
++    // `skinned`, `kept`: where the draw's vertices start in FrameRecord's
++    // copies of those names, or kNone.
++    void record_draw_for_replay(const DrawCall &call, bool lit, std::uint32_t skinned, std::uint32_t kept,
++                                const DrawState &state,
+                                 VkDeviceSize vertex_start, VkBuffer indices, VkDeviceSize index_start,
+                                 std::uint32_t count, std::uint32_t vertex_count, bool joined, bool raw = false);
+     // `idle`: the kernel is waiting for real time, so the present costs the
+@@ -3284,6 +3328,7 @@ bool VulkanRenderer::initialize(const RendererConfig &config, std::string &error
+     if (portablekit::env("INTERPOLATION_ORDER_PAIRS") != nullptr) impl.cut_thresholds.nearest_instances = false;
+     if (portablekit::env("INTERPOLATION_NO_INSTANCE_POSES") != nullptr) impl.cut_thresholds.instance_poses = false;
+     if (portablekit::env("INTERPOLATION_NO_SPRITE_POOLS") != nullptr) impl.cut_thresholds.sprite_pools = false;
++    if (portablekit::env("INTERPOLATION_NO_WRITTEN_VERTICES") != nullptr) impl.cut_thresholds.written_vertices = false;
+     impl.frame_rate = player.frame_rate;
+     impl.governor.set_automatic(player.frame_rate_auto);
+     const std::uint32_t window_scale = std::clamp<std::uint32_t>(player.window_scale, 1u, settings::kMaxWindowScale);
+@@ -6951,10 +6996,8 @@ VulkanRenderer::Impl::FramebufferTexture VulkanRenderer::Impl::find_framebuffer_
+     return found;
+ }
+ 
+-// A sampled copy of the target, brought up to date with its latest draw. The
+-// copy is recorded between render passes, so the pass in progress ends here.
+-VkDescriptorSet VulkanRenderer::Impl::framebuffer_descriptor(Target &target, bool opaque) {
+-    const perf::SplitScope split(perf::Split::Texture);
++// The image a target is copied into for sampling, made once.
++bool VulkanRenderer::Impl::make_target_copy(Target &target) {
+     if (target.copy == VK_NULL_HANDLE) {
+         std::string error;
+         if (!create_image(target_extent.width, target_extent.height, VK_FORMAT_R8G8B8A8_UNORM,
+@@ -6962,7 +7005,7 @@ VkDescriptorSet VulkanRenderer::Impl::framebuffer_descriptor(Target &target, boo
+                           target.copy_memory, target.copy_view, VK_IMAGE_ASPECT_COLOR_BIT, error,
+                           kTargetMemoryPriority)) {
+             std::cout << "[render] cannot sample a render target: " << error << "\n";
+-            return VK_NULL_HANDLE;
++            return false;
+         }
+         // A 5650 texture has no alpha: the GE reads it as opaque, whatever the
+         // target's alpha channel holds.
+@@ -6973,7 +7016,7 @@ VkDescriptorSet VulkanRenderer::Impl::framebuffer_descriptor(Target &target, boo
+         view_info.components.a = VK_COMPONENT_SWIZZLE_ONE;
+         view_info.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0u, 1u, 0u, 1u};
+         if (vkCreateImageView(device, &view_info, nullptr, &target.copy_opaque_view) != VK_SUCCESS)
+-            return VK_NULL_HANDLE;
++            return false;
+         for (std::size_t i = 0; i < target.copy_descriptors.size(); ++i) {
+             VkDescriptorSetAllocateInfo descriptor_info{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+             descriptor_info.descriptorPool = descriptor_pool;
+@@ -6981,7 +7024,7 @@ VkDescriptorSet VulkanRenderer::Impl::framebuffer_descriptor(Target &target, boo
+             descriptor_info.pSetLayouts = &descriptor_layout;
+             if (vkAllocateDescriptorSets(device, &descriptor_info, &target.copy_descriptors[i]) != VK_SUCCESS) {
+                 target.copy_descriptors[i] = VK_NULL_HANDLE;
+-                return VK_NULL_HANDLE;
++                return false;
+             }
+             VkDescriptorImageInfo image_info{framebuffer_sampler(), i == 0u ? target.copy_view : target.copy_opaque_view,
+                                              VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+@@ -6994,27 +7037,42 @@ VkDescriptorSet VulkanRenderer::Impl::framebuffer_descriptor(Target &target, boo
+         }
+         target.copy_valid = false;
+     }
++    return true;
++}
++
++// Copies the target as drawn so far, between render passes.
++void VulkanRenderer::Impl::copy_target(VkCommandBuffer commands, Target &target, const VkRect2D &area) {
++    transition(commands, target.color, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
++               VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
++    transition(commands, target.copy,
++               target.copy_valid ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED,
++               VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
++    VkImageCopy region{};
++    region.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0u, 0u, 1u};
++    region.dstSubresource = region.srcSubresource;
++    const VkRect2D taken = target.copy_valid ? area : VkRect2D{{0, 0}, target_extent};
++    region.srcOffset = region.dstOffset = {taken.offset.x, taken.offset.y, 0};
++    region.extent = {taken.extent.width, taken.extent.height, 1u};
++    vkCmdCopyImage(commands, target.color, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, target.copy,
++                   VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1u, &region);
++    perf::count_target_copy();
++    transition(commands, target.copy, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
++               VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
++    transition(commands, target.color, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
++               VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
++    target.copy_serial = target.draw_serial;
++    target.copy_valid = true;
++}
++
++// A sampled copy of the target, brought up to date with its latest draw. The
++// copy is recorded between render passes, so the pass in progress ends here.
++VkDescriptorSet VulkanRenderer::Impl::framebuffer_descriptor(Target &target, bool opaque) {
++    const perf::SplitScope split(perf::Split::Texture);
++    if (!make_target_copy(target)) return VK_NULL_HANDLE;
+     if (!target.copy_valid || target.copy_serial != target.draw_serial) {
+         bring_alpha_up_to_date(target);
+         end_pass();
+-        transition(command_buffer, target.color, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+-                   VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+-        transition(command_buffer, target.copy,
+-                   target.copy_valid ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED,
+-                   VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+-        VkImageCopy region{};
+-        region.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0u, 0u, 1u};
+-        region.dstSubresource = region.srcSubresource;
+-        region.extent = {target_extent.width, target_extent.height, 1u};
+-        vkCmdCopyImage(command_buffer, target.color, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, target.copy,
+-                       VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1u, &region);
+-        perf::count_target_copy();
+-        transition(command_buffer, target.copy, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+-                   VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+-        transition(command_buffer, target.color, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+-                   VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+-        target.copy_serial = target.draw_serial;
+-        target.copy_valid = true;
++        copy_target(command_buffer, target, {{0, 0}, target_extent});
+     }
+     return target.copy_descriptors[opaque ? 1u : 0u];
+ }
+@@ -7677,21 +7735,29 @@ VkDescriptorSet VulkanRenderer::Impl::palette_view(const GuestMemory &memory, co
+     return use(view);
+ }
+ 
+-bool VulkanRenderer::Impl::draw_screen_quad(const PipelineKey &key, VkDescriptorSet texture, std::uint32_t color,
+-                                            const std::array<float, 4> &texture_params) {
+-    const VkPipeline pipeline = pipeline_for(key);
+-    if (pipeline == VK_NULL_HANDLE || !pass_active || quad_buffer == VK_NULL_HANDLE) return false;
++// Where the screen quad of this vertex colour lies in quad_buffer.
++std::optional<VkDeviceSize> VulkanRenderer::Impl::quad_vertices(std::uint32_t color) const {
+     const auto found = std::find(quad_colors.begin(), quad_colors.end(), color);
+-    if (found == quad_colors.end()) return false;
+-    constexpr std::uint32_t kCorners = 6u;
+-    const VkDeviceSize start =
+-        static_cast<VkDeviceSize>(found - quad_colors.begin()) * kCorners * sizeof(GpuVertex);
++    if (found == quad_colors.end() || quad_buffer == VK_NULL_HANDLE) return std::nullopt;
++    return static_cast<VkDeviceSize>(found - quad_colors.begin()) * kQuadCorners * sizeof(GpuVertex);
++}
++
++PushConstants VulkanRenderer::Impl::quad_push(const std::array<float, 4> &texture_params) const {
+     const auto width = static_cast<float>(kPspWidth);
+     const auto height = static_cast<float>(kPspHeight);
+     PushConstants push{};
+     push.viewport = {width, height, 1.0f, 0.0f};
+     push.texture_params = texture_params;
+     push.uv_transform = {1.0f / width, 1.0f / height, 0.0f, 0.0f};
++    return push;
++}
++
++bool VulkanRenderer::Impl::draw_screen_quad(const PipelineKey &key, VkDescriptorSet texture, std::uint32_t color,
++                                            const std::array<float, 4> &texture_params) {
++    const VkPipeline pipeline = pipeline_for(key);
++    if (pipeline == VK_NULL_HANDLE || !pass_active || quad_buffer == VK_NULL_HANDLE) return false;
++    const std::optional<VkDeviceSize> start = quad_vertices(color);
++    if (!start) return false;
+     const DrawState state{pipeline,
+                           texture,
+                           {environment_offset, object_offset, raw_offset},
+@@ -7699,31 +7765,25 @@ bool VulkanRenderer::Impl::draw_screen_quad(const PipelineKey &key, VkDescriptor
+                                      static_cast<float>(target_extent.height), 0.0f, 1.0f},
+                           VkRect2D{{0, 0}, target_extent},
+                           {1.0f, 1.0f, 1.0f, 1.0f},
+-                          push};
++                          quad_push(texture_params)};
+     flush_group();
+     record_state(state);
+-    vkCmdBindVertexBuffers(command_buffer, 0u, 1u, &quad_buffer, &start);
+-    vkCmdDraw(command_buffer, kCorners, 1u, 0u, 0u);
++    vkCmdBindVertexBuffers(command_buffer, 0u, 1u, &quad_buffer, &*start);
++    vkCmdDraw(command_buffer, kQuadCorners, 1u, 0u, 0u);
+     perf::count_recorded_draws(1u);
+     return true;
+ }
+ 
+-// The alpha byte becomes the stored stencil over 255: cleared, then each
+-// stencil bit plane adds its weight where the stencil has that bit, through
+-// the stencil test (an equal test on the one bit) and additive alpha.
+-void VulkanRenderer::Impl::copy_stencil_to_alpha(Target &target) {
+-    target.stencil_sync = Target::StencilSync::Same;
+-    const std::vector<StencilPlane> planes = stencil_planes(target.format);
+-    if (planes.empty()) return;
+-    static const bool trace = portablekit::env("TRACE_STENCIL") != nullptr;
+-    if (trace)
+-        std::cout << "[stencil] frame " << frames << " alpha of 0x" << std::hex << target.address << std::dec
+-                  << " from the stencil (format " << target.format << ")\n";
+-    PipelineKey clear{};
+-    clear.color_mask = VK_COLOR_COMPONENT_A_BIT;
+-    clear.alpha_test = false;
+-    if (!draw_screen_quad(clear, white_texture.descriptor, 0u, {0.0f, 0.0f, 0.0f, 0.0f})) return;
+-    for (const StencilPlane &plane : planes) {
++// The alpha cleared, then each bit the stencil holds added with its weight.
++std::vector<VulkanRenderer::Impl::StencilPass> VulkanRenderer::Impl::stencil_to_alpha(std::uint32_t format) {
++    std::vector<StencilPass> passes;
++    for (const StencilPlane &plane : stencil_planes(format)) {
++        if (passes.empty()) {
++            StencilPass clear{};
++            clear.key.color_mask = VK_COLOR_COMPONENT_A_BIT;
++            clear.key.alpha_test = false;
++            passes.push_back(clear);
++        }
+         PipelineKey key{};
+         key.color_mask = VK_COLOR_COMPONENT_A_BIT;
+         key.alpha_test = false;
+@@ -7735,8 +7795,24 @@ void VulkanRenderer::Impl::copy_stencil_to_alpha(Target &target) {
+         key.stencil_function = 2u;  // equal
+         key.stencil_reference = plane.bit;
+         key.stencil_compare_mask = plane.bit;
+-        draw_screen_quad(key, white_texture.descriptor, plane.weight << 24u, {0.0f, 0.0f, 0.0f, 0.0f});
++        passes.push_back({key, plane.weight << 24u});
+     }
++    return passes;
++}
++
++// The alpha byte becomes the stored stencil over 255: cleared, then each
++// stencil bit plane adds its weight where the stencil has that bit, through
++// the stencil test (an equal test on the one bit) and additive alpha.
++void VulkanRenderer::Impl::copy_stencil_to_alpha(Target &target) {
++    target.stencil_sync = Target::StencilSync::Same;
++    const std::vector<StencilPass> passes = stencil_to_alpha(target.format);
++    if (passes.empty()) return;
++    static const bool trace = portablekit::env("TRACE_STENCIL") != nullptr;
++    if (trace)
++        std::cout << "[stencil] frame " << frames << " alpha of 0x" << std::hex << target.address << std::dec
++                  << " from the stencil (format " << target.format << ")\n";
++    for (const StencilPass &pass : passes)
++        if (!draw_screen_quad(pass.key, white_texture.descriptor, pass.color, {0.0f, 0.0f, 0.0f, 0.0f})) return;
+     perf::count_stencil_copy();
+ }
+ 
+@@ -10294,6 +10370,13 @@ void VulkanRenderer::submit(const DrawCall &call, const GuestMemory &memory) {
+     const bool skinned = impl.interpolating && !raw && !call.through && ((call.vertex_type >> 9u) & 3u) != 0u;
+     const std::uint32_t skinned_first =
+         skinned ? static_cast<std::uint32_t>(impl.recording_frame.skinned.size()) : Impl::kNone;
++    // So does an effect, which the game may write out anew each frame
++    // (CutThresholds::written_vertices).
++    const bool kept = impl.interpolating && impl.recording_frame.recorded && !raw &&
++                      impl.cut_thresholds.written_vertices && interpolation::keeps_vertices(call) &&
++                      draw_vertices == &call.vertices;
++    const std::uint32_t kept_first =
++        kept ? static_cast<std::uint32_t>(impl.recording_frame.kept.size()) : Impl::kNone;
+     VkDeviceSize vertex_start = impl.vertex_offset;
+     VkDeviceSize index_start = 0u;
+     VkDeviceSize draw_end = 0u;
+@@ -10346,6 +10429,7 @@ void VulkanRenderer::submit(const DrawCall &call, const GuestMemory &memory) {
+             std::memcpy(out, &converted, sizeof(GpuVertex));
+             out += sizeof(GpuVertex);
+             if (skinned) impl.recording_frame.skinned.push_back(converted);
++            if (kept) impl.recording_frame.kept.push_back(converted);
+         }
+         if (!merge)
+             std::memcpy(static_cast<std::uint8_t *>(impl.vertex_mapped) + index_start, impl.direct_indices.data(),
+@@ -10364,6 +10448,9 @@ void VulkanRenderer::submit(const DrawCall &call, const GuestMemory &memory) {
+         if (skinned)
+             impl.recording_frame.skinned.insert(impl.recording_frame.skinned.end(), impl.scratch.begin(),
+                                                 impl.scratch.end());
++        if (kept)
++            impl.recording_frame.kept.insert(impl.recording_frame.kept.end(), impl.scratch.begin(),
++                                             impl.scratch.end());
+     }
+     const auto drawn_vertices = static_cast<std::uint32_t>(direct ? vertex_total : impl.scratch.size());
+ 
+@@ -10513,6 +10600,7 @@ void VulkanRenderer::submit(const DrawCall &call, const GuestMemory &memory) {
+     if (trace_fb && call.texture.enabled && !call.clear_mode) impl.trace_framebuffer_texture(call);
+ 
+     VkDescriptorSet texture_descriptor = impl.white_texture.descriptor;
++    impl.screen_source = {};
+     if (text_descriptor != VK_NULL_HANDLE) {
+         // The glyphs' coordinates are texels of the atlas page, and each
+         // keeps to its own rectangle there (set_uv_rect).
+@@ -10544,6 +10632,11 @@ void VulkanRenderer::submit(const DrawCall &call, const GuestMemory &memory) {
+             // samples a snapshot (Target::Snapshot); <prefix>_NO_FB_SNAPSHOTS
+             // samples the target's one copy, as before.
+             static const bool no_snapshots = portablekit::env("NO_FB_SNAPSHOTS") != nullptr;
++            if (source.target != nullptr) {
++                impl.screen_source.stencil_newer =
++                    source.target->stencil_sync == Impl::Target::StencilSync::StencilNewer;
++                impl.screen_source.format = source.target->format;
++            }
+             if (source.target != nullptr && impl.interpolating && !no_snapshots &&
+                 impl.shows(call.target.color_address))
+                 copy = impl.framebuffer_snapshot(*source.target, opaque, source.x, source.y, call.texture.width,
+@@ -10566,6 +10659,15 @@ void VulkanRenderer::submit(const DrawCall &call, const GuestMemory &memory) {
+             push.uv_transform = {uv[0] * width * mapping[0], uv[1] * height * mapping[1],
+                                  (uv[2] * width + first_x) * mapping[0] + mapping[2],
+                                  (uv[3] * height + static_cast<float>(source.y)) * mapping[1] + mapping[3]};
++            if (source.target != nullptr && source.texels_per_pixel == 0u) {
++                constexpr float across = 1.0f / static_cast<float>(kPspWidth);
++                constexpr float down = 1.0f / static_cast<float>(kPspHeight);
++                impl.screen_source.address = source.target->address;
++                impl.screen_source.opaque = opaque;
++                impl.screen_source.uv_transform = {uv[0] * width * across, uv[1] * height * down,
++                                                   (uv[2] * width + static_cast<float>(source.x)) * across,
++                                                   (uv[3] * height + static_cast<float>(source.y)) * down};
++            }
+         } else {
+             texture_descriptor = impl.texture_descriptor(memory, call);
+         }
+@@ -10818,7 +10920,7 @@ void VulkanRenderer::submit(const DrawCall &call, const GuestMemory &memory) {
+                 vkCmdDraw(impl.command_buffer, draw_count, 1u, 0u, 0u);
+             }
+             perf::count_recorded_draws(1u);
+-            impl.record_draw_for_replay(call, needs_object, skinned_first, state, vertex_start, VK_NULL_HANDLE, 0u,
++            impl.record_draw_for_replay(call, needs_object, skinned_first, kept_first, state, vertex_start, VK_NULL_HANDLE, 0u,
+                                         draw_count, drawn_vertices, false);
+         } else {
+             Impl::DrawGroup &group = impl.group;
+@@ -10830,7 +10932,8 @@ void VulkanRenderer::submit(const DrawCall &call, const GuestMemory &memory) {
+             // Recorded for drawing again, skinned draws join only skinned
+             // ones: their vertices are kept on the CPU too, one after another
+             // like the group's, so blended ones can replace the group's.
+-            if (join && impl.interpolating && skinned != impl.group_skinned) join = false;
++            // The same goes for the effects whose vertices are kept.
++            if (join && impl.interpolating && (skinned != impl.group_skinned || kept != impl.group_kept)) join = false;
+             if (join) {
+                 rebase = static_cast<std::uint32_t>((vertex_start - group.vertex_base) /
+                                                     (raw ? call.raw_stride : sizeof(GpuVertex)));
+@@ -10844,8 +10947,9 @@ void VulkanRenderer::submit(const DrawCall &call, const GuestMemory &memory) {
+                 group = Impl::DrawGroup{true, vertex_start, vertex_start, impl.index_offset, 0u, 0u, raw, call.raw_stride};
+                 rebase = 0u;
+                 impl.group_skinned = skinned;
++                impl.group_kept = kept;
+             }
+-            impl.record_draw_for_replay(call, needs_object, skinned_first, state, vertex_start, impl.index_buffer,
++            impl.record_draw_for_replay(call, needs_object, skinned_first, kept_first, state, vertex_start, impl.index_buffer,
+                                         group.index_base, draw_count, vertex_count, join, raw);
+             auto *indices = reinterpret_cast<std::uint8_t *>(impl.index_mapped) + impl.index_offset;
+             if (rebase == 0u) {
+@@ -10896,7 +11000,7 @@ void VulkanRenderer::submit(const DrawCall &call, const GuestMemory &memory) {
+     if (impl.interpolating) {
+         const Impl::DrawState state{pipeline, texture_descriptor, lighting_offsets, vk_viewport, vk_scissor,
+                                     blend_constants, push};
+-        impl.record_draw_for_replay(call, needs_object, skinned_first, state, vertex_start,
++        impl.record_draw_for_replay(call, needs_object, skinned_first, kept_first, state, vertex_start,
+                                     direct ? impl.vertex_buffer : VK_NULL_HANDLE, index_start, draw_count,
+                                     drawn_vertices, false, raw);
+     }
+@@ -11327,6 +11431,7 @@ bool VulkanRenderer::Impl::interpolation_wanted() const {
+ // Keeps what drawing a draw again needs: a new group for a draw call the
+ // frame recorded, or one more draw in the group it joined.
+ void VulkanRenderer::Impl::record_draw_for_replay(const DrawCall &call, bool lit, std::uint32_t skinned,
++                                                  std::uint32_t kept,
+                                                   const DrawState &state, VkDeviceSize vertex_start,
+                                                   VkBuffer indices, VkDeviceSize index_start, std::uint32_t count,
+                                                   std::uint32_t vertex_count, bool joined, bool raw) {
+@@ -11340,6 +11445,7 @@ void VulkanRenderer::Impl::record_draw_for_replay(const DrawCall &call, bool lit
+         // up after its vertices were copied breaks that, and the group is
+         // then drawn with its own vertices.
+         if (last.skinned != kNone && skinned != last.skinned + last.vertex_count) last.skinned = kNone;
++        if (last.kept != kNone && kept != last.kept + last.vertex_count) last.kept = kNone;
+         last.count += count;
+         last.vertex_count += vertex_count;
+     } else {
+@@ -11360,6 +11466,10 @@ void VulkanRenderer::Impl::record_draw_for_replay(const DrawCall &call, bool lit
+             added.object = static_cast<std::uint32_t>(frame.objects.size() - 1u);
+         }
+         added.skinned = skinned;
++        added.kept = kept;
++        added.source = screen_source;
++        added.fill = call.through && !call.texture.enabled;
++        added.blended = call.blend.enabled;
+         added.raw = raw;
+         added.split_view = frame.split_view;
+         if (raw && ((call.vertex_type >> 9u) & 3u) != 0u) {
+@@ -11375,6 +11485,10 @@ void VulkanRenderer::Impl::record_draw_for_replay(const DrawCall &call, bool lit
+     ++frame.groups.back().draws;
+     frame.summaries.push_back(interpolation::summarize(call));
+     frame.summaries.back().split_view = frame.split_view;
++    if (kept != kNone) {
++        frame.summaries.back().kept_first = kept;
++        frame.summaries.back().kept_count = vertex_count;
++    }
+     frame.group_of.push_back(static_cast<std::uint32_t>(frame.groups.size() - 1u));
+ }
+ 
+@@ -11416,7 +11530,8 @@ void VulkanRenderer::Impl::finish_interpolated_frame(VkImage source, std::uint32
+     if (!take_picture(source)) return;
+ 
+     if (older_frame.valid && older_frame.recorded && newer_frame.recorded) {
+-        matching = matcher.match(older_frame.summaries, newer_frame.summaries, cut_thresholds);
++        matching = matcher.match(older_frame.summaries, newer_frame.summaries, cut_thresholds, older_frame.kept,
++                                 newer_frame.kept);
+         // A split screen starting or ending: the halves do not blend into
+         // one picture.
+         if (matching.cut == nullptr && older_frame.split != newer_frame.split) {
+@@ -11440,6 +11555,7 @@ void VulkanRenderer::Impl::finish_interpolated_frame(VkImage source, std::uint32
+     stats.rejected += matching.rejected;
+     stats.rejected_shared += matching.rejected_shared;
+     stats.reordered += matching.reordered;
++    stats.written += matching.written;
+     stats.max_own_motion = std::max(stats.max_own_motion, matching.max_own_motion);
+     if (matching.camera_found) {
+         stats.max_camera_angle = std::max(stats.max_camera_angle, matching.camera_angle_degrees);
+@@ -11693,6 +11809,116 @@ void VulkanRenderer::Impl::finish_between(const pacing::PresentClock::Present &p
+     perf::count_present();
+ }
+ 
++// Which of a frame's draws a replay draws from its own picture: a bloom
++// shrinks the screen into a scratch buffer and stretches that back over it.
++// With the older frame's scratch buffer (its snapshot) an in-between frame
++// showed what had moved twice, once where it is and once, faintly, where the
++// older frame had it, and no real frame does. Marked are the draws that copy
++// the screen into a scratch buffer this frame, the plain fills under them
++// (the bloom's puts in the alpha its layers are tested by), those that go on
++// from such a copy, and those that bring it back to the screen. A scratch
++// buffer that something else is drawn into (a shadow's shape) is a copy no
++// more, and one that is only read next frame is not drawn again.
++// <prefix>_INTERPOLATION_NO_SCREEN_COPIES marks none.
++void VulkanRenderer::Impl::plan_screen_copies(const FrameRecord &frame) {
++    screen_copies.assign(frame.groups.size(), 0u);
++    static const bool off = portablekit::env("INTERPOLATION_NO_SCREEN_COPIES") != nullptr;
++    // A split frame's views are drawn into one half each.
++    if (off || frame.split) return;
++    screen_seeds.clear();
++    std::vector<std::uint32_t> copies;
++    const auto has = [&](std::uint32_t address) {
++        return std::find(copies.begin(), copies.end(), address) != copies.end();
++    };
++    // The first of the fills drawn into a scratch buffer since anything else
++    // was: a copy made over them needs them.
++    std::map<std::uint32_t, std::size_t> fills;
++    // Where the copy a scratch buffer holds started, until something reads it.
++    std::map<std::uint32_t, std::size_t> starts;
++    bool any = false;
++    for (std::size_t i = 0; i < frame.groups.size(); ++i) {
++        const ReplayGroup &group = frame.groups[i];
++        const std::uint32_t from = group.source.address;
++        const bool copied = from != 0u && (from == frame.displayed || has(from));
++        if (const auto start = starts.find(from); copied && start != starts.end()) {
++            screen_seeds.emplace(start->second, i);
++            starts.erase(start);
++        }
++        // Read already, and made anew: another copy.
++        if (group.target != frame.displayed && has(group.target) && !group.blended &&
++            (group.fill || (copied && from == frame.displayed)) && !starts.contains(group.target))
++            starts.emplace(group.target, i);
++        if (group.target == frame.displayed) {
++            screen_copies[i] = copied ? 1u : 0u;
++            any = any || copied;
++        } else if (copied) {
++            screen_copies[i] = 1u;
++            if (has(group.target)) continue;
++            copies.push_back(group.target);
++            const auto under = fills.find(group.target);
++            starts[group.target] = under != fills.end() ? under->second : i;
++            if (under != fills.end())
++                for (std::size_t j = under->second; j < i; ++j)
++                    if (frame.groups[j].target == group.target) screen_copies[j] = 1u;
++        } else if (group.fill) {
++            if (has(group.target)) screen_copies[i] = 1u;
++            else fills.try_emplace(group.target, i);
++        } else {
++            fills.erase(group.target);
++            starts.erase(group.target);
++            copies.erase(std::remove(copies.begin(), copies.end(), group.target), copies.end());
++        }
++    }
++    if (!any) {
++        std::fill(screen_copies.begin(), screen_copies.end(), std::uint8_t{0});
++        return;
++    }
++    // Back from the end: a copy nothing reads afterwards is left out.
++    copies.clear();
++    screen_copy_areas.clear();
++    for (std::size_t i = frame.groups.size(); i-- > 0u;) {
++        if (screen_copies[i] == 0u) continue;
++        const ReplayGroup &group = frame.groups[i];
++        if (group.target != frame.displayed && !has(group.target)) {
++            screen_copies[i] = 0u;
++            continue;
++        }
++        const std::uint32_t from = group.source.address;
++        if (from != 0u && from != frame.displayed && !has(from)) copies.push_back(from);
++        if (group.target == frame.displayed) continue;
++        // With two PSP pixels more, which filtering reads at its edges.
++        const VkRect2D &drawn = group.state.scissor;
++        const auto width = static_cast<std::int32_t>(target_extent.width);
++        const auto height = static_cast<std::int32_t>(target_extent.height);
++        const std::int32_t more_x = 2 * width / static_cast<std::int32_t>(kPspWidth) + 1;
++        const std::int32_t more_y = 2 * height / static_cast<std::int32_t>(kPspHeight) + 1;
++        std::int32_t left = std::max(drawn.offset.x - more_x, 0);
++        std::int32_t top = std::max(drawn.offset.y - more_y, 0);
++        std::int32_t right = std::min(drawn.offset.x + static_cast<std::int32_t>(drawn.extent.width) + more_x, width);
++        std::int32_t bottom =
++            std::min(drawn.offset.y + static_cast<std::int32_t>(drawn.extent.height) + more_y, height);
++        VkRect2D &all = screen_copy_areas[group.target];
++        if (all.extent.width != 0u) {
++            left = std::min(left, all.offset.x);
++            top = std::min(top, all.offset.y);
++            right = std::max(right, all.offset.x + static_cast<std::int32_t>(all.extent.width));
++            bottom = std::max(bottom, all.offset.y + static_cast<std::int32_t>(all.extent.height));
++        }
++        all = {{left, top}, {static_cast<std::uint32_t>(right - left), static_cast<std::uint32_t>(bottom - top)}};
++    }
++    std::string error;
++    if (!make_target_copy(blend_targets[0]) || !make_target_copy(blend_targets[1]))
++        std::fill(screen_copies.begin(), screen_copies.end(), std::uint8_t{0});
++    for (const std::uint32_t address : copies) {
++        Target &target = replay_targets[address];
++        if ((target.color == VK_NULL_HANDLE && !create_target(target, error)) || !make_target_copy(target)) {
++            std::fill(screen_copies.begin(), screen_copies.end(), std::uint8_t{0});
++            return;
++        }
++        target.address = address;
++    }
++}
++
+ // Draws the older frame into the slot's blend target with every matched
+ // draw's transforms blended a fraction `t` towards the newer frame's. Draws
+ // without a partner in the newer frame, and those never blended (2D, the
+@@ -11705,12 +11931,23 @@ void VulkanRenderer::Impl::replay(VkCommandBuffer commands, std::uint32_t slot,
+     const FrameRecord &newer = newer_frame;
+     Target &target = blend_targets[slot];
+     initialize_layouts(commands, target);
+-    VkRenderPassBeginInfo pass{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
+-    pass.renderPass = render_pass;
+-    pass.framebuffer = target.framebuffer;
+-    pass.renderArea = {{0, 0}, target_extent};
+-    vkCmdBeginRenderPass(commands, &pass, VK_SUBPASS_CONTENTS_INLINE);
+-    perf::count_render_pass();
++    // The target drawn into: the picture, or a scratch buffer a copy of it is
++    // made in (plan_screen_copies()).
++    Target *into = nullptr;
++    const auto enter = [&](Target &next) {
++        if (into == &next) return;
++        if (into != nullptr) vkCmdEndRenderPass(commands);
++        VkRenderPassBeginInfo pass{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
++        pass.renderPass = render_pass;
++        pass.framebuffer = next.framebuffer;
++        pass.renderArea = {{0, 0}, target_extent};
++        vkCmdBeginRenderPass(commands, &pass, VK_SUBPASS_CONTENTS_INLINE);
++        perf::count_render_pass();
++        into = &next;
++    };
++    plan_screen_copies(older);
++    std::vector<const Target *> started;  // scratch buffers cleared for this replay
++    enter(target);
+     // The game clears its framebuffer itself; start from a known state for
+     // any part it does not.
+     std::array<VkClearAttachment, 2> clears{};
+@@ -11731,6 +11968,39 @@ void VulkanRenderer::Impl::replay(VkCommandBuffer commands, std::uint32_t slot,
+     // What the command buffer has, so that unchanged state is not set again.
+     DrawState set{};
+     bool known = false;
++    const auto apply = [&](const DrawState &state) {
++        if (!known || std::memcmp(&state.viewport, &set.viewport, sizeof(VkViewport)) != 0)
++            vkCmdSetViewport(commands, 0u, 1u, &state.viewport);
++        if (!known || state.blend != set.blend) vkCmdSetBlendConstants(commands, state.blend.data());
++        if (!known || std::memcmp(&state.scissor, &set.scissor, sizeof(VkRect2D)) != 0)
++            vkCmdSetScissor(commands, 0u, 1u, &state.scissor);
++        if (!known || state.pipeline != set.pipeline)
++            vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, state.pipeline);
++        if (!known || state.texture != set.texture)
++            vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_layout, 0u, 1u,
++                                    &state.texture, 0u, nullptr);
++        if (!known || state.lighting != set.lighting)
++            vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_layout, 1u, 1u,
++                                    &lighting_descriptor, static_cast<std::uint32_t>(state.lighting.size()),
++                                    state.lighting.data());
++        if (!known || std::memcmp(&state.push, &set.push, sizeof(PushConstants)) != 0)
++            vkCmdPushConstants(commands, pipeline_layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
++                               0u, sizeof(PushConstants), &state.push);
++        set = state;
++        known = true;
++    };
++    const auto quad = [&](const PipelineKey &key, VkDescriptorSet texture, std::uint32_t color,
++                          const PushConstants &push, const DrawState &beside, const VkRect2D &area) {
++        const VkPipeline pipeline = pipeline_for(key);
++        const std::optional<VkDeviceSize> start = quad_vertices(color);
++        if (pipeline == VK_NULL_HANDLE || !start) return;
++        apply(DrawState{pipeline, texture, beside.lighting,
++                        VkViewport{0.0f, 0.0f, static_cast<float>(target_extent.width),
++                                   static_cast<float>(target_extent.height), 0.0f, 1.0f},
++                        area, {1.0f, 1.0f, 1.0f, 1.0f}, push});
++        vkCmdBindVertexBuffers(commands, 0u, 1u, &quad_buffer, &*start);
++        vkCmdDraw(commands, kQuadCorners, 1u, 0u, 0u);
++    };
+     // Blended transforms are computed once while the matrices they come from
+     // repeat: the view and projection usually stay the same for the whole
+     // frame, and consecutive groups often share a world matrix.
+@@ -11778,7 +12048,8 @@ void VulkanRenderer::Impl::replay(VkCommandBuffer commands, std::uint32_t slot,
+ 
+     replay_regions = 0u;
+     for (const ReplayGroup &drawn : older.groups) {
+-        if (drawn.target != older.displayed) continue;
++        const bool screen_copy = screen_copies[static_cast<std::size_t>(&drawn - older.groups.data())] != 0u;
++        if (drawn.target != older.displayed && !screen_copy) continue;
+         // The regions this replay reads, for present_regions.
+         if (drawn.vertex_base < static_cast<VkDeviceSize>(kFrameRegions) * kVertexBufferBytes)
+             replay_regions |= 1u << static_cast<std::uint32_t>(drawn.vertex_base / kVertexBufferBytes);
+@@ -11940,25 +12211,78 @@ void VulkanRenderer::Impl::replay(VkCommandBuffer commands, std::uint32_t slot,
+             }
+         }
+ 
+-        if (!known || std::memcmp(&state.viewport, &set.viewport, sizeof(VkViewport)) != 0)
+-            vkCmdSetViewport(commands, 0u, 1u, &state.viewport);
+-        if (!known || state.blend != set.blend) vkCmdSetBlendConstants(commands, state.blend.data());
+-        if (!known || std::memcmp(&state.scissor, &set.scissor, sizeof(VkRect2D)) != 0)
+-            vkCmdSetScissor(commands, 0u, 1u, &state.scissor);
+-        if (!known || state.pipeline != set.pipeline)
+-            vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, state.pipeline);
+-        if (!known || state.texture != set.texture)
+-            vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_layout, 0u, 1u,
+-                                    &state.texture, 0u, nullptr);
+-        if (!known || state.lighting != set.lighting)
+-            vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_layout, 1u, 1u,
+-                                    &lighting_descriptor, static_cast<std::uint32_t>(state.lighting.size()),
+-                                    state.lighting.data());
+-        if (!known || std::memcmp(&state.push, &set.push, sizeof(PushConstants)) != 0)
+-            vkCmdPushConstants(commands, pipeline_layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+-                               0u, sizeof(PushConstants), &state.push);
+-        set = state;
+-        known = true;
++        if (screen_copy && drawn.source.address != 0u) {
++            Target &source =
++                drawn.source.address == older.displayed ? target : replay_targets.at(drawn.source.address);
++            const VkRect2D area = &source == &target ? VkRect2D{{0, 0}, target_extent}
++                                                     : screen_copy_areas.at(drawn.source.address);
++            // The picture's alpha from its stencil, as the game's frame had it;
++            // a scratch buffer's comes from the older frame (screen_seeds).
++            if (&source == &target && drawn.source.stencil_newer) {
++                enter(source);
++                for (const StencilPass &pass : stencil_to_alpha(drawn.source.format))
++                    quad(pass.key, white_texture.descriptor, pass.color, quad_push({0.0f, 0.0f, 0.0f, 0.0f}),
++                         drawn.state, area);
++                ++source.draw_serial;
++            }
++            if (!source.copy_valid || source.copy_serial != source.draw_serial) {
++                if (into != nullptr) vkCmdEndRenderPass(commands);
++                into = nullptr;
++                copy_target(commands, source, area);
++            }
++            state.texture = source.copy_descriptors[drawn.source.opaque ? 1u : 0u];
++            state.push.uv_transform = drawn.source.uv_transform;
++        }
++        Target &destination = drawn.target == older.displayed ? target : replay_targets.at(drawn.target);
++        if (&destination != &target && std::find(started.begin(), started.end(), &destination) == started.end()) {
++            initialize_layouts(commands, destination);
++            enter(destination);
++            vkCmdClearAttachments(commands, static_cast<std::uint32_t>(clears.size()), clears.data(), 1u, &whole);
++            started.push_back(&destination);
++        }
++        enter(destination);
++        // A copy starts from what the older frame's scratch buffer held when
++        // it was read: the alpha, and what lies past the copy's edges.
++        if (const auto seed = screen_seeds.find(static_cast<std::size_t>(&drawn - older.groups.data()));
++            screen_copy && seed != screen_seeds.end()) {
++            const ReplayGroup &reader = older.groups[seed->second];
++            const std::array<float, 4> &held = reader.state.push.uv_transform;
++            const std::array<float, 4> &whole = reader.source.uv_transform;
++            if (whole[0] != 0.0f && whole[1] != 0.0f) {
++                PushConstants push = quad_push({1.0f, 3.0f, 0.0f, 0.0f});  // the texture alone
++                for (std::size_t axis = 0; axis < 2u; ++axis) {
++                    const float ratio = held[axis] / whole[axis];
++                    push.uv_transform[axis] *= ratio;
++                    push.uv_transform[axis + 2u] = held[axis + 2u] - whole[axis + 2u] * ratio;
++                }
++                PipelineKey key{};
++                key.alpha_test = false;
++                quad(key, reader.state.texture, 0xFFFFFFFFu, push, drawn.state, screen_copy_areas.at(drawn.target));
++            }
++        }
++        ++destination.draw_serial;
++
++        // An effect the game wrote out again: each vertex on its way to the
++        // one it becomes, whichever of the group's draws it belongs to; those
++        // of a piece that is gone in the newer frame stay.
++        if (drawn.kept != kNone && t > 0.0f && !matching.newer_vertex.empty()) {
++            const std::int32_t *becomes = matching.newer_vertex.data() + drawn.kept;
++            const VkDeviceSize at = (scratch_at + 15u) & ~VkDeviceSize{15u};
++            const VkDeviceSize bytes = static_cast<VkDeviceSize>(drawn.vertex_count) * sizeof(GpuVertex);
++            if (at + bytes <= scratch_end &&
++                std::any_of(becomes, becomes + drawn.vertex_count, [](std::int32_t vertex) { return vertex >= 0; })) {
++                const GpuVertex *from = older.kept.data() + drawn.kept;
++                auto *out = reinterpret_cast<GpuVertex *>(mapped + at);
++                for (std::uint32_t v = 0; v < drawn.vertex_count; ++v)
++                    out[v] = becomes[v] < 0 ? from[v]
++                                            : interpolation::blend_vertex(
++                                                  from[v], newer.kept[static_cast<std::size_t>(becomes[v])], t);
++                scratch_at = at + bytes;
++                vertex_base = at;
++            }
++        }
++
++        apply(state);
+         vkCmdBindVertexBuffers(commands, 0u, 1u, &vertex_buffer, &vertex_base);
+         if (drawn.index_buffer != VK_NULL_HANDLE) {
+             vkCmdBindIndexBuffer(commands, drawn.index_buffer, drawn.index_base, VK_INDEX_TYPE_UINT16);
+@@ -12019,9 +12343,10 @@ void VulkanRenderer::Impl::report_interpolation() {
+                     stats.plain_newest, stats.plain_oldest, stats.plain_cut, stats.plain_textures,
+                     plain > reasons_known ? plain - reasons_known : 0u, stats.blocked, stats.over_budget);
+         std::printf("[interp] guards: %u pairs moved too far on their own (%u with the same mesh drawn more than "
+-                    "once), %u paired out of drawing order, own motion kept up to %.1f units; %.0f draw calls a blend followed the camera only; "
++                    "once), %u paired out of drawing order, %u pieces of effects by their vertices, own motion kept up to %.1f units; %.0f draw calls a blend followed the camera only; "
+                     "%.0f texture offsets a blend held (flipbook steps)\n",
+-                    stats.rejected, stats.rejected_shared, stats.reordered, static_cast<double>(stats.max_own_motion),
++                    stats.rejected, stats.rejected_shared, stats.reordered, stats.written,
++                    static_cast<double>(stats.max_own_motion),
+                     stats.blended != 0u ? static_cast<double>(stats.followed) / stats.blended : 0.0,
+                     stats.blended != 0u ? static_cast<double>(stats.flipbook_steps) / stats.blended : 0.0);
+         std::fflush(stdout);
+@@ -12181,6 +12506,8 @@ void VulkanRenderer::Impl::reset_interpolation() {
+ void VulkanRenderer::Impl::destroy_interpolation_targets() {
+     for (Target &picture : pictures) destroy_target(picture);
+     for (Target &target : blend_targets) destroy_target(target);
++    for (auto &[address, target] : replay_targets) destroy_target(target);
++    replay_targets.clear();
+     older_picture_valid = newer_picture_valid = false;
+ }
+ 
+diff --git a/tests/interpolation_tests.cpp b/tests/interpolation_tests.cpp
+index bf15744..b6fee6e 100644
+--- a/tests/interpolation_tests.cpp
++++ b/tests/interpolation_tests.cpp
+@@ -390,6 +390,29 @@ void matching() {
+         each_tile = each_tile && own_tiles.newer_of[40u + k] == static_cast<std::int32_t>(40u + k);
+     check(each_tile && own_tiles.cut == nullptr, "quads under one matrix keep the partners their addresses give");
+ 
++    // Dots of four quads each, a dot's quads under one matrix, two dots at one
++    // place in two sizes: moving on, every quad keeps its partner, though its
++    // dot's own four are the nearest to each.
++    const auto dots = [](float drift) {
++        std::vector<DrawSummary> frame = scene(40u, 0.0f);
++        for (std::size_t k = 0; k < 16u; ++k) {
++            DrawSummary quad = draw(96u, 30.0f * static_cast<float>(k / 8u) + drift);
++            quad.vertex_address = 0x094ED700u + static_cast<std::uint32_t>(k % 8u) * 0x14u;
++            quad.count = 4u;
++            if (k % 8u >= 4u)
++                for (std::size_t axis = 0; axis < 12u; ++axis) quad.world[axis] *= 1.7f;
++            frame.push_back(quad);
++        }
++        mark_eligible(frame, kShown);
++        return frame;
++    };
++    Matcher clusters;
++    const Matching &own_dots = clusters.match(dots(0.0f), dots(8.0f), thresholds);
++    bool each_quad = true;
++    for (std::size_t k = 0; k < 16u; ++k)
++        each_quad = each_quad && own_dots.newer_of[40u + k] == static_cast<std::int32_t>(40u + k);
++    check(each_quad, "the quads of a dot that moves on keep their partners");
++
+     std::vector<DrawSummary> flat{draw(1u, 0.0f)};
+     flat[0].perspective = false;
+     mark_eligible(flat, kShown);
+@@ -398,6 +421,123 @@ void matching() {
+           "a frame without 3D draws, like a loading screen, is not blended");
+ }
+ 
++// Effects the game writes out again each frame, places and all, into a buffer
++// that gives them other addresses: a frame of scenery and then `sprites`, all
++// under one matrix. `lists` false: a draw each; true: one draw of them all.
++struct Effect {
++    float x, y;
++    std::uint32_t color{0x80FFFFFFu};
++};
++struct Frame {
++    std::vector<DrawSummary> draws;
++    std::vector<DrawnVertex> kept;
++};
++Frame effects(const std::vector<Effect> &sprites, bool list, std::uint32_t address) {
++    Frame frame{scene(40u, 0.0f), {}};
++    const auto open = [&] {
++        DrawSummary added = draw(97u, 0.0f);
++        added.world = transform(0.0f, 0.0f, 0.0f, 0.0f);
++        added.vertex_address = address + static_cast<std::uint32_t>(frame.kept.size()) * 24u;
++        added.primitive = PrimitiveType::Sprites;
++        added.kept_first = static_cast<std::uint32_t>(frame.kept.size());
++        added.count = 0u;
++        frame.draws.push_back(added);
++    };
++    for (const Effect &sprite : sprites) {
++        if (!list || &sprite == &sprites.front()) open();
++        const float corners[6][2] = {{0, 0}, {1, 0}, {1, 1}, {0, 0}, {1, 1}, {0, 1}};
++        for (const auto &corner : corners) {
++            DrawnVertex vertex{};
++            vertex.x = sprite.x + 0.5f * corner[0];
++            vertex.y = sprite.y + 0.5f * corner[1];
++            vertex.u = corner[0];
++            vertex.v = corner[1];
++            vertex.color = sprite.color;
++            frame.kept.push_back(vertex);
++        }
++        frame.draws.back().kept_count += 6u;
++        frame.draws.back().count += 2u;
++    }
++    mark_eligible(frame.draws, kShown);
++    return frame;
++}
++
++void written_effects() {
++    CutThresholds thresholds{};
++    thresholds.max_own_motion = 4.0f;  // pieces pair up to 0.8 apart
++    const auto match = [&](Matcher &matcher, const Frame &a, const Frame &b) -> const Matching & {
++        return matcher.match(a.draws, b.draws, thresholds, a.kept, b.kept);
++    };
++    const auto becomes = [](const Matching &matching, std::size_t sprite) {
++        const std::int32_t vertex = matching.newer_vertex.empty() ? -1 : matching.newer_vertex[sprite * 6u];
++        return vertex < 0 ? -1 : vertex / 6;
++    };
++
++    // Three glows on a character that walks, at new addresses.
++    Matcher walk;
++    const Frame stood = effects({{0.0f, 0.0f}, {0.2f, 0.4f}, {0.1f, 0.9f}}, false, 0x09800000u);
++    const Frame walked = effects({{0.3f, 0.0f}, {0.5f, 0.4f}, {0.4f, 0.9f}}, false, 0x09900000u);
++    const Matching &glows = match(walk, stood, walked);
++    check(glows.cut == nullptr && glows.newer_of[40] == 40 && glows.newer_of[41] == 41 && glows.newer_of[42] == 42 &&
++              glows.written == 3u,
++          "glows written to another address pair up with themselves");
++    check(becomes(glows, 0u) == 0 && becomes(glows, 1u) == 1 && becomes(glows, 2u) == 2,
++          "and their vertices with their own");
++    const DrawnVertex half = blend_vertex(stood.kept[6], walked.kept[6], 0.5f);
++    check(near(half.x, 0.35f) && near(half.y, 0.4f), "halfway, a glow is halfway");
++
++    // A dash moves them further than pieces of an effect may, but all alike.
++    Matcher dash;
++    const Frame dashed = effects({{2.7f, 0.0f}, {2.9f, 0.4f}, {2.8f, 0.9f}}, false, 0x09900000u);
++    const Matching &dashing = match(dash, stood, dashed);
++    check(becomes(dashing, 0u) == 0 && becomes(dashing, 1u) == 1 && becomes(dashing, 2u) == 2,
++          "glows on a character that dashes keep their partners");
++    Matcher away;
++    const Matching &gone = match(away, stood, effects({{50.0f, 0.0f}, {50.2f, 0.4f}, {50.1f, 0.9f}}, false, 0x09900000u));
++    check(becomes(gone, 0u) == -1 && gone.newer_of[40] < 0, "glows somewhere else altogether are other glows");
++
++    // A stream of sparks in one draw: the oldest expire, one in the middle
++    // does, new ones join at the end.
++    std::vector<Effect> sparks, later;
++    for (int k = 0; k < 60; ++k)
++        sparks.push_back({std::fmod(static_cast<float>(k) * 7.3f, 11.0f), std::fmod(static_cast<float>(k) * 3.7f, 9.0f)});
++    for (int k = 3; k < 60; ++k)
++        if (k != 30) later.push_back({sparks[k].x + 0.02f, sparks[k].y + 0.1f, 0x60FFFFFFu});
++    for (int k = 0; k < 6; ++k) later.push_back({20.0f + static_cast<float>(k), 0.0f});
++    Matcher stream;
++    const Matching &flying = match(stream, effects(sparks, true, 0x09800000u), effects(later, true, 0x09900000u));
++    bool each = flying.newer_of[40] == 40;
++    for (int k = 0; k < 60; ++k)
++        each = each && becomes(flying, static_cast<std::size_t>(k)) == (k < 3 || k == 30 ? -1 : k < 30 ? k - 3 : k - 4);
++    check(each, "each spark of a list becomes itself, and an expired one nothing");
++
++    // Marks that stand still keep the partner their address gives, whatever
++    // order they are drawn in.
++    Matcher marks;
++    Frame before = effects({{0.0f, 0.0f}, {0.1f, 0.0f}, {0.2f, 0.0f}}, false, 0x09800000u);
++    Frame after = before;
++    std::swap(after.draws[40], after.draws[42]);
++    const Matching &standing = match(marks, before, after);
++    check(standing.newer_of[40] == 42 && standing.newer_of[41] == 41 && standing.newer_of[42] == 40,
++          "marks that stand still pair by address");
++
++    thresholds.written_vertices = false;
++    Matcher off;
++    check(match(off, stood, walked).newer_vertex.empty(), "off, no vertex is paired");
++
++    // A fade blends, and a flipbook's next cell does not.
++    DrawnVertex from{}, to{};
++    from.color = 0x40102030u;
++    to.color = 0x80102030u;
++    from.u = 0.25f;
++    to.u = 0.5f;
++    from.v = 0.1f;
++    to.v = 0.14f;
++    const DrawnVertex middle = blend_vertex(from, to, 0.5f);
++    check(middle.color == 0x60102030u && near(middle.u, 0.25f) && near(middle.v, 0.12f),
++          "a vertex fades and scrolls, and holds a flipbook's cell");
++}
++
+ // A fast analog turn keeps the camera turning by about the same angle each
+ // frame; a cut jumps from slow motion. Issue #39: 720 degrees a second is 24
+ // a frame in yaw alone, more on a diagonal.
+@@ -771,6 +911,7 @@ int main() {
+     guards();
+     matching();
+     split_views();
++    written_effects();
+     continuous_motion();
+     rates();
+     present_clock();
+-- 
+2.53.0.windows.1
+
