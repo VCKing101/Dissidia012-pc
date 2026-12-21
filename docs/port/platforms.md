@@ -248,7 +248,7 @@ The AppImage's setup no longer uses zenity. On a desktop, `AppRun` runs `payload
 AppImage (`port/host/d012_linux_setup.cpp`), with a temporary data directory so nothing is written into the
 AppImage. Its screens use the port's theme ([menu.md](menu.md), "The look") and PortableKit's widgets:
 
-- **Install Project Renovatio <version>:** what the setup does, the install folder, Install here (Update here
+- **Install Recomp Project <version>:** what the setup does, the install folder, Install here (Update here
   over a copy already there, with a note that saves, settings and mods stay), Choose another folder, and the menu
   entry's "Add to Steam" note. The folder is the first of `~/Games/Dissidia012`, `Dissidia012-linux`,
   `Dissidia012-linux-2` and `-3` that is missing, empty or a copy this setup installed (`folder_in`), with a line

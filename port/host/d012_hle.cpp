@@ -198,7 +198,7 @@ void register_extra_hle(portablekit::HleRegistrar &hle) {
     // Training mode (d012_training.cpp): for now its traces, after the other pad wrappers.
     training::install(hle);
     dialogs::install(hle);
-    // "Renovatio" under the logo on the title screen (d012_title_name.cpp).
+    // "Recomp Project" under the logo on the title screen (d012_title_name.cpp).
     title_name::install(hle);
     // A refused replay's message, over the save utility's status
     // (d012_replay.cpp; not with D012_REPLAY_TRACK=0).

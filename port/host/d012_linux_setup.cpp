@@ -78,7 +78,7 @@ namespace fs = std::filesystem;
 namespace install = portablekit::install;
 namespace ui = portablekit::ui;
 
-constexpr const char *kAppName = "Project Renovatio";
+constexpr const char *kAppName = "Recomp Project";
 // The name in the desktop's menus: the same as the Windows setup's shortcut
 // (tools/port/installer/dissidia012.iss), which players and the guides look for.
 constexpr const char *kShortcutName = "Dissidia 012 (PC port)";

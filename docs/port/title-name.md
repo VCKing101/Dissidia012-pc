@@ -14,7 +14,8 @@ only, drawn by the port over the game's picture; the logo and the rest of the ti
 - **Size and place**, on the PSP's 480x272 screen: the R 12.5 pixels high, the baseline at 225.75, centred on
   x = 240. That is under the logo's "012", above the copyright line and left of the title's menu.
 - **Spacing:** an even gap of 0.30 em between the letters' ink, closed up for the open pairs (PR −0.04 em, RO
-  −0.04, CT −0.03), and 0.75 em between the words. The letters are placed one by one, so the face's own kerning does not apply.
+  −0.04, CT −0.03), and 0.75 em between the words. The letters are placed one by one, so the face's own
+  kerning does not apply.
 - **Finish:** a vertical shade from dark bronze at the top of the capitals to champagne at their foot (stops
   `#342C22` at 0, `#625846` at 0.45, `#AAA088` at 0.80, `#D6CEB8` at 1), a sepia rim `#1C150D` 0.35 PSP pixels
   wide, a pale edge `#EEE6CD` outside it to 0.625 pixels, a soft shadow (0.5, 0.75) pixels down and to the right,

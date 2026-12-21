@@ -25,7 +25,10 @@
   #define OutputDir "."
 #endif
 
-#define AppName "Dissidia 012 (PC port)"
+#define AppName "Recomp Project"
+; The shortcuts and the entry in Windows' apps list, which players and the guides look for: as in every release, so
+; an update replaces them (port/host/d012_linux_setup.cpp keeps the same name).
+#define ShortcutName "Dissidia 012 (PC port)"
 #define AppExe "D012Native.exe"
 
 [Setup]
@@ -37,7 +40,7 @@ AppPublisher=VCKing101
 AppPublisherURL=https://github.com/VCKing101/Dissidia012-pc
 AppSupportURL=https://github.com/VCKing101/Dissidia012-pc/issues
 DefaultDirName={localappdata}\Programs\Dissidia012
-DefaultGroupName={#AppName}
+DefaultGroupName={#ShortcutName}
 DisableProgramGroupPage=yes
 ; Everything goes in the player's own folders: no administrator prompt.
 PrivilegesRequired=lowest
@@ -53,7 +56,7 @@ SolidCompression=yes
 WizardStyle=modern
 InfoBeforeFile={#Stage}\README.txt
 UninstallDisplayIcon={app}\{#AppExe}
-UninstallDisplayName={#AppName}
+UninstallDisplayName={#ShortcutName}
 ; The game's code (~200 MB after compiling) and the disc image when copied are made after the files.
 ExtraDiskSpaceRequired=1500000000
 
@@ -93,11 +96,11 @@ Type: files; Name: "{group}\Battle BGM Maker.lnk"; Tasks: not bgmmaker
 Name: "{app}\data\mods"; Flags: uninsneveruninstall
 
 [Icons]
-Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExe}"; WorkingDir: "{app}"
+Name: "{group}\{#ShortcutName}"; Filename: "{app}\{#AppExe}"; WorkingDir: "{app}"
 Name: "{group}\Battle BGM Maker"; Filename: "{app}\BgmMaker.exe"; WorkingDir: "{app}"; Comment: "Make your own battle music mods, with their loop points"; Tasks: bgmmaker
 Name: "{group}\Mods folder"; Filename: "{app}\data\mods"
-Name: "{group}\Uninstall {#AppName}"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; WorkingDir: "{app}"; Tasks: desktopicon
+Name: "{group}\Uninstall {#ShortcutName}"; Filename: "{uninstallexe}"
+Name: "{autodesktop}\{#ShortcutName}"; Filename: "{app}\{#AppExe}"; WorkingDir: "{app}"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\{#AppExe}"; WorkingDir: "{app}"; Description: "Play now"; Flags: postinstall nowait skipifsilent

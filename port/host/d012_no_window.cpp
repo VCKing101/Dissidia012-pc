@@ -41,7 +41,7 @@ void renderer_unavailable(const std::string &why) {
     const std::u8string log = portable::log_file().u8string();
     const std::string text = no_window_rules::message(why, system, std::string(log.begin(), log.end()));
     std::cout << "[window] none; saying so and quitting (D012_HEADLESS_FALLBACK=1 runs on without one)" << std::endl;
-    if (!SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Project Renovatio", text.c_str(), nullptr))
+    if (!SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Recomp Project", text.c_str(), nullptr))
         std::cout << "[window] the message could not be shown either: " << SDL_GetError() << std::endl;
     std::fflush(stdout);
     std::fflush(stderr);
