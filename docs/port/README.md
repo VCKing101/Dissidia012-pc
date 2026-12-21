@@ -301,11 +301,11 @@ disassembler and the new `tools/port/` scripts cover the analysis.
 
 ## HUD size (19 December 2026)
 
-- [HUD size](hud-size.md): Video > HUD size, 50% to 110%, sizes the HUD in every fight and on the Story Mode world
-  map, each part at its corner or edge of the screen (TEEMAD's request). Port markers name each layout's or
+- [HUD size](hud-size.md): Video > HUD size, 50% to 100%, sizes the HUD in every fight, on the Story Mode world
+  map and on the gateway boards, each part at its corner or edge of the screen (TEEMAD's request). Port markers name each layout's or
   element's group and the grid point it shrinks towards; the renderer draws them so (PortableKit patch 0160). The
-  VS page, Opponent Info and the results are left alone (FIELD `+0x48`, the battle's phase). The gateway boards
-  are the next candidate.
+  VS page, Opponent Info and the results are left alone (FIELD `+0x48`, the battle's phase). A board is told from
+  the menus over it by its HUD's own layouts; titles, dialogs and menus over the field HUD are left alone.
 
 ## Player survey (20 December 2026)
 

@@ -52,7 +52,7 @@ what it does, and for some settings a preview of what it does:
 | Font, Weight | The profile's sample line drawn as the game draws its text, and which of the game's text the font changes | the font |
 | Sharp text | A block of the game's own text, the last it drew: its PSP-sized letters enlarged by the Texture filter (Off), and the same glyphs drawn again from the font at the resolution's scale (On) | the glyphs Sharp text keeps (`fonts::text_sample`) |
 | Bloom | The world map at ×4, the same moment with Bloom off and on (`port/menu/bloom-*.png`) | pictures the profile gives (`GameProfile::setting_pictures`) |
-| HUD size | No preview: 100% by default; the battle and world map HUD from 50% to 110%, each part at its corner or edge, shown when the menu closes ([hud-size.md](hud-size.md)) | the setting |
+| HUD size | No preview: 100% by default; the HUD in battle, on the world map and on the gateway boards from 50% to 100%, each part at its corner or edge, shown when the menu closes ([hud-size.md](hud-size.md)) | the setting |
 | Menu theme | No preview: the menu itself recolours as the value changes ([the look](#the-look)) | the setting |
 | Button prompts | Confirm, back and the top button in each style, the one in use marked | the setting |
 | Confirm button | Which face button confirms and which goes back, on the pad in use | the setting |
