@@ -36,6 +36,10 @@ for the game's thread; the game polls none of its own dialogs meanwhile, so the 
 | --- | --- |
 | `D012_NO_TITLE_QUIT=1` | Circle does nothing on the title screen, as on a PSP |
 
+The same override notes when the title's menu last asked (`title_quit::menu_last_seen()`), for the name under the
+logo ([title-name.md](title-name.md)), so it is installed unless both `D012_NO_TITLE_QUIT` and `D012_NO_TITLE_NAME`
+are set.
+
 ## Verified (6 November 2026, Windows, clang build, USA disc)
 
 Through an input script, with window captures:

@@ -9,7 +9,7 @@
 namespace d012::no_window_rules {
 
 std::string message(const std::string &why, System system, const std::string &log) {
-    std::string text = "Dissidia 012 can't start its graphics, so it can't open its window.\n\nReason: " + why + "\n\n";
+    std::string text = "Project Renovatio can't start its graphics, so it can't open its window.\n\nReason: " + why + "\n\n";
     switch (system) {
     case System::Windows:
         text += "The game draws with Vulkan, which comes with your graphics driver. Install the current driver for "
