@@ -238,9 +238,10 @@ disassembler and the new `tools/port/` scripts cover the analysis.
   buttons (dodge, dash, EX Mode, summon, both assists), the mouse wheel as D-pad presses in the game's lists, and
   prompts that show the bound keys; why clicking the game's menu items was not built (patch 0103). 18 November: the
   keypad's keys with Num Lock off bind apart from the numbers, so 8 4 5 6 can move with Num Lock on and turn the
-  camera with it off (patch 0112).
+  camera with it off (patch 0112). 22 December: L and R together, Lightning's Paradigm Shift, on one key or pad
+  button (patch 0164).
 - [Gamepad buttons](gamepad-buttons.md) (12 December): each of the PSP's controls, the BGM selector's L2 and R2,
-  R3 and the six two-button moves on any button of the pad, paddles included; Confirm button and Swap shoulders and
+  R3 and the two-button moves on any button of the pad, paddles included; Confirm button and Swap shoulders and
   triggers stay as switches over the rows, and the prompts and the port's texts name the button in use (patch 0149).
   The pad's rows and the keyboard's are each a page of their own, opened from a row of the Controls page (patch
   0150). 13 December: each page shows a picture of the pad in use or of the keyboard and mouse, with each control

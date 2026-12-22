@@ -1124,7 +1124,8 @@ rather than writes every frame.
     - **Seen, not changed:** the damage info lines (top right) are drawn over the pause's value column when they
       are long (Opponent, Moves, Display tabs). This is Training's layout, not Emendatus's.
     - **Left as the mod's.** A CPU Aerith stands still and Opponent Info shows no name for her, as in Quick Battle
-      (aerith addon notes). There is no one-button L+R control: L and R are pressed together, which works. With
+      (aerith addon notes). L and R pressed together raise her field; since 22 December one key or button can
+      too ([Paradigm Shift](keyboard-controls.md#paradigm-shift-l-and-r)). With
       the starter save, Cloud's neutral Circle (above).
     - Not checked: Emendatus on the Deck, Linux or Android; a mod's learned code compiled (the runs interpreted it).
 
