@@ -1692,7 +1692,9 @@ std::vector<std::string> take_datagrams(TestSocket s, int ms) {
         fd_set set;
         FD_ZERO(&set);
         FD_SET(s, &set);
-        timeval time{0, (out.empty() ? ms : 0) * 1000};
+        // Whole seconds apart: a Mac's select takes no million microseconds.
+        const int wait = out.empty() ? ms : 0;
+        timeval time{wait / 1000, (wait % 1000) * 1000};
         if (select(static_cast<int>(s + 1), &set, nullptr, nullptr, &time) <= 0) return out;
         char data[2048];
         const int got = static_cast<int>(recv(s, data, sizeof data, 0));
