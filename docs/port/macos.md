@@ -1,7 +1,9 @@
 # The Mac app: a trial
 
-> Started 22 December 2026, on the branch `macos`. Nobody here has a Mac: what is below was written on Windows, and
-> only GitHub's hosted Macs have a chance to build it. The app has not been played on a Mac.
+> Started 22 December 2026, on the branch `macos`. Nobody here has a Mac: what is below was written on Windows and
+> is built by GitHub's hosted Macs. The first run to pass was on 22 December 2026 (macOS 15, Xcode 16.4): the app is
+> packed, makes and loads code with the expected hash, passes the RecompLauncher check and opens its setup screen.
+> The game itself has not been run on a Mac.
 
 Apple Silicon (M1 and newer), macOS 13 and newer. Intel Macs are left out.
 
@@ -59,6 +61,9 @@ signed in to GitHub can download them. No game file, key or secret is used, and 
 
 What a green run shows: the port and PortableKit build with Apple's clang, the tests that need no game pass, the packed
 app starts, and it can make and load code with the right floating point.
+
+PortableKit's timing test (`portablekit_present_queue_tests`) is only shown, not required: on GitHub's shared Macs its
+waits ended up to 36 ms late, where it allows 20 ms. Whether frames come evenly on a real Mac is still to be seen.
 
 What it does not show: that the game runs, looks or sounds right, how fast it is, controllers, online play against
 other systems, or how long a compile takes. Those need someone with a Mac and their own disc.
