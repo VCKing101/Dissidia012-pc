@@ -37,8 +37,10 @@
 //
 // On a Mac, <folder> of an app (Dissidia012.app) is
 // ~/Library/Application Support/Dissidia012-PC: an app is signed, and writing
-// into it breaks the signature. A program outside an app, such as a build's
-// bin/, keeps the folder it is in.
+// into it breaks the signature. Started by RecompLauncher (RECOMPLAUNCHER=1)
+// it is the launcher's data folder for the game (RECOMPLAUNCHER_DATA), which
+// the launcher keeps, backs up and removes with the game. A program outside an
+// app, such as a build's bin/, keeps the folder it is in.
 //
 // A variable already set always wins, so run_d012.py, play_d012.ps1 and the
 // test tools, which set all of them, behave as before. A build directory's
@@ -93,9 +95,13 @@ namespace d012::portable {
 std::filesystem::path folder() {
     const std::filesystem::path program = portablekit::executable_directory();
 #if defined(__APPLE__)
-    if (program.filename() == "MacOS" && program.parent_path().filename() == "Contents")
+    if (program.filename() == "MacOS" && program.parent_path().filename() == "Contents") {
+        const char *launcher = std::getenv("RECOMPLAUNCHER");
+        const char *data = std::getenv("RECOMPLAUNCHER_DATA");
+        if (launcher != nullptr && std::string(launcher) == "1" && data != nullptr && *data != '\0') return data;
         if (const char *home = std::getenv("HOME"); home != nullptr && *home != '\0')
             return std::filesystem::path(home) / "Library" / "Application Support" / "Dissidia012-PC";
+    }
 #endif
     return program;
 }

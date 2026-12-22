@@ -36,7 +36,8 @@ Saves, settings, mods and logs are in
 
     Library/Application Support/Dissidia012-PC
 
-in your home folder. For a bug report, send data/logs/D012Native.log and
+in your home folder, or in recompdata in the game's own folder when
+RecompLauncher installed it. For a bug report, send data/logs/D012Native.log and
 game-code-build.log from there. Never send game files.
 
 Third-party software and its licenses are in

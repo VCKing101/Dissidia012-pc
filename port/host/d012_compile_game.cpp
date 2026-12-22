@@ -662,9 +662,13 @@ Paths find_paths(const Options &options) {
 void check_tools(const Paths &p) {
     std::error_code ec;
 #if defined(__APPLE__)
-    if (p.compiler.empty())
-        throw Error("Apple's Command Line Tools are not installed. Open Terminal, type xcode-select --install and "
-                    "press Return. When they have installed, start the game again");
+    if (p.compiler.empty()) {
+        const char *launcher = std::getenv("RECOMPLAUNCHER");
+        const bool launched = launcher != nullptr && std::string_view(launcher) == "1";
+        throw Error(std::string("Apple's Command Line Tools are not installed. Open Terminal, type xcode-select "
+                                "--install and press Return. When they have installed, ") +
+                    (launched ? "press Set Up again" : "start the game again"));
+    }
 #endif
     for (const fs::path &tool : {p.recompiler, p.compiler})
         if (!fs::is_regular_file(tool, ec)) throw Error(text(tool) + " is missing; reinstall the port");

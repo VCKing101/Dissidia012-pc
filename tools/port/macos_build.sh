@@ -93,11 +93,15 @@ step "The port's tests"
 ctest --test-dir "$build" --output-on-failure --timeout 300
 
 step "Packing the app"
+# RecompLauncher reads this one beside the app; the other systems' downloads
+# keep the file at the repository's root.
+python3 "$repo/tools/port/macos_app/launcher_manifest.py" "$repo/recomplauncher.json" "$work/recomplauncher.json"
 PORTABLEKIT_CHECK_SDK="$(xcrun --sdk macosx --show-sdk-path)" \
     "$kit/scripts/release_macos.sh" --game "$repo" --packaging "$repo/tools/port/macos_app" \
     --version "$version" --jobs "$jobs" --zip \
     --notices "$repo/port/fonts/GoudyBookletter1911-OFL.txt" \
     --notices "$repo/port/fonts/Cinzel-OFL.txt" --notices "$repo/port/fonts/Barlow-OFL.txt" \
+    --extra "$work/recomplauncher.json" \
     "$build"
 
 step "The packed app makes and loads code"
@@ -110,4 +114,7 @@ app="$PORTABLEKIT_RELEASE_WORK/stage/Dissidia012.app/Contents/MacOS"
 code=0
 "$app/psp_recomp" --help > /dev/null 2>&1 || code=$?
 [[ $code -lt 126 ]] || { echo "error: psp_recomp does not start ($code)" >&2; exit 1; }
+
+step "The zip, installed and started as RecompLauncher does it"
+"$repo/tools/port/macos_launcher_check.sh" "$PORTABLEKIT_RELEASE_WORK"/dist/*.zip "$work/launcher-check"
 echo "done: $PORTABLEKIT_RELEASE_WORK/dist"

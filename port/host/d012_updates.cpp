@@ -501,11 +501,23 @@ void save_check_at_start(bool on) {
     }
 }
 
+#if defined(__APPLE__)
+// RecompLauncher brings its players every release, and its rules allow no
+// check of the game's own while it runs the game.
+bool launcher_updates() {
+    const char *launcher = env("RECOMPLAUNCHER");
+    return launcher != nullptr && std::strcmp(launcher, "1") == 0;
+}
+#endif
+
 // Whether this run checks by itself once its interface is up.
 bool checking_at_start() {
     if (const char *forced = env("D012_UPDATE_CHECK"); forced != nullptr) return std::strcmp(forced, "0") != 0;
     if (env("D012_UPDATE_URL") != nullptr) return check_at_start().load();
     if (kFromSource || env("D012_INPUT_SCRIPT") != nullptr) return false;
+#if defined(__APPLE__)
+    if (launcher_updates()) return false;
+#endif
     return check_at_start().load();
 }
 
@@ -664,6 +676,13 @@ void system_rows() {
         at_start.note = "Not in a copy built from source";
         on = false;
     }
+#if defined(__APPLE__)
+    else if (launcher_updates()) {
+        at_start.disabled = true;
+        at_start.note = "RecompLauncher updates the game";
+        on = false;
+    }
+#endif
     if (ui::toggle_row("Check when the game starts", on, at_start)) save_check_at_start(!on);
 
     const Result r = result();

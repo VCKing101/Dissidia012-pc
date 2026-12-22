@@ -15,7 +15,27 @@ Apple Silicon (M1 and newer), macOS 13 and newer. Intel Macs are left out.
   A program outside an app, such as a build's `bin/`, keeps the folder it is in.
 - The first start makes the game's code with the compiler of Apple's Command Line Tools (or Xcode). The port may not
   ship Apple's SDK. Without the tools the first start says how to install them.
+- Under RecompLauncher all of that goes to the launcher's data folder instead (next section).
 - Updates: the menu says there is one and opens the download page. Nothing replaces the app itself.
+
+## RecompLauncher
+
+From the launcher's own guide (`docs/DEVELOPERS.md` in elripalda/RecompLauncher, newer than the copy in
+RecompLauncher-SDK) and its source, read 22 December 2026:
+
+- It installs the `.zip`, before a `.dmg`: `Dissidia012.app` with `recomplauncher.json` beside it. An update replaces
+  the whole app.
+- The Mac zip has a `recomplauncher.json` of its own. `tools/port/macos_app/launcher_manifest.py` writes it from the
+  one at the root, which the Windows and Linux downloads keep as it is: the app is added to the programs, the disc is
+  a named input (`inputs`) and the paths are in `{data}`. The save folder keeps its place in the list, so a cloud save
+  from Windows or Linux is put back where the Mac reads it.
+- Started by the launcher, `portable::folder()` is `RECOMPLAUNCHER_DATA` (`recompdata` in the game's folder), so the
+  launcher's settings page, backups and uninstall reach everything. Started by hand it stays Application Support.
+- The game's own update check at start is off there.
+- `tools/port/macos_launcher_check.sh` unpacks the zip as the launcher does and starts the app with the launcher's
+  environment. It is not the launcher: the guide itself says `{data}` has not been tried on a Mac.
+- The launcher installs a game only on the systems its store entry lists. Ours has Windows, Linux and Android, so the
+  store has to add `macos`; it can name a release of its own for Macs (`macos_tag`).
 
 ## Floating point
 
