@@ -69,8 +69,9 @@ Test bed: the owner's Deck (only on the owner's request; see the Deck notes) and
 ## macOS
 
 Work:
-1. **A Mac is needed.** Apple Silicon, macOS 13 SDK. Cross-building from Windows is not practical (the SDK cannot
-   be redistributed and the release script checks imports against it).
+1. **A Mac is needed** to play it; [macos.md](macos.md) has the trial build on GitHub's Macs. Apple Silicon, macOS 13
+   SDK. Cross-building from Windows is not practical (the SDK cannot be redistributed and the release script checks
+   imports against it).
 2. Our installer on macOS: PortableKit's desktop app already compiles a game through Apple's Command Line Tools
    (`xcrun clang++`, `-bundle -bundle_loader`), and finds overlays inside an `.app`. Our `--compile-game` path
    needs the same Apple branch (`d012_compile_game.cpp` has Windows and generic POSIX branches only).

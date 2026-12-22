@@ -688,6 +688,9 @@ void system_rows() {
 #if defined(__ANDROID__)
         open.description = "Opens the release's page in your browser, with the Android app (the .apk). Install it "
                            "over this one: your saves, settings and mods stay.";
+#elif defined(__APPLE__)
+        open.description = "Opens the release's page in your browser. Put the new app in place of this one: your "
+                           "saves, settings and mods stay.";
 #else
         open.description = "Opens the release's page in your browser, with the setups for Windows and Linux. "
                            "Install it into the same folder: your saves, settings and mods stay.";

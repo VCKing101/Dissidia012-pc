@@ -8,7 +8,9 @@
 //   <folder>/game-code/overlays/*.dll  the overlay libraries, found through
 //                                      D012_OVERLAY_DIR (host/d012_portable.cpp)
 //
-// On Linux they are main.so and overlays/*.so.
+// On Linux they are main.so and overlays/*.so, on a Mac main.dylib and
+// overlays/*.dylib, in the app's folder in Application Support
+// (d012_portable.hpp, folder()).
 //
 // In the Android app the folder is game-code/ in the app's own storage,
 // where the phone compiles the game's code (host/d012_device_compile.cpp).
@@ -17,7 +19,7 @@
 // register_generated_functions() where a port's build would have linked the
 // corpus (portablekit_add_game(... NO_CORPUS)).
 //
-// On Windows and Linux a copy without game-code/main.dll (main.so) makes it
+// On Windows, Linux and a Mac a copy without game-code/main.dll (main.so) makes it
 // itself before the game's code loads (prepare_at_start, the profile's
 // prepare_game): the release's zip unpacked and started by itself, which no
 // setup or launcher compiled, a copy whose setup compile failed, or on Linux
@@ -42,6 +44,7 @@
 #include "psprecomp/corpus_abi.hpp"
 
 #include "d012_compile_screens.hpp"
+#include "d012_portable.hpp"
 #if defined(__linux__) && !defined(PORTABLEKIT_ANDROID_APP)
 #include "d012_linux_setup.hpp"
 #endif
@@ -81,9 +84,18 @@ std::filesystem::path directory() {
 #if defined(PORTABLEKIT_ANDROID_APP)
     return portablekit::install::user_data_directory() / "game-code";
 #else
-    return portablekit::executable_directory() / "game-code";
+    return portable::folder() / "game-code";
 #endif
 }
+
+// The main executable's corpus library.
+#if defined(_WIN32)
+constexpr const char *kMainLibrary = "main.dll";
+#elif defined(__APPLE__)
+constexpr const char *kMainLibrary = "main.dylib";
+#else
+constexpr const char *kMainLibrary = "main.so";
+#endif
 
 namespace {
 
@@ -96,13 +108,6 @@ void say(const std::string &message) {
 } // namespace
 
 #if !defined(PORTABLEKIT_ANDROID_APP)
-
-// The main executable's corpus library.
-#if defined(_WIN32)
-constexpr const char *kMainLibrary = "main.dll";
-#else
-constexpr const char *kMainLibrary = "main.so";
-#endif
 
 bool prepare_at_start(portablekit::install::InstallerUi *given, const std::filesystem::path &,
                       const std::filesystem::path &) {
@@ -157,11 +162,7 @@ bool prepare_at_start(portablekit::install::InstallerUi *given, const std::files
 namespace psprecomp {
 
 void register_generated_functions(CorpusRuntime &runtime) {
-#if defined(_WIN32)
-    const std::filesystem::path library = d012::game_code::directory() / "main.dll";
-#else
-    const std::filesystem::path library = d012::game_code::directory() / "main.so";
-#endif
+    const std::filesystem::path library = d012::game_code::directory() / d012::game_code::kMainLibrary;
     std::error_code ec;
     if (!std::filesystem::is_regular_file(library, ec)) {
 #if defined(PORTABLEKIT_ANDROID_APP)

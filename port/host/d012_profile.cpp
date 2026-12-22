@@ -53,7 +53,7 @@ namespace d012::game_code {
 bool prepare_at_start(portablekit::install::InstallerUi *ui, const std::filesystem::path &executable,
                       const std::filesystem::path &disc_image);
 }
-#elif defined(_WIN32) && defined(D012_INSTALLER_BUILD)
+#elif (defined(_WIN32) || defined(__APPLE__)) && defined(D012_INSTALLER_BUILD)
 #include <filesystem>
 namespace portablekit::install {
 class InstallerUi;
@@ -79,7 +79,7 @@ bool prepare_game(portablekit::install::InstallerUi *ui, const std::filesystem::
 #elif defined(__linux__)
     if (!d012::update_install::prepare_after_update(ui, executable, disc_image)) return false;
     if (!d012::game_code::prepare_at_start(ui, executable, disc_image)) return false;
-#elif defined(_WIN32)
+#elif defined(_WIN32) || defined(__APPLE__)
     if (!d012::game_code::prepare_at_start(ui, executable, disc_image)) return false;
 #endif
     d012::mod_code::prepare(ui);
@@ -506,7 +506,7 @@ const GameProfile &game() {
         // A copy the Linux setup installed makes the game's code itself after
         // an update from the menu (d012_update_install.cpp).
         .prepare_game = &prepare_game,
-#elif defined(_WIN32) && defined(D012_INSTALLER_BUILD)
+#elif (defined(_WIN32) || defined(__APPLE__)) && defined(D012_INSTALLER_BUILD)
         // A copy without its game code (the release's zip started by itself,
         // or a setup whose compile failed) makes it on the setup's screens
         // (d012_game_code.cpp).

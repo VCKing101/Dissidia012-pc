@@ -35,6 +35,11 @@
 // whose progress it reads through a pipe. The crash report
 // (host/d012_crash_report.cpp) writes to the log.
 //
+// On a Mac, <folder> of an app (Dissidia012.app) is
+// ~/Library/Application Support/Dissidia012-PC: an app is signed, and writing
+// into it breaks the signature. A program outside an app, such as a build's
+// bin/, keeps the folder it is in.
+//
 // A variable already set always wins, so run_d012.py, play_d012.ps1 and the
 // test tools, which set all of them, behave as before. A build directory's
 // bin/ has no game/ beside it, so a developer build is unchanged too. A build
@@ -84,6 +89,17 @@ std::filesystem::path directory();  // host/d012_game_code.cpp
 #endif
 
 namespace d012::portable {
+
+std::filesystem::path folder() {
+    const std::filesystem::path program = portablekit::executable_directory();
+#if defined(__APPLE__)
+    if (program.filename() == "MacOS" && program.parent_path().filename() == "Contents")
+        if (const char *home = std::getenv("HOME"); home != nullptr && *home != '\0')
+            return std::filesystem::path(home) / "Library" / "Application Support" / "Dissidia012-PC";
+#endif
+    return program;
+}
+
 namespace {
 
 // The profile's prefix (d012_profile.cpp, env_prefix). Spelled out because
@@ -250,7 +266,7 @@ struct PortableLayout {
     }
 
     static void apply() {
-        const std::filesystem::path folder = portablekit::executable_directory();
+        const std::filesystem::path folder = portable::folder();
         std::error_code ec;
         const bool game_folder = !folder.empty() && std::filesystem::is_regular_file(folder / "game" / "EBOOT.ELF", ec);
 #if defined(PORTABLEKIT_ANDROID_APP)

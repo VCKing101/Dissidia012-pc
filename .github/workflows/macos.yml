@@ -1,0 +1,87 @@
+# Builds the Mac app on one of GitHub's Macs, runs the tests that need no game
+# and keeps the app as a download of the run for a week. A trial: nothing here
+# publishes a release, and nothing here shows that the game plays on a Mac
+# (docs/port/macos.md). No game file, key or secret is involved.
+name: macOS trial
+
+on:
+  push:
+    branches: [macos]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  app:
+    name: The app
+    runs-on: macos-15
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - name: Tools
+        run: |
+          brew install ninja glslang vulkan-headers vulkan-loader
+          sw_vers
+          clang --version
+
+      - name: Build, test and pack
+        run: tools/port/macos_build.sh
+
+      # Whether a window opens on GitHub's virtual graphics card says little
+      # about a real Mac, so this only leaves its log and picture behind.
+      - name: Open the window
+        continue-on-error: true
+        timeout-minutes: 3
+        run: |
+          mkdir -p build/macos/window
+          D012_LOG_FILE="$PWD/build/macos/window/log.txt" \
+            build/macos/release/stage/Dissidia012.app/Contents/MacOS/Dissidia012 &
+          game=$!
+          sleep 30
+          screencapture -x build/macos/window/screen.png || true
+          kill "$game" || echo "the program had ended by itself"
+          cat build/macos/window/log.txt
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: macos-trial
+          path: |
+            build/macos/release/dist/
+            build/macos/window/
+          retention-days: 7
+
+  framework:
+    name: PortableKit's tests
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - name: PortableKit with the port's patches
+        run: |
+          brew install ninja
+          commit="$(sed -n 's/^kit_commit=//p' tools/port/macos_build.sh)"
+          git init -q kit
+          git -C kit fetch -q --depth 1 https://github.com/TeamGDB/PortableKit.git "$commit"
+          git -C kit checkout -q FETCH_HEAD
+          git -C kit -c user.name=build -c user.email=build@localhost \
+            am -q --keep-cr --whitespace=nowarn "$PWD"/port/portablekit-patches/0*.patch
+
+      - name: Build
+        run: |
+          cmake -S kit -B kit-build -G Ninja -DCMAKE_BUILD_TYPE=Release -DPSPRECOMP_CCACHE=OFF
+          cmake --build kit-build --parallel 3 -- -k 0
+
+      - name: Test
+        run: ctest --test-dir kit-build --output-on-failure --timeout 300

@@ -41,6 +41,12 @@ endif()
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$" AND NOT MSVC)
     add_compile_options(-ffp-contract=off)
 endif()
+# Apple's clang takes the maths functions to leave errno alone, and then makes
+# one call to the system's __sincosf_stret of a sinf and a cosf, past the
+# port's own (host/d012_math.cpp).
+if(APPLE)
+    add_compile_options(-fmath-errno)
+endif()
 add_subdirectory("${D012_PORTABLEKIT_DIR}" portablekit)
 
 # portablekit_add_game() reads <profile>/config/nids.csv for NIDs the
