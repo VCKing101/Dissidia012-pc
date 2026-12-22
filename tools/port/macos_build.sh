@@ -97,7 +97,7 @@ step "Packing the app"
 # keep the file at the repository's root.
 python3 "$repo/tools/port/macos_app/launcher_manifest.py" "$repo/recomplauncher.json" "$work/recomplauncher.json"
 PORTABLEKIT_CHECK_SDK="$(xcrun --sdk macosx --show-sdk-path)" \
-    "$kit/scripts/release_macos.sh" --game "$repo" --packaging "$repo/tools/port/macos_app" \
+    bash "$kit/scripts/release_macos.sh" --game "$repo" --packaging "$repo/tools/port/macos_app" \
     --version "$version" --jobs "$jobs" --zip \
     --notices "$repo/port/fonts/GoudyBookletter1911-OFL.txt" \
     --notices "$repo/port/fonts/Cinzel-OFL.txt" --notices "$repo/port/fonts/Barlow-OFL.txt" \
