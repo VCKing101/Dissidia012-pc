@@ -12,6 +12,7 @@
 #include "d012_data_install.hpp"
 #include "d012_dialogs.hpp"
 #include "d012_disc_mod.hpp"
+#include "d012_mod_scout.hpp"
 #include "d012_discord.hpp"
 #include "d012_dlc.hpp"
 #include "d012_dlc_packs.hpp"
@@ -187,6 +188,10 @@ void register_extra_hle(portablekit::HleRegistrar &hle) {
     survey::install(hle);
     // A modded disc on and off, on the System page (d012_disc_mod.cpp).
     disc_mod::install(hle);
+#if defined(D012_INSTALLER_BUILD)
+    // The hidden start that finds what a disc mod changes (d012_mod_scout.cpp).
+    mod_scout::install();
+#endif
     // Mods and DLC through Android's file picker (d012_android_import.cpp).
     android_import::install(hle);
     // The Discord status (d012_discord.cpp).

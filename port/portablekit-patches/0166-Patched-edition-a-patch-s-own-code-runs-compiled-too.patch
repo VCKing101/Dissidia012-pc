@@ -1,0 +1,474 @@
+From 03106598a6a389f2a2c8f26d6ae212b3610b950c Mon Sep 17 00:00:00 2001
+From: VCKing101 <59761021+VCKing101@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 15:05:58 +1030
+Subject: [PATCH] Patched edition: a patch's own code runs compiled too
+
+Code a patch loads where the release has none ran under the interpreter
+in every session. Such a range, found when the guest invalidates its
+instruction cache over it, is now a module: known by its base and an
+FNV-1a 64 of its bytes, and as long as the file read to its start
+(data_read), since a patch may flush only the first part. One the
+variants library has is registered there and then and compared like any
+region from then on; one it does not have is kept for the port's compile
+step, as module_<base>_<key>.bin and a line in learned.txt.
+<prefix>_NO_PATCHED_MODULES=1 leaves them interpreted.
+
+variables.txt, written by a port that reads the patch, names words of
+the executable the patch keeps data in. They are never compared: each
+new value was another patch of its unit.
+
+<prefix>_PATCHED_CODE_DIR keeps an edition's code in another folder for
+one run, so that a run started only to learn starts from an empty one.
+<prefix>_PATCHED_INTERPRET_ALL takes "modules", and
+<prefix>_TRACE_PATCHED ends a run with what was still interpreted.
+
+Tested with Dissidia 012 and three disc mods on Windows, and one on
+Linux (WSL, no window): their modules run compiled, and no unit goes to
+the interpreter. The framework's tests pass without the ad hoc ones;
+none of them covers modules. Not run: the Steam Deck, Android, another
+game.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ host/hle/hle_io.cpp      |   3 +
+ host/main.cpp            |   1 +
+ host/overlays.cpp        |   9 ++
+ host/overlays.hpp        |   4 +
+ host/patched_edition.cpp | 195 ++++++++++++++++++++++++++++++++++++---
+ host/patched_edition.hpp |  44 ++++++++-
+ 6 files changed, 242 insertions(+), 14 deletions(-)
+
+diff --git a/host/hle/hle_io.cpp b/host/hle/hle_io.cpp
+index 304b0f4..6033ab4 100644
+--- a/host/hle/hle_io.cpp
++++ b/host/hle/hle_io.cpp
+@@ -9,6 +9,7 @@
+ #include "kernel/fast_loading.hpp"
+ #include "kernel/load_trace.hpp"
+ #include "kernel/iso_image.hpp"
++#include "patched_edition.hpp"
+ 
+ #include "psprecomp/common.hpp"
+ #include "portablekit/hle_extension.hpp"
+@@ -459,6 +460,7 @@ static std::uint32_t read_filtered(Runtime &rt, std::uint32_t fd, OpenFile &file
+     const std::size_t count = buffer.empty() ? 0u : file.filter->read(file.position, buffer.data(), buffer.size());
+     buffer.resize(std::min(count, buffer.size()));
+     rt.memory().copy_in(address, buffer);
++    patched::data_read(rt, address, static_cast<std::uint32_t>(buffer.size()));
+     if (file.kind == OpenFile::Kind::Disc) {
+         load_trace::note_disc_read(buffer.size());
+         fast_loading::note_disc_read();
+@@ -532,6 +534,7 @@ std::uint32_t read_file_op(Runtime &rt, std::uint32_t fd, std::uint32_t address,
+         result = static_cast<std::uint32_t>(buffer.size());
+     }
+     rt.memory().copy_in(address, buffer);
++    patched::data_read(rt, address, static_cast<std::uint32_t>(buffer.size()));
+     // A disc read is what tells a load from play (kernel/fast_loading.hpp).
+     if (file.kind == OpenFile::Kind::Disc) {
+         load_trace::note_disc_read(buffer.size());
+diff --git a/host/main.cpp b/host/main.cpp
+index 698c5e3..4e23d24 100644
+--- a/host/main.cpp
++++ b/host/main.cpp
+@@ -527,6 +527,7 @@ int main(int argc, char **argv) {
+         if (portablekit::install::restart_requested_on_exit()) return portablekit::install::restart(argv);
+         std::cout << portablekit::kernel().describe_threads() << "\n";
+         runtime.report_hle_histogram();
++        portablekit::patched::report_interpreted();
+         portablekit::gpu::GeState::report_ignored_commands();
+         portablekit::gpu::census::write();
+         // A quit the player or the game asked for is a success; any other stop
+diff --git a/host/overlays.cpp b/host/overlays.cpp
+index 395fc35..004dc49 100644
+--- a/host/overlays.cpp
++++ b/host/overlays.cpp
+@@ -499,6 +499,15 @@ void recompare_patched_overlays(Runtime &runtime, std::uint32_t from, std::uint3
+     }
+ }
+ 
++bool overlay_window_overlaps(std::uint32_t address, std::uint32_t size) {
++    const std::uint64_t start = address, end = start + size;
++    const std::span<const std::uint32_t> slots = active_overlay_slots();
++    if (!slots.empty() && start < slots.back() && slots.front() < end) return true;
++    for (const OverlayCorpus &corpus : overlay_corpora())
++        if (start < std::uint64_t{corpus.base} + corpus.size && corpus.base < end) return true;
++    return false;
++}
++
+ std::uint64_t patched_overlay_hash(const psprecomp::GuestMemory &memory, std::uint32_t base) {
+     const auto slot = patched_slots().find(base);
+     return slot != patched_slots().end() && slot->second.header == header_hash(memory, base) ? slot->second.corpus : 0u;
+diff --git a/host/overlays.hpp b/host/overlays.hpp
+index e949841..c237ace 100644
+--- a/host/overlays.hpp
++++ b/host/overlays.hpp
+@@ -29,6 +29,10 @@ void forget_unmatched_overlays();
+ // as when the overlay was installed (patched_edition.hpp).
+ void recompare_patched_overlays(psprecomp::Runtime &runtime, std::uint32_t from, std::uint32_t to);
+ 
++// True when [address, address + size) overlaps the overlay slots or a corpus
++// at a fixed address outside them: code the release has, whatever is loaded.
++[[nodiscard]] bool overlay_window_overlaps(std::uint32_t address, std::uint32_t size);
++
+ // The hash of the corpus a patched overlay in the slot at `base` runs on
+ // (patched_edition.hpp), 0 when the slot holds no such image. A port that tells
+ // its overlays apart by their corpus's hash asks this for a patched one.
+diff --git a/host/patched_edition.cpp b/host/patched_edition.cpp
+index d6d87bc..4f234f0 100644
+--- a/host/patched_edition.cpp
++++ b/host/patched_edition.cpp
+@@ -2,6 +2,7 @@
+ 
+ #include "corpus_library.hpp"
+ #include "disc_patch.hpp"
++#include "install/user_data.hpp"
+ #include "kernel/iso_image.hpp"
+ #include "overlay_module.hpp"
+ #include "overlays.hpp"
+@@ -49,6 +50,15 @@ struct State {
+     // The variants library's units, by region, first address and patch key.
+     std::map<std::tuple<std::string, std::uint32_t, std::uint64_t>, void (*)(psprecomp::CorpusRuntime &)> variants;
+     std::set<std::uint64_t> learned;  // the keys in learned.txt
++    std::set<std::uint32_t> variables;  // variables.txt: words never compared
++    // The patch's own code on compiled code, by base (module_region()).
++    struct Module {
++        std::uint64_t key{};
++        std::vector<std::uint8_t> image;  // as it was when it was registered
++        Region region;
++    };
++    std::map<std::uint32_t, Module> modules;
++    std::map<std::uint32_t, std::uint32_t> reads;  // where a file was read to -> how much (data_read)
+     bool overlays_read = false;
+     std::vector<std::vector<std::uint8_t>> overlay_files;
+     std::map<std::uint64_t, std::vector<std::uint8_t>> baselines;
+@@ -124,12 +134,12 @@ const char *g_found_by = "a cache flush";
+ } // namespace
+ 
+ // <prefix>_PATCHED_INTERPRET_ALL: 1 both, "main" the executable only,
+-// "overlays" the patched overlays only.
++// "overlays" the patched overlays only, "modules" the patch's own code only.
+ bool interpret_all_of(std::string_view part) {
+     const char *value = portablekit::env("PATCHED_INTERPRET_ALL");
+     if (value == nullptr) return false;
+     const std::string_view v(value);
+-    return v != "main" && v != "overlays" ? true : v == part;
++    return v != "main" && v != "overlays" && v != "modules" ? true : v == part;
+ }
+ 
+ bool trace_every_word() {
+@@ -166,7 +176,9 @@ void trace_word(psprecomp::Runtime &runtime, std::uint32_t address, std::uint32_
+ namespace {
+ 
+ bool interpreted_wholly(const Region &region) {
+-    return interpret_all_of(region.name == "main" ? "main" : "overlays");
++    return interpret_all_of(region.name == "main"               ? "main"
++                            : region.name.starts_with("module") ? "modules"
++                                                                : "overlays");
+ }
+ 
+ std::string hex64(std::uint64_t value) {
+@@ -193,18 +205,26 @@ Region::Unit *unit_of(psprecomp::Runtime &runtime, Region &region, std::uint32_t
+     return &region.units.emplace(first, unit).first->second;
+ }
+ 
+-// A patch with no compiled variant, kept in learned.txt for the compile step.
+-void learn(const Region &region, const Region::Unit &unit, std::uint64_t key,
+-           const std::vector<std::pair<std::uint32_t, std::uint32_t>> &words) {
+-    State &s = state();
+-    if (!s.learned.insert(key).second) return;
++// learned.txt, to add a line to; made with its first line when it is not there.
++std::optional<std::ofstream> open_learned() {
+     const std::filesystem::path directory = code_directory();
+-    if (directory.empty()) return;
++    if (directory.empty()) return std::nullopt;
+     std::error_code ec;
+     std::filesystem::create_directories(directory, ec);
+     const bool fresh = !std::filesystem::is_regular_file(directory / "learned.txt", ec);
+     std::ofstream out(directory / "learned.txt", std::ios::binary | std::ios::app);
+-    if (fresh) out << "# edition " << s.identity << "\n";
++    if (fresh) out << "# edition " << state().identity << "\n";
++    return out;
++}
++
++// A patch with no compiled variant, kept in learned.txt for the compile step.
++void learn(const Region &region, const Region::Unit &unit, std::uint64_t key,
++           const std::vector<std::pair<std::uint32_t, std::uint32_t>> &words) {
++    State &s = state();
++    if (!s.learned.insert(key).second) return;
++    std::optional<std::ofstream> file = open_learned();
++    if (!file) return;
++    std::ofstream &out = *file;
+     out << hex64(key) << ' ' << region.name << '|' << psprecomp::hex32(unit.first);
+     for (const auto &[address, word] : words) out << ' ' << psprecomp::hex32(address) << '=' << psprecomp::hex32(word);
+     out << '\n';
+@@ -296,6 +316,7 @@ void compare_region(psprecomp::Runtime &runtime, Region &region, std::uint32_t f
+             for (std::uint32_t at = offset; at + 4u <= offset + length; at += 4u) {
+                 if (std::memcmp(memory + at, release + at, 4u) == 0) continue;
+                 const std::uint32_t address = from + at, now = le32(memory + at);
++                if (!state().variables.empty() && state().variables.contains(address)) continue;
+                 const auto [entry, added] = region.patches.try_emplace(address, now);
+                 if (!added && entry->second == now) continue;
+                 entry->second = now;
+@@ -360,7 +381,13 @@ std::filesystem::path code_directory_for(const std::filesystem::path &disc) {
+     return disc.parent_path() / name;
+ }
+ 
+-std::filesystem::path code_directory() { return code_directory_for(state().disc); }
++std::filesystem::path code_directory() {
++    static const std::filesystem::path named = [] {
++        const char *dir = portablekit::env("PATCHED_CODE_DIR");
++        return dir != nullptr && *dir != '\0' ? portablekit::install::path_from_utf8(dir) : std::filesystem::path();
++    }();
++    return named.empty() ? code_directory_for(state().disc) : named;
++}
+ 
+ std::filesystem::path variants_library_path() {
+ #if defined(_WIN32)
+@@ -398,6 +425,14 @@ void load_code(psprecomp::Runtime &) {
+                     s.learned.insert(std::strtoull(line.substr(0, 16).c_str(), nullptr, 16));
+         }
+     }
++    {
++        std::ifstream variables(directory / "variables.txt", std::ios::binary);
++        std::string line;
++        if (std::getline(variables, line) && line == "# edition " + s.identity)
++            while (std::getline(variables, line))
++                if (!line.empty() && line[0] != '#')
++                    s.variables.insert(static_cast<std::uint32_t>(std::strtoul(line.c_str(), nullptr, 16)));
++    }
+     if (!std::filesystem::is_regular_file(library, ec)) return;
+     std::string error;
+     const auto variants = open_code_variants(library, error);
+@@ -584,6 +619,133 @@ void begin(psprecomp::Runtime &runtime, const Edition &edition, std::uint32_t lo
+     }
+ }
+ 
++std::uint64_t module_key(std::uint32_t base, const std::vector<std::uint8_t> &image) {
++    std::uint64_t hash = 0xCBF29CE484222325ull;
++    const auto feed = [&](std::uint8_t byte) {
++        hash ^= byte;
++        hash *= 0x100000001B3ull;
++    };
++    for (const char c : std::string_view("module")) feed(static_cast<std::uint8_t>(c));
++    for (const std::uint32_t value : {base, static_cast<std::uint32_t>(image.size())})
++        for (unsigned i = 0u; i < 4u; ++i) feed(static_cast<std::uint8_t>(value >> (8u * i)));
++    for (const std::uint8_t byte : image) feed(byte);
++    return hash;
++}
++
++std::string module_region(std::uint32_t base, std::uint64_t key) {
++    return "module " + psprecomp::hex32(base).substr(2) + " " + hex64(key);
++}
++
++std::string module_file(std::uint32_t base, std::uint64_t key) {
++    return "module_" + psprecomp::hex32(base).substr(2) + "_" + hex64(key) + ".bin";
++}
++
++namespace {
++
++constexpr std::uint32_t kLargestModule = 4u * 1024u * 1024u;
++
++// Another image comes over the module at `base`.
++void forget_module(psprecomp::Runtime &runtime, std::uint32_t base) {
++    State &s = state();
++    const auto known = s.modules.find(base);
++    if (known == s.modules.end()) return;
++    reset_region(runtime, known->second.region);
++    runtime.unregister_functions(base, known->second.region.end);
++    s.modules.erase(known);
++}
++
++// Puts the code at `base` on its compiled code, when the variants library has it.
++bool put_module(psprecomp::Runtime &runtime, std::uint32_t base, const std::vector<std::uint8_t> &image,
++                std::uint64_t key) {
++    State &s = state();
++    if (interpret_all_of("modules")) return false;
++    const std::string name = module_region(base, key);
++    std::vector<void (*)(psprecomp::CorpusRuntime &)> units;
++    for (auto it = s.variants.lower_bound({name, 0u, 0u}); it != s.variants.end() && std::get<0>(it->first) == name; ++it)
++        if (std::get<2>(it->first) == key) units.push_back(it->second);
++    if (units.empty()) return false;
++    State::Module &module = s.modules[base];
++    module.key = key;
++    module.image = image;
++    module.region.name = name;
++    module.region.start = base;
++    module.region.end = base + static_cast<std::uint32_t>(image.size());
++    module.region.release = module.image.data();
++    runtime.reserve_functions(static_cast<std::uint32_t>(image.size()) / 4u);
++    for (const auto unit : units) unit(runtime);
++    std::cout << "[patched] the mod's own code at " << psprecomp::hex32(base) << " (" << image.size() / 1024u
++              << " KiB) runs compiled, " << units.size() << " unit" << (units.size() == 1u ? "" : "s") << std::endl;
++    return true;
++}
++
++// The patch's own code at [from, to), just made visible to the processor.
++void module_flushed(psprecomp::Runtime &runtime, std::uint32_t from, std::uint32_t to) {
++    State &s = state();
++    static const bool off = portablekit::env("NO_PATCHED_MODULES") != nullptr;
++    if (off) return;
++    const std::uint32_t flushed = to;
++    const auto read = s.reads.find(from);
++    if (read != s.reads.end()) to = std::max(to, from + (read->second & ~3u));
++    const bool whole = to - from >= 16u && to - from <= kLargestModule && (from & 3u) == 0u && (to & 3u) == 0u;
++    const std::uint8_t *memory = whole ? runtime.memory().raw_pointer(from, to - from) : nullptr;
++    // Part of a module already on compiled code: its changed units leave it.
++    if (const auto known = s.modules.find(from); known == s.modules.end() || known->second.region.end != to) {
++        bool inside = false;
++        for (auto &[base, module] : s.modules) {
++            if (from >= module.region.end || flushed <= base) continue;
++            compare_region(runtime, module.region, from, flushed);
++            inside = true;
++        }
++        if (inside) return;
++    }
++    if (memory == nullptr) return;
++    // Not code the release has a corpus for, and not its executable's data.
++    if (from < s.code_start + s.code.size() && to > s.code_start) return;
++    if (overlay_window_overlaps(from, to - from)) return;
++
++    std::vector<std::uint8_t> image(memory, memory + (to - from));
++    const std::uint64_t key = module_key(from, image);
++    if (const auto known = s.modules.find(from); known != s.modules.end()) {
++        // One read from a file is replaced by the next read (data_read), so
++        // until then what changed in it are patches of it.
++        if (known->second.key == key || read != s.reads.end()) {
++            compare_region(runtime, known->second.region, from, flushed);
++            return;
++        }
++        forget_module(runtime, from);
++    }
++    if (put_module(runtime, from, image, key)) return;
++    const std::string name = module_region(from, key);
++    if (code_directory().empty()) return;
++    const std::filesystem::path image_file = code_directory() / module_file(from, key);
++    std::error_code ec;
++    const bool fresh = s.learned.insert(key).second;
++    if (!fresh && std::filesystem::is_regular_file(image_file, ec)) return;
++    std::optional<std::ofstream> out = open_learned();
++    if (!out) return;
++    {
++        std::ofstream file(image_file, std::ios::binary | std::ios::trunc);
++        file.write(reinterpret_cast<const char *>(image.data()), static_cast<std::streamsize>(image.size()));
++    }
++    if (!fresh) return;
++    *out << hex64(key) << ' ' << name << '|' << psprecomp::hex32(from) << ' ' << psprecomp::hex32(to - from) << '\n';
++    std::cout << "[patched] learned the mod's own code at " << psprecomp::hex32(from) << " (" << (to - from) / 1024u
++              << " KiB), interpreted until compiled" << std::endl;
++}
++
++} // namespace
++
++void report_interpreted() {
++    if (!trace_units() || !state().active) return;
++    std::map<std::uint32_t, std::uint64_t> pages;
++    for (const auto &[address, instructions] : psprecomp::interpreter_entry_profile())
++        pages[address & ~0xFFFu] += instructions;
++    for (const auto &[page, instructions] : pages)
++        std::cout << "[patched] interpreted from " << psprecomp::hex32(page) << ": " << instructions << std::endl;
++}
++
++std::size_t learned_count() { return state().learned.size(); }
++
+ bool active() noexcept { return state().active; }
+ 
+ std::string identity() { return state().identity; }
+@@ -598,6 +760,17 @@ void code_flushed(psprecomp::Runtime &runtime, std::uint32_t address, std::uint3
+     }
+     compare_region(runtime, s.main, from, to);
+     recompare_patched_overlays(runtime, from, to);
++    module_flushed(runtime, from, to);
++}
++
++void data_read(psprecomp::Runtime &runtime, std::uint32_t address, std::uint32_t size) {
++    State &s = state();
++    if (!s.active || size < 16u || size > kLargestModule) return;
++    const std::uint32_t at = address & 0x1FFFFFFFu;
++    // A game reads to few places again and again; this only bounds it.
++    if (s.reads.size() >= 4096u) s.reads.clear();
++    s.reads[at] = size;
++    forget_module(runtime, at);
+ }
+ 
+ void data_flushed(psprecomp::Runtime &runtime, std::uint32_t address, std::uint32_t size) {
+diff --git a/host/patched_edition.hpp b/host/patched_edition.hpp
+index 620db18..88904a9 100644
+--- a/host/patched_edition.hpp
++++ b/host/patched_edition.hpp
+@@ -74,6 +74,10 @@ void code_flushed(psprecomp::Runtime &runtime, std::uint32_t address, std::uint3
+ // the instruction cache is invalidated.
+ void data_flushed(psprecomp::Runtime &runtime, std::uint32_t address, std::uint32_t size);
+ 
++// The guest read `size` bytes of a file to `address`: how far a module that
++// was read there goes (module_region() below).
++void data_read(psprecomp::Runtime &runtime, std::uint32_t address, std::uint32_t size);
++
+ // One stretch of recompiled code a patch can change: the executable's code,
+ // or a patched overlay in its slot (overlays.cpp). Its words are compared with
+ // `release`, the image its recompiled code was made from.
+@@ -100,6 +104,30 @@ void compare_region(psprecomp::Runtime &runtime, Region &region, std::uint32_t f
+ // region's code is swapped out (an overlay replaced in its slot).
+ void reset_region(psprecomp::Runtime &runtime, Region &region);
+ 
++// Code of a patch's own, loaded where the release has none (above its memory,
++// or in a heap): found when the guest invalidates its instruction cache over a
++// range outside the executable and the overlay slots. Such a range is a
++// module; when it starts where a file was read to, the module is all that was
++// read, as a patch may flush only the first part of its code. Its name as a
++// region is "module <base> <key>", where the key is FNV-1a 64 over "module",
++// the base, the size and every byte as they were at that flush, so another
++// version of the patch, or the same code at another base, is another module.
++// One the variants library holds is registered there and then, and from then
++// on compared like any region, with the image at that flush in the release's
++// place; one it does not hold runs interpreted and is kept for the compile
++// step: its image as module_<base>_<key>.bin beside learned.txt, and a line
++// there. <prefix>_NO_PATCHED_MODULES=1 leaves them all interpreted.
++[[nodiscard]] std::uint64_t module_key(std::uint32_t base, const std::vector<std::uint8_t> &image);
++[[nodiscard]] std::string module_region(std::uint32_t base, std::uint64_t key);
++[[nodiscard]] std::string module_file(std::uint32_t base, std::uint64_t key);
++
++// How many patches and modules learned.txt lists, those read at start included.
++[[nodiscard]] std::size_t learned_count();
++
++// <prefix>_TRACE_PATCHED: what still ran interpreted, by 4 KiB of code, at the
++// end of a run.
++void report_interpreted();
++
+ // The key of one unit's patch: FNV-1a 64 over the region's name, the unit's
+ // first address and each patched word in address order (address, then word,
+ // little-endian). The variants library and the learned list use it; the
+@@ -113,9 +141,18 @@ void reset_region(psprecomp::Runtime &runtime, Region &region);
+ //   learned.txt          the patches seen with no compiled variant, one per
+ //                        line after the first: `<key> <region>|<first>
+ //                        <address>=<word> ...`
+-//                        (hex), where <region> is "main" or "overlay <hash>"
++//                        (hex), where <region> is "main", "overlay <hash>"
++//                        or "module <base> <key>"; a module itself is
++//                        `<key> module <base> <key>|<base> <size>`
++//   module_*.bin         the modules' images
++//   variables.txt        words of the executable the patch keeps data in, not
++//                        code, one address (hex) per line after the edition
++//                        line, found by a port that reads the patch: they are
++//                        never compared. Optional
+ //   variants.<dll|so>    their compiled code, made from learned.txt by a
+ //                        port's compile step (code_variants.hpp)
++// <prefix>_PATCHED_CODE_DIR names another folder for this run: a run started
++// only to learn starts from an empty one.
+ [[nodiscard]] std::filesystem::path code_directory();
+ // The same for a disc that has not started yet (a port's compile step).
+ [[nodiscard]] std::filesystem::path code_directory_for(const std::filesystem::path &disc);
+@@ -136,8 +173,9 @@ void reset_region(psprecomp::Runtime &runtime, Region &region);
+ void trace_word(psprecomp::Runtime &runtime, std::uint32_t address, std::uint32_t was, std::uint32_t now);
+ 
+ // <prefix>_PATCHED_INTERPRET_ALL, a diagnosis: every unit of `part`
+-// ("main", the executable, or "overlays", the patched overlays) runs under the
+-// interpreter, as an emulator runs the patched disc; 1 for both.
++// ("main", the executable, "overlays", the patched overlays, or "modules", the
++// patch's own code) runs under the interpreter, as an emulator runs the
++// patched disc; 1 for all.
+ // <prefix>_PATCHED_INTERPRET_RANGE=lo-hi (hex) narrows the executable's part.
+ // <prefix>_PATCHED_COMPARE_VBLANK=1 compares the code at every vblank too.
+ [[nodiscard]] bool interpret_all_of(std::string_view part);
+-- 
+2.53.0.windows.1
+
