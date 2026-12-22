@@ -223,13 +223,14 @@ constexpr SharpTexture kSharpTextures[] = {
 
 
 // Battle moves made from two buttons together, one key each (Controls >
-// Keyboard and mouse): the dodge, dash, EX Mode, summon and the two assists.
+// Keyboard and mouse): the dodge, dash, EX Mode, summon, the two assists and
+// Lightning's Paradigm Shift.
 // Each key presses a bit of its own that the port turns into the move, so
 // the game's menus never see R, L or a face button from it
 // (d012_combo_moves.hpp).
-constexpr ComboControl combo(std::size_t i, const char *label, input::Binding key) {
+constexpr ComboControl combo(std::size_t i, const char *label, input::Binding key, bool touch = true) {
     const d012::combo_moves::Move &move = d012::combo_moves::kMoves[i];
-    return {move.key, label, move.buttons, key, input::kNone, move.own_bit};
+    return {move.key, label, move.buttons, key, input::kNone, move.own_bit, touch};
 }
 // Confirm and back in the game's menus alone, on a key or a pad button the
 // player picks (none until then): in a fight they do nothing, so neither is
@@ -250,6 +251,9 @@ constexpr ComboControl kCombos[] = {
     combo(3, "Summon (R + ○)", input::key(25)),        // V
     combo(4, "Brave assist (L + ○)", input::key(29)),  // Z
     combo(5, "HP assist (L + □)", input::key(27)),     // X
+    // On no key until the player picks one, and with no touch button: few
+    // fighters have it (Lightning; Aerith's field in Emendatus), and the touch controls' L and R can be held together.
+    combo(6, "Paradigm Shift (L + R)", input::kNone, false),
     menu_key(0, "Confirm (menus only)", ComboScreen::Confirm),
     menu_key(1, "Back (menus only)", ComboScreen::Back),
 };

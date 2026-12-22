@@ -174,6 +174,7 @@ Some battle moves need two buttons at once. These keys do each one alone:
 | Summon | V | R + ○ |
 | Brave assist | Z | L + ○ |
 | HP assist | X | L + □ |
+| Paradigm Shift (Lightning) | None: pick one | L + R |
 
 Every key can be changed: [Keys and mouse buttons](#controls).
 

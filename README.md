@@ -75,17 +75,17 @@ each step of the portable version on Windows, with pictures.
 - **L and R on the triggers**: the PSP's L and R on LT/RT (L2/R2) instead of LB/RB (L1/R1), and the prompts to
   match (menu's Controls page, **Swap shoulders and triggers**).
 - **Put any control on any gamepad button**: each PSP button, the BGM switch, the camera's recentre, one-button
-  dodge, dash, EX Mode, summon and assists, and a confirm and a back for the menus alone (on the keyboard and mouse
-  these can share a key with another control: the right mouse button can attack in a fight and confirm in the
-  menus), back paddles included. L2 or R2 can share a button with a move: RT can switch the music before a fight
+  dodge, dash, EX Mode, summon, assists and Paradigm Shift (L + R), and a confirm and a back for the menus alone
+  (on the keyboard and mouse these can share a key with another control: the right mouse button can attack in a
+  fight and confirm in the menus), back paddles included. L2 or R2 can share a button with a move: RT can switch the music before a fight
   and dash in it. A picture of your pad shows where each control
   is, and the game's prompts show your buttons (menu's Controls page, **Gamepad buttons**;
   [notes](docs/port/gamepad-buttons.md)).
 - **Choose each player's controller**: player 1 and player 2 each on a controller of your choice or on the keyboard
   and mouse (menu's Controls page, **Player 1** and **Player 2**).
 - **More for keyboard players**: one key each for dodge, dash, EX Mode, summon and both assists, which make the move
-  and do nothing in the menus; the mouse wheel moves through menus and tilts the battle camera; the game's prompts
-  show your keys; a keypad key can do one thing with Num Lock on and another with it off; a key of your choice can
+  and do nothing in the menus, and one of your choice for Lightning's Paradigm Shift (L + R); the mouse wheel moves
+  through menus and tilts the battle camera; the game's prompts show your keys; a keypad key can do one thing with Num Lock on and another with it off; a key of your choice can
   confirm and another go back in the menus without jumping or attacking in a fight. **Keys and mouse buttons**
   on the menu's Controls page puts any control on any key or mouse button, with a picture of the keyboard and mouse
   ([notes](docs/port/keyboard-controls.md)).

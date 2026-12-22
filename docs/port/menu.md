@@ -104,6 +104,11 @@ On Linux the AppImage's setup asks where to install on these screens too, before
 Dissidia's themes are `kMenuColours` in `d012_profile.cpp`. All of them share the faces below and the diamond on the
 left edge of the focused row's bar; they differ only in colour.
 
+A row that cannot be changed now (Right stick D-pad point while the right stick is the camera) is greyed out in
+`text_disabled`. On the focused row's bar that hardly showed (1.06 to 1.41 to 1 in these themes), so since 22 December
+2026 (patch 0165) a focused one takes 60% of the title's colour, about 3 to 1; a focused row that can be changed has 5
+to 10 to 1.
+
 | Theme | Key | Its colours |
 |---|---|---|
 | Recomp Project (the default) | `d012` | From the Dissidia 012 logo: its letters' champagne pewter on the sepia ink round them. The bar fades from pewter into Chaos's slate; section names in slate, 012 in champagne |
@@ -195,8 +200,13 @@ gamepad, windows of 1920×1088 (×4) and 1440×816 (×3, about a Steam Deck's 80
   cancelled ImGui's own move, it left the rows and none showed it. The Disc mods tab sits between Cheats and System,
   and the Video page ends at Local versus. `d012_tests` and PortableKit's 24 framework tests pass (ad hoc left out),
   and `portablekit_host_check` builds.
+- 22 December 2026, greyed-out rows (patch 0165), Windows, 1920×1088, in the default theme, Cosmos (white) and Chaos,
+  each capture looked at: Right stick D-pad point (a slider) and Invert mouse horizontally (a switch) focused, their
+  names, values and controls readable and dimmer than other focused rows; the same rows not focused as before.
 
 ## Not verified
+
+- A greyed-out text field, and the on-screen keyboard's greyed-out keys when selected (patch 0165).
 
 - A real gamepad, the mouse and the keyboard (only the script's virtual pad was used); touch.
 - Linux, the Steam Deck itself, Android; the setups, the AppImage and the app with the new licence files.

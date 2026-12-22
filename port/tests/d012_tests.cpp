@@ -3763,10 +3763,14 @@ void test_combo_moves() {
                                                                                     " has a bit of its own");
         all |= m.own_bit;
     }
-    // The PSP's buttons stop at 0x02000000 (the Memory Stick).
-    expect(all == kOwnBits && (kOwnBits & 0x03FFFFFFu) == 0u, "combo moves: the own bits are none of the PSP's");
+    // The PSP gives a game the buttons up to 0x8000, and keeps HOME (0x10000)
+    // to the Memory Stick (0x02000000) for its system.
+    expect(all == kOwnBits && (kOwnBits & 0x01FFFFFFu) == 0u, "combo moves: the own bits are none a game reads");
     expect(moves_of(kMoves[0].own_bit | kMoves[5].own_bit | kR | kCross) == 0x21u && bits_of(0x21u) == (kMoves[0].own_bit | kMoves[5].own_bit),
            "combo moves: a frame's moves round trip, buttons left out");
+    expect(moves_of(kMoves[6].own_bit) == 0x40u && bits_of(0x40u) == kMoves[6].own_bit &&
+               as_buttons(kMoves[6].own_bit | kCross) == (kL | kR | kCross),
+           "combo moves: Paradigm Shift is the seventh, L and R for what knows only buttons");
 
     // Table B's rows for R, L and the face buttons (docs/research/pad-module.md 3.2).
     const Row rows[] = {
@@ -3776,6 +3780,8 @@ void test_combo_moves() {
         {kR | kCircle, std::uint64_t{0x40} << 32},      // summon
         {kL | kCircle, std::uint64_t{0x40000} << 32},   // Brave assist
         {kL | kSquare, std::uint64_t{0x80000} << 32},   // HP assist
+        {kL | kR, std::uint64_t{0x20000} << 32},        // Paradigm Shift
+        {kL | kR | 0x1u, std::uint64_t{0x4000} << 32},  // with SELECT: not the key's
         {kR, std::uint64_t{0x20} << 32},                // block
         {kCross, 0x00100000u | std::uint64_t{0x8} << 32},
         {kCircle, std::uint64_t{0x1} << 32},
@@ -3787,7 +3793,15 @@ void test_combo_moves() {
            "combo moves: R and cross held give the dodge, the block and cross's bits");
     expect(together_only(rows, kR | kCross) == std::uint64_t{0x10} << 32,
            "combo moves: the dodge's key gives the dodge alone");
-    const std::uint64_t want[] = {0x10, 0x80, 0x100, 0x40, 0x40000, 0x80000};
+    const std::uint64_t want[] = {0x10, 0x80, 0x100, 0x40, 0x40000, 0x80000, 0x20000};
+    static_assert(std::size(want) == kMoves.size());
+    // Paradigm Shift's key answers the shift's own two queries and nothing else.
+    expect(shift_button(kShiftAsksL, PAD_HELD) == kL && shift_button(kShiftAsksR, PAD_PRESSED) == kR,
+           "combo moves: the shift's check is given L held, then R pressed");
+    expect(shift_button(kShiftAsksL, PAD_PRESSED) == 0u && shift_button(kShiftAsksR, PAD_HELD) == 0u &&
+               shift_button(0x08B36C84u, PAD_HELD) == 0u,
+           "combo moves: no other query is, the block's (battle 0x08B36C84) among them");
+    expect(std::string(kMoves[kParadigmShift].key) == "paradigm_shift", "combo moves: Paradigm Shift's place");
     for (std::size_t i = 0; i < kMoves.size(); ++i)
         expect(together_only(rows, kMoves[i].buttons) == want[i] << 32,
                std::string("combo moves: ") + kMoves[i].key + "'s key gives its move alone");
@@ -3988,7 +4002,17 @@ void test_replay_track() {
     expect(!has_moves(late) && encode(late)[4] == 1u, "replay track: a move past the replay's end is not one");
     std::vector<std::uint8_t> moved_newer = moved_bytes;
     moved_newer[4] = static_cast<std::uint8_t>(kFormatVersion + 1u);
-    expect(decode(moved_newer).status == Decoded::Newer, "replay track: a format past 2 is refused as newer");
+    expect(decode(moved_newer).status == Decoded::Newer, "replay track: a format past this build's is refused as newer");
+    // A move format 2's copies do not know (Paradigm Shift, bit 6): format 3.
+    Track shifted = moved;
+    shifted.moves[1][18].moves = 0x40u;
+    const std::vector<std::uint8_t> shifted_bytes = encode(shifted);
+    expect(shifted_bytes[4] == 3u && format_of(moved) == 2u, "replay track: a track with Paradigm Shift is format 3");
+    const DecodeResult shifted_back = decode(shifted_bytes);
+    expect(shifted_back.status == Decoded::Ok, "replay track: format 3 decodes (" + shifted_back.reason + ")");
+    replay_test::same_track(shifted_back.track, shifted, "replay track: Paradigm Shift round trips");
+    static_assert((1u << d012::combo_moves::kMoves.size()) - 1u == 0x7Fu && kFormat2Moves == 0x3Fu,
+                  "a new move needs a new format");
     std::vector<std::uint8_t> as_old = moved_bytes;
     as_old[4] = 1u;
     replay_test::put32(as_old, as_old.size() - 4u,

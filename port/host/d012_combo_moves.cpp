@@ -107,7 +107,7 @@ std::uint32_t hidden(Guest *g, gaddr pad, std::uint32_t field) {
                        g_ld8(g, kConfirmIsCross) == 1u);
 }
 
-bool answers(Guest *g, gaddr pad, std::uint32_t field, std::uint32_t lo, std::uint32_t hi) {
+bool answers(Guest *g, gaddr pad, std::uint32_t field, std::uint32_t lo, std::uint32_t hi, std::uint32_t from) {
     if (field >= kRawPadMasks || !in_ram(g, pad, kLogicalPadSize)) return false;
     if ((g_ld32(g, pad + kLogicalPadFlags) & 1u) != 0u || pad_muted(g)) return false;
     const gaddr src = g_ld32(g, pad + LOGICALPAD_SRC);
@@ -123,11 +123,18 @@ bool answers(Guest *g, gaddr pad, std::uint32_t field, std::uint32_t lo, std::ui
     // raw pad's confirm or cancel.
     if ((own & kMenuBits) != 0u)
         actions |= menu_logical(std::span<const Row>(rows.data(), read_rows(g, kTableA, rows)), own);
-    // A move: what the pad's own table B gives the move's two buttons.
+    // Paradigm Shift: table A's L, then its R, to the shift's own check alone.
+    if ((own & kMoves[kParadigmShift].own_bit) != 0u) {
+        if (const std::uint32_t button = shift_button(from, field); button != 0u)
+            actions |= translate(std::span<const Row>(rows.data(), read_rows(g, kTableA, rows)), button);
+    }
+    // Any other move: what the pad's own table B gives the move's two buttons.
     if ((own & kOwnBits) != 0u) {
         const std::span<const Row> used(rows.data(), read_rows(g, g_ld32(g, pad + LOGICALPAD_ACTION_MAP), rows));
-        for (const Move &move : kMoves)
-            if ((own & move.own_bit) != 0u) actions |= together_only(used, move.buttons);
+        for (std::size_t i = 0; i < kMoves.size(); ++i) {
+            if (i != kParadigmShift && (own & kMoves[i].own_bit) != 0u)
+                actions |= together_only(used, kMoves[i].buttons);
+        }
     }
     return ((static_cast<std::uint32_t>(actions) & lo) | (static_cast<std::uint32_t>(actions >> 32) & hi)) != 0u;
 }

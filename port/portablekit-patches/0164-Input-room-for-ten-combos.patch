@@ -1,0 +1,122 @@
+From 2a53c37b2e0237563bcb526755201eda5c87a682 Mon Sep 17 00:00:00 2001
+From: VCKing101 <59761021+VCKing101@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 12:20:16 +1030
+Subject: [PATCH] Input: room for ten combos
+
+A profile could name eight. Dissidia 012 had eight (six battle moves and
+two menu keys) and now adds a ninth, Lightning's Paradigm Shift (L and R
+together).
+
+Combo9 and Combo10 are actions like the others, and the extra buttons
+that may share a combo's key are kept from bit 16 of `sharing`, above
+the combos' bits, instead of bit 8. The touch controls still show the
+first eight that ask for a button.
+
+The framework's tests pass without the ad hoc ones. Run with Dissidia
+012 on Windows. Not run elsewhere.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ docs/PROFILE_GUIDE.md   | 4 ++--
+ host/input/bindings.cpp | 5 +++--
+ host/input/bindings.hpp | 8 +++++---
+ tests/input_tests.cpp   | 4 ++--
+ 4 files changed, 12 insertions(+), 9 deletions(-)
+
+diff --git a/docs/PROFILE_GUIDE.md b/docs/PROFILE_GUIDE.md
+index f66d7d2..ef38355 100644
+--- a/docs/PROFILE_GUIDE.md
++++ b/docs/PROFILE_GUIDE.md
+@@ -69,9 +69,9 @@ Two more are for a port that goes further than the PSP did, and both are null un
+ 
+ `extra_buttons` names the buttons a modern pad has and a PSP lacks (`input::kExtraL2`, `kExtraR2`, `kExtraL3`, `kExtraR3`) that the port itself gives a meaning, reading them with `hle_extension::extra_buttons()`; the game never sees them. With L2 or R2 named, the triggers press those instead of copies of L and R (a trigger profile the player picks still wins), and Keys and mouse buttons (a page opened from the Controls page's Keyboard and mouse section) lists bindings for the buttons named (`input.bind.l2` and so on; 1 and 3 are L2 and R2 by default). Gamepad buttons (a page opened from its Gamepad section) lists a row for each too (`input.pad.l2` and so on; LT, RT, the stick clicks by default), named by `extra_labels` when the profile gives one ("L2 (BGM menu or battle)"), else L2, R2, L3, R3. `<prefix>_NO_EXTRA_BUTTONS=1` treats it as empty. Without it the triggers press L and R and the menu lists none of them.
+ 
+-`extras_beside_combos` names those of them the port reads only where the game makes no combo (its menus, say). A key or a pad button may then be on one of them and on a combo whose keys are its own (not `shares_keys`) at once: Controls takes it from neither for the other, a button pressed again on one of its rows leaves that row only, and the one press is the extra button where the port reads it and the combo where the game makes it. A shared pad button is not its row's to give in a trade. `extras_beside_combos_note` is a sentence for those rows' help saying where each acts. `portablekit::binding_sharing()` is what the menu and settings pass as `sharing`: `sharing_combos()`, and these extra buttons from bit 8 (`input::sharing_extras`). Dissidia 012 names L2 and R2, its loading screen's music switch, which may share a button with its battle moves.
++`extras_beside_combos` names those of them the port reads only where the game makes no combo (its menus, say). A key or a pad button may then be on one of them and on a combo whose keys are its own (not `shares_keys`) at once: Controls takes it from neither for the other, a button pressed again on one of its rows leaves that row only, and the one press is the extra button where the port reads it and the combo where the game makes it. A shared pad button is not its row's to give in a trade. `extras_beside_combos_note` is a sentence for those rows' help saying where each acts. `portablekit::binding_sharing()` is what the menu and settings pass as `sharing`: `sharing_combos()`, and these extra buttons from bit 16 (`input::sharing_extras`). Dissidia 012 names L2 and R2, its loading screen's music switch, which may share a button with its battle moves.
+ 
+-`combos` are moves the game makes from two of the PSP's buttons together, each a `ComboControl`: the key settings.ini keeps it under (`input.bind.<key>`), the label the menu shows, the SceCtrlButtons it presses, and the key or mouse button bound to it until the player says otherwise. Keys and mouse buttons lists one row each after the PSP's own controls, and so does Gamepad buttons (`input.pad.<key>`, no button by default); the key or pad button presses all of its buttons in the same read, which a game that tests "R held and × pressed" takes as the move. With an `own_bit` (a SceCtrlButtons bit the game never reads) it presses that bit instead, and the port makes the move from it itself, so the game's menus never see the buttons; `<prefix>_COMBOS_AS_BUTTONS=1` goes back to the buttons. The same row can stand for one button that the port gives a narrower meaning through its own bit, such as × only where the game's menus confirm. The touch controls show a button for each combo, unless its `touch` is false (one that only does what their own buttons already do). A combo whose `screen` is `ComboScreen::Confirm` or `ComboScreen::Back` also works on the framework's own screens (the menu, messages, save lists, the keyboard): its keys, mouse buttons and pad buttons do what Enter or Esc does there, except a key pressed while text is typed and the left mouse button. A combo with `shares_keys` may have keys and mouse buttons that another control has too: Controls takes none from that control for it, nor from it for that control (two such combos still never share one; nor do they share pad buttons), and the buttons held only by such keys are reported apart (`input::PadInput::shared`, `hle_extension::shared_buttons()`, `SecondPad::shared`), for the port to hide where the combo acts. At most `input::kCombos`. Dissidia 012 lists its dodge (R + ×), dash, EX Mode, summon and two assists, and a confirm and a back for its menus alone, which its screens take as OK and back and whose keys may also be another control's (the right mouse button confirms in its menus and attacks with ○ in a fight).
++`combos` are moves the game makes from two of the PSP's buttons together, each a `ComboControl`: the key settings.ini keeps it under (`input.bind.<key>`), the label the menu shows, the SceCtrlButtons it presses, and the key or mouse button bound to it until the player says otherwise. Keys and mouse buttons lists one row each after the PSP's own controls, and so does Gamepad buttons (`input.pad.<key>`, no button by default); the key or pad button presses all of its buttons in the same read, which a game that tests "R held and × pressed" takes as the move. With an `own_bit` (a SceCtrlButtons bit the game never reads) it presses that bit instead, and the port makes the move from it itself, so the game's menus never see the buttons; `<prefix>_COMBOS_AS_BUTTONS=1` goes back to the buttons. The same row can stand for one button that the port gives a narrower meaning through its own bit, such as × only where the game's menus confirm. The touch controls show a button for each combo, unless its `touch` is false (one that only does what their own buttons already do). A combo whose `screen` is `ComboScreen::Confirm` or `ComboScreen::Back` also works on the framework's own screens (the menu, messages, save lists, the keyboard): its keys, mouse buttons and pad buttons do what Enter or Esc does there, except a key pressed while text is typed and the left mouse button. A combo with `shares_keys` may have keys and mouse buttons that another control has too: Controls takes none from that control for it, nor from it for that control (two such combos still never share one; nor do they share pad buttons), and the buttons held only by such keys are reported apart (`input::PadInput::shared`, `hle_extension::shared_buttons()`, `SecondPad::shared`), for the port to hide where the combo acts. At most `input::kCombos` (10), of which the touch controls show the first `input::touch::kMaxCombos` (8) with `touch`. Dissidia 012 lists its dodge (R + ×), dash, EX Mode, summon, two assists and Paradigm Shift (L + R), and a confirm and a back for its menus alone, which its screens take as OK and back and whose keys may also be another control's (the right mouse button confirms in its menus and attacks with ○ in a fight).
+ 
+ `keyboard_defaults` changes the framework's keyboard and mouse for a game played otherwise. Only bindings settings.ini does not hold are taken from it, with one exception: the mouse wheel. Wheel Up and Wheel Down are bindings like a key (each notch presses its control for two of the game's pad reads and lets go for two, `<prefix>_WHEEL_HOLD` and `<prefix>_WHEEL_GAP` change that), and a settings.ini from before they existed held every binding; so a file without `input.bindings_version=2` gets the defaults' wheel bindings added where their control has room and the wheel is bound nowhere else, once. Binding the wheel to D-pad up and down there makes it move through the game's lists. With Num Lock off, the keypad's number keys are keys of their own, named after the keys printed under the numbers (Keypad Up for 8, Keypad Clear for 5, Keypad Home for 7 and so on), so one keypad key can press one control with Num Lock on and another with it off; a keypad key bound only one way presses it whatever Num Lock says (`input::key_held`). `<prefix>_NO_NUM_LOCK_KEYS=1` reads the numbers whatever Num Lock says.
+ 
+diff --git a/host/input/bindings.cpp b/host/input/bindings.cpp
+index 5be0f54..8f91732 100644
+--- a/host/input/bindings.cpp
++++ b/host/input/bindings.cpp
+@@ -66,14 +66,15 @@ constexpr ActionInfo kInfo[kActions] = {
+     // A profile's combos are named by the profile (GameProfile::combos).
+     {"combo1", "Combo 1"},         {"combo2", "Combo 2"},          {"combo3", "Combo 3"},
+     {"combo4", "Combo 4"},         {"combo5", "Combo 5"},          {"combo6", "Combo 6"},
+-    {"combo7", "Combo 7"},         {"combo8", "Combo 8"},
++    {"combo7", "Combo 7"},         {"combo8", "Combo 8"},          {"combo9", "Combo 9"},
++    {"combo10", "Combo 10"},
+ };
+ 
+ // SceCtrlButtons for the actions that are buttons.
+ constexpr std::uint32_t kButtonBits[kActions] = {
+     0u, 0u, 0u, 0u, 0x1000u, 0x2000u, 0x4000u, 0x8000u, 0x0100u, 0x0200u, 0x0008u, 0x0001u,
+     0x0010u, 0x0080u, 0x0040u, 0x0020u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u,
+-    0u,      0u,      0u,      0u,      0u, 0u, 0u, 0u,
++    0u,      0u,      0u,      0u,      0u, 0u, 0u, 0u, 0u, 0u,
+ };
+ static_assert(sizeof kButtonBits / sizeof kButtonBits[0] == kActions);
+ static_assert(sizeof kInfo / sizeof kInfo[0] == kActions);
+diff --git a/host/input/bindings.hpp b/host/input/bindings.hpp
+index 724e81e..50a0252 100644
+--- a/host/input/bindings.hpp
++++ b/host/input/bindings.hpp
+@@ -58,12 +58,14 @@ enum class Action : std::uint8_t {
+     Combo6,
+     Combo7,
+     Combo8,
++    Combo9,
++    Combo10,
+     Count
+ };
+ inline constexpr std::size_t kActions = static_cast<std::size_t>(Action::Count);
+ // Every action takes up to two keys or buttons.
+ inline constexpr std::size_t kSlots = 2u;
+-inline constexpr std::size_t kCombos = 8u;
++inline constexpr std::size_t kCombos = 10u;
+ // Combo1 + index; the index of a combo action, or -1 for any other.
+ [[nodiscard]] constexpr Action combo_action(std::size_t index) {
+     return static_cast<Action>(static_cast<std::size_t>(Action::Combo1) + index);
+@@ -171,11 +173,11 @@ bool parse(std::string_view text, Slots &slots);
+     const int combo = combo_index(action);
+     return combo >= 0 && ((sharing >> combo) & 1u) != 0u;
+ }
+-// From bit 8 of `sharing`, the extra buttons (kExtra* bits) that may have the
++// From bit 16 of `sharing`, the extra buttons (kExtra* bits) that may have the
+ // key or pad button of a combo whose keys are its own, one that does not
+ // share them (GameProfile::extras_beside_combos): one press is then the extra
+ // button where the port reads it and the combo where the game makes it.
+-inline constexpr unsigned kSharingExtrasShift = 8u;
++inline constexpr unsigned kSharingExtrasShift = 16u;
+ static_assert(kCombos <= kSharingExtrasShift);
+ [[nodiscard]] constexpr std::uint32_t sharing_extras(std::uint32_t extras) {
+     return (extras & (kExtraL2 | kExtraR2 | kExtraL3 | kExtraR3)) << kSharingExtrasShift;
+diff --git a/tests/input_tests.cpp b/tests/input_tests.cpp
+index db8da80..b62698a 100644
+--- a/tests/input_tests.cpp
++++ b/tests/input_tests.cpp
+@@ -316,7 +316,7 @@ void test_button_prompts() {
+ 
+ // One key for two buttons together, and the mouse wheel as presses.
+ void test_combos_and_wheel() {
+-    check(combo_index(Action::Combo1) == 0 && combo_index(Action::Combo8) == 7 && combo_index(Action::R3) == -1 &&
++    check(combo_index(Action::Combo1) == 0 && combo_index(Action::Combo10) == 9 && combo_index(Action::R3) == -1 &&
+               combo_action(2) == Action::Combo3,
+           "combo actions are numbered from Combo1");
+     check(default_bindings()[static_cast<std::size_t>(Action::Combo1)][0] == kNone,
+@@ -781,7 +781,7 @@ void test_extras_beside_combos() {
+     constexpr std::uint32_t sharing = sharing_extras(kExtraL2 | kExtraR2) | (1u << 7u);
+     const Action dodge = combo_action(0), dash = combo_action(1), confirm = combo_action(7);
+     check(sharing_extras(kExtraR3) == (kExtraR3 << kSharingExtrasShift) && sharing_extras(0xF0u) == 0u,
+-          "the extra buttons are kept from bit 8");
++          "the extra buttons are kept above the combos' bits");
+     check(extra_beside_combo(Action::R2, dash, sharing) && extra_beside_combo(dash, Action::L2, sharing) &&
+               !extra_beside_combo(Action::R3, dash, sharing) && !extra_beside_combo(Action::R2, confirm, sharing) &&
+               !extra_beside_combo(Action::R2, Action::Cross, sharing) &&
+-- 
+2.53.0.windows.1
+
