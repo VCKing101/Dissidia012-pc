@@ -38,6 +38,7 @@ jobs:
       # Whether a window opens on GitHub's virtual graphics card says little
       # about a real Mac, so this only leaves its log and picture behind.
       - name: Open the window
+        if: '!cancelled()'
         continue-on-error: true
         timeout-minutes: 3
         run: |

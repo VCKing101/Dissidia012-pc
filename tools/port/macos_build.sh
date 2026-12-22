@@ -96,13 +96,26 @@ step "Packing the app"
 # RecompLauncher reads this one beside the app; the other systems' downloads
 # keep the file at the repository's root.
 python3 "$repo/tools/port/macos_app/launcher_manifest.py" "$repo/recomplauncher.json" "$work/recomplauncher.json"
+packed=1
 PORTABLEKIT_CHECK_SDK="$(xcrun --sdk macosx --show-sdk-path)" \
     bash "$kit/scripts/release_macos.sh" --game "$repo" --packaging "$repo/tools/port/macos_app" \
     --version "$version" --jobs "$jobs" --zip \
     --notices "$repo/port/fonts/GoudyBookletter1911-OFL.txt" \
     --notices "$repo/port/fonts/Cinzel-OFL.txt" --notices "$repo/port/fonts/Barlow-OFL.txt" \
     --extra "$work/recomplauncher.json" \
-    "$build"
+    "$build" || packed=0
+if [[ $packed -eq 0 && -d "$PORTABLEKIT_RELEASE_WORK/stage/Dissidia012.app" ]]; then
+    # What the script's check for this machine's paths found, and where it is
+    # in the file; the app itself is made by then, so the checks below still run.
+    step "Not packed: this machine's paths in the app"
+    find "$PORTABLEKIT_RELEASE_WORK/stage/Dissidia012.app" -type f | while IFS= read -r file; do
+        found="$(LC_ALL=C strings -a -t x "$file" | grep -F -e "$HOME" -e "/$(id -un)/" -e "$repo" | head -20 || true)"
+        [[ -n "$found" ]] || continue
+        printf '%s\n%s\n' "$file" "$found"
+        otool -l "$file" | grep -E '^ *(sectname|segname|offset|size|fileoff|filesize|symoff|stroff|strsize) ' | paste - - - - | head -40
+        nm -ap "$file" | grep -F "$HOME" | head -10 || true
+    done
+fi
 
 step "The packed app makes and loads code"
 app="$PORTABLEKIT_RELEASE_WORK/stage/Dissidia012.app/Contents/MacOS"
@@ -114,6 +127,7 @@ app="$PORTABLEKIT_RELEASE_WORK/stage/Dissidia012.app/Contents/MacOS"
 code=0
 "$app/psp_recomp" --help > /dev/null 2>&1 || code=$?
 [[ $code -lt 126 ]] || { echo "error: psp_recomp does not start ($code)" >&2; exit 1; }
+[[ $packed -eq 1 ]] || { echo "error: the app was not packed (see above)" >&2; exit 1; }
 
 step "The zip, installed and started as RecompLauncher does it"
 "$repo/tools/port/macos_launcher_check.sh" "$PORTABLEKIT_RELEASE_WORK"/dist/*.zip "$work/launcher-check"
