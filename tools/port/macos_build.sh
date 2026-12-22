@@ -76,6 +76,10 @@ fi
 step "Building the port"
 # No path of this machine in the program: the release script refuses one.
 map="-ffile-prefix-map=$work=. -ffile-prefix-map=$repo=."
+# FFmpeg is built during this step and keeps its options as text in its
+# libraries, so the same map reaches it through clang's own variable instead
+# (Apple's clang puts the full path of bytestream.h in libavcodec).
+CCC_OVERRIDE_OPTIONS="# +-ffile-prefix-map=$work=. +-Qunused-arguments" \
 cmake -S "$repo/port" -B "$build" -G Ninja \
     -DCMAKE_BUILD_TYPE=Release \
     -DPORTABLEKIT_RELEASE=ON \
