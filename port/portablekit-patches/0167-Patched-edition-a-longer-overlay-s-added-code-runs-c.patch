@@ -1,0 +1,307 @@
+From 738d591b256abd147467d433404a18673b9627c6 Mon Sep 17 00:00:00 2001
+From: VCKing101 <59761021+VCKing101@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 20:42:46 +1030
+Subject: [PATCH] Patched edition: a longer overlay's added code runs compiled
+
+A patched overlay can be longer than the release's. What its disc has
+past the release's end ran interpreted, since the slot has a corpus for
+the release's part only. It is a module of the patch's own now, with its
+image from the patched disc, so its key does not depend on when the
+overlay was first called.
+
+The slot keeps its region: another overlay may cover the same addresses,
+so it is compared only while its overlay is loaded, and dropped with it.
+Nothing changes without a patched edition.
+
+Tested with Dissidia 012: a mod whose menu overlay is 3.7 KB longer.
+The framework's tests pass without the ad hoc ones; none covers this.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ host/overlays.cpp        |   6 +-
+ host/patched_edition.cpp | 143 +++++++++++++++++++++++++++++----------
+ host/patched_edition.hpp |   9 +++
+ 3 files changed, 121 insertions(+), 37 deletions(-)
+
+diff --git a/host/overlays.cpp b/host/overlays.cpp
+index 004dc49..21d77ed 100644
+--- a/host/overlays.cpp
++++ b/host/overlays.cpp
+@@ -315,6 +315,7 @@ struct PatchedSlot {
+     std::uint64_t header{};
+     std::uint64_t corpus{};
+     patched::Region region;  // its words and units against the release's image
++    patched::Region tail;    // the patch's own code past the release's end
+ };
+ std::map<std::uint32_t, PatchedSlot> &patched_slots() {
+     static std::map<std::uint32_t, PatchedSlot> slots;
+@@ -361,7 +362,7 @@ bool install_patched_overlay(Runtime &runtime, std::uint32_t slot_start) {
+     installed_overlays()[slot_start] = best->hash;
+     installed_headers()[slot_start] = header;
+     PatchedSlot &slot = patched_slots()[slot_start];
+-    slot = PatchedSlot{header, best->hash, {}};
++    slot = PatchedSlot{header, best->hash, {}, {}};
+     std::ostringstream name;
+     name << "overlay " << std::hex << std::uppercase << std::setw(16) << std::setfill('0') << best->hash;
+     slot.region.name = name.str();
+@@ -373,6 +374,7 @@ bool install_patched_overlay(Runtime &runtime, std::uint32_t slot_start) {
+     // Just loaded, so every word that differs is the patch's: none is data the
+     // game wrote yet.
+     patched::compare_region(runtime, slot.region, slot.region.start, slot.region.end);
++    patched::install_overlay_tail(runtime, slot_start, slot_start + best->size, slot.tail);
+     return true;
+ }
+ 
+@@ -476,6 +478,7 @@ void revalidate_overlays(Runtime &runtime) {
+         const auto started = std::chrono::steady_clock::now();
+         if (const auto patched_slot = patched_slots().find(slot_start); patched_slot != patched_slots().end()) {
+             patched::reset_region(runtime, patched_slot->second.region);
++            patched::drop_overlay_tail(runtime, patched_slot->second.tail);
+             patched_slots().erase(patched_slot);
+         }
+         if (overlay_parking()) runtime.park_functions(corpus->hash, corpus->base, corpus->base + corpus->size);
+@@ -496,6 +499,7 @@ void recompare_patched_overlays(Runtime &runtime, std::uint32_t from, std::uint3
+         // Swapped out: compared whole when it is installed again.
+         if (slot.header != header_hash(runtime.memory(), slot_start)) continue;
+         patched::compare_region(runtime, slot.region, from, to);
++        patched::compare_region(runtime, slot.tail, from, to);
+     }
+ }
+ 
+diff --git a/host/patched_edition.cpp b/host/patched_edition.cpp
+index 4f234f0..ef85c9b 100644
+--- a/host/patched_edition.cpp
++++ b/host/patched_edition.cpp
+@@ -25,6 +25,7 @@
+ #include <span>
+ #include <sstream>
+ #include <tuple>
++#include <utility>
+ 
+ namespace portablekit::patched {
+ namespace {
+@@ -61,6 +62,8 @@ struct State {
+     std::map<std::uint32_t, std::uint32_t> reads;  // where a file was read to -> how much (data_read)
+     bool overlays_read = false;
+     std::vector<std::vector<std::uint8_t>> overlay_files;
++    bool own_overlays_read = false;
++    std::vector<std::vector<std::uint8_t>> own_overlay_files;  // the patched disc's
+     std::map<std::uint64_t, std::vector<std::uint8_t>> baselines;
+ };
+ 
+@@ -451,13 +454,10 @@ void load_code(psprecomp::Runtime &) {
+               << " of the mod's code from " << library.string() << std::endl;
+ }
+ 
+-void read_release_overlays() {
+-    State &s = state();
+-    if (s.overlays_read) return;
+-    s.overlays_read = true;
+-    if (s.release_disc.empty()) return;
+-    IsoImage disc(s.release_disc);
+-    // Every executable image the disc holds beside the main one.
++// Every executable image a disc holds beside the main one.
++void read_overlays(const std::filesystem::path &from, std::vector<std::vector<std::uint8_t>> &files) {
++    if (from.empty()) return;
++    IsoImage disc(from);
+     std::vector<std::string> pending{"PSP_GAME/USRDIR"};
+     while (!pending.empty()) {
+         const std::string directory = pending.back();
+@@ -475,11 +475,31 @@ void read_release_overlays() {
+             if (disc.read(std::uint64_t(entry->lba) * IsoImage::kSectorSize, magic) != 4u ||
+                 std::memcmp(magic, "\x7F" "ELF", 4u) != 0)
+                 continue;
+-            if (auto bytes = read_file(disc, path)) s.overlay_files.push_back(std::move(*bytes));
++            if (auto bytes = read_file(disc, path)) files.push_back(std::move(*bytes));
+         }
+     }
+ }
+ 
++void read_release_overlays() {
++    State &s = state();
++    if (std::exchange(s.overlays_read, true)) return;
++    read_overlays(s.release_disc, s.overlay_files);
++}
++
++// The first segment `file` loads, when it loads at `base`.
++std::span<const std::uint8_t> image_at(const std::vector<std::uint8_t> &file, std::uint32_t base) {
++    if (file.size() < 0x34u) return {};
++    const std::uint32_t table = le32(file.data() + 28u);
++    const std::uint32_t count = le16(file.data() + 44u), entry = le16(file.data() + 42u);
++    for (std::uint32_t i = 0; i < count && table + std::uint64_t{i + 1u} * entry <= file.size(); ++i) {
++        const std::uint8_t *row = file.data() + table + i * entry;
++        if (le32(row) != 1u || le32(row + 8u) != base) continue;
++        const std::uint32_t offset = le32(row + 4u), size = le32(row + 16u);
++        if (offset + std::uint64_t{size} <= file.size()) return {file.data() + offset, size};
++    }
++    return {};
++}
++
+ } // namespace
+ 
+ std::filesystem::path requested_disc() {
+@@ -654,9 +674,10 @@ void forget_module(psprecomp::Runtime &runtime, std::uint32_t base) {
+     s.modules.erase(known);
+ }
+ 
+-// Puts the code at `base` on its compiled code, when the variants library has it.
+-bool put_module(psprecomp::Runtime &runtime, std::uint32_t base, const std::vector<std::uint8_t> &image,
+-                std::uint64_t key) {
++// Puts the code at `base` on its compiled code, when the variants library has
++// it. `image` stays where it is for as long as `region` is used.
++bool register_module(psprecomp::Runtime &runtime, std::uint32_t base, std::span<const std::uint8_t> image,
++                     std::uint64_t key, Region &region) {
+     State &s = state();
+     if (interpret_all_of("modules")) return false;
+     const std::string name = module_region(base, key);
+@@ -664,13 +685,10 @@ bool put_module(psprecomp::Runtime &runtime, std::uint32_t base, const std::vect
+     for (auto it = s.variants.lower_bound({name, 0u, 0u}); it != s.variants.end() && std::get<0>(it->first) == name; ++it)
+         if (std::get<2>(it->first) == key) units.push_back(it->second);
+     if (units.empty()) return false;
+-    State::Module &module = s.modules[base];
+-    module.key = key;
+-    module.image = image;
+-    module.region.name = name;
+-    module.region.start = base;
+-    module.region.end = base + static_cast<std::uint32_t>(image.size());
+-    module.region.release = module.image.data();
++    region.name = name;
++    region.start = base;
++    region.end = base + static_cast<std::uint32_t>(image.size());
++    region.release = image.data();
+     runtime.reserve_functions(static_cast<std::uint32_t>(image.size()) / 4u);
+     for (const auto unit : units) unit(runtime);
+     std::cout << "[patched] the mod's own code at " << psprecomp::hex32(base) << " (" << image.size() / 1024u
+@@ -678,11 +696,44 @@ bool put_module(psprecomp::Runtime &runtime, std::uint32_t base, const std::vect
+     return true;
+ }
+ 
++bool put_module(psprecomp::Runtime &runtime, std::uint32_t base, const std::vector<std::uint8_t> &image,
++                std::uint64_t key) {
++    State::Module module{key, image, {}};
++    if (!register_module(runtime, base, module.image, key, module.region)) return false;
++    state().modules[base] = std::move(module);  // the image's bytes stay where they are
++    return true;
++}
++
++// Keeps code the variants library does not have for the compile step.
++void learn_module(std::uint32_t base, std::span<const std::uint8_t> image, std::uint64_t key) {
++    State &s = state();
++    if (code_directory().empty()) return;
++    const std::filesystem::path image_file = code_directory() / module_file(base, key);
++    std::error_code ec;
++    const bool fresh = s.learned.insert(key).second;
++    if (!fresh && std::filesystem::is_regular_file(image_file, ec)) return;
++    std::optional<std::ofstream> out = open_learned();
++    if (!out) return;
++    {
++        std::ofstream file(image_file, std::ios::binary | std::ios::trunc);
++        file.write(reinterpret_cast<const char *>(image.data()), static_cast<std::streamsize>(image.size()));
++    }
++    if (!fresh) return;
++    *out << hex64(key) << ' ' << module_region(base, key) << '|' << psprecomp::hex32(base) << ' '
++         << psprecomp::hex32(static_cast<std::uint32_t>(image.size())) << '\n';
++    std::cout << "[patched] learned the mod's own code at " << psprecomp::hex32(base) << " (" << image.size() / 1024u
++              << " KiB), interpreted until compiled" << std::endl;
++}
++
++bool modules_off() {
++    static const bool off = portablekit::env("NO_PATCHED_MODULES") != nullptr;
++    return off;
++}
++
+ // The patch's own code at [from, to), just made visible to the processor.
+ void module_flushed(psprecomp::Runtime &runtime, std::uint32_t from, std::uint32_t to) {
+     State &s = state();
+-    static const bool off = portablekit::env("NO_PATCHED_MODULES") != nullptr;
+-    if (off) return;
++    if (modules_off()) return;
+     const std::uint32_t flushed = to;
+     const auto read = s.reads.find(from);
+     if (read != s.reads.end()) to = std::max(to, from + (read->second & ~3u));
+@@ -715,26 +766,46 @@ void module_flushed(psprecomp::Runtime &runtime, std::uint32_t from, std::uint32
+         forget_module(runtime, from);
+     }
+     if (put_module(runtime, from, image, key)) return;
+-    const std::string name = module_region(from, key);
+-    if (code_directory().empty()) return;
+-    const std::filesystem::path image_file = code_directory() / module_file(from, key);
+-    std::error_code ec;
+-    const bool fresh = s.learned.insert(key).second;
+-    if (!fresh && std::filesystem::is_regular_file(image_file, ec)) return;
+-    std::optional<std::ofstream> out = open_learned();
+-    if (!out) return;
+-    {
+-        std::ofstream file(image_file, std::ios::binary | std::ios::trunc);
+-        file.write(reinterpret_cast<const char *>(image.data()), static_cast<std::streamsize>(image.size()));
+-    }
+-    if (!fresh) return;
+-    *out << hex64(key) << ' ' << name << '|' << psprecomp::hex32(from) << ' ' << psprecomp::hex32(to - from) << '\n';
+-    std::cout << "[patched] learned the mod's own code at " << psprecomp::hex32(from) << " (" << (to - from) / 1024u
+-              << " KiB), interpreted until compiled" << std::endl;
++    learn_module(from, image, key);
+ }
+ 
+ } // namespace
+ 
++void install_overlay_tail(psprecomp::Runtime &runtime, std::uint32_t slot, std::uint32_t end, Region &tail) {
++    State &s = state();
++    if (!s.active || modules_off()) return;
++    if (!std::exchange(s.own_overlays_read, true)) read_overlays(s.disc, s.own_overlay_files);
++    // The disc's overlay that is in the slot: hooks may be written over it already.
++    const std::uint32_t size = end - slot;
++    const std::uint8_t *memory = runtime.memory().raw_pointer(slot, size);
++    if (memory == nullptr) return;
++    std::span<const std::uint8_t> best;
++    std::size_t fewest = SIZE_MAX;
++    for (const std::vector<std::uint8_t> &file : s.own_overlay_files) {
++        const std::span<const std::uint8_t> image = image_at(file, slot);
++        if (image.size() < size) continue;
++        std::size_t changed = 0u;
++        for (std::uint32_t at = 0u; at + 4u <= size; at += 4u)
++            if (std::memcmp(memory + at, image.data() + at, 4u) != 0) ++changed;
++        if (changed < fewest) best = image, fewest = changed;
++    }
++    if (best.empty() || fewest * 8u > size / 4u) return;
++    const std::span<const std::uint8_t> image = best.subspan(size, (best.size() - size) & ~std::size_t{3u});
++    if (image.size() < 16u || image.size() > kLargestModule || (end & 3u) != 0u ||
++        runtime.memory().raw_pointer(end, static_cast<std::uint32_t>(image.size())) == nullptr)
++        return;
++    const std::uint64_t key = module_key(end, {image.begin(), image.end()});
++    if (register_module(runtime, end, image, key, tail)) compare_region(runtime, tail, tail.start, tail.end);
++    else learn_module(end, image, key);
++}
++
++void drop_overlay_tail(psprecomp::Runtime &runtime, Region &tail) {
++    if (tail.release == nullptr) return;
++    reset_region(runtime, tail);
++    runtime.unregister_functions(tail.start, tail.end);
++    tail = {};
++}
++
+ void report_interpreted() {
+     if (!trace_units() || !state().active) return;
+     std::map<std::uint32_t, std::uint64_t> pages;
+diff --git a/host/patched_edition.hpp b/host/patched_edition.hpp
+index 88904a9..289ae03 100644
+--- a/host/patched_edition.hpp
++++ b/host/patched_edition.hpp
+@@ -121,6 +121,15 @@ void reset_region(psprecomp::Runtime &runtime, Region &region);
+ [[nodiscard]] std::string module_region(std::uint32_t base, std::uint64_t key);
+ [[nodiscard]] std::string module_file(std::uint32_t base, std::uint64_t key);
+ 
++// A patched overlay can be longer than the release's: what its disc has past
++// `end`, the release's last byte in the slot, is code of the patch's own too,
++// and a module like any other (its image is the disc's). It is only there with
++// its overlay, so the slot keeps its region, `tail`, compares it with the
++// overlay's and drops it as another image comes into the slot. `tail` stays
++// empty when there is none, or none compiled yet (then it is learned).
++void install_overlay_tail(psprecomp::Runtime &runtime, std::uint32_t slot, std::uint32_t end, Region &tail);
++void drop_overlay_tail(psprecomp::Runtime &runtime, Region &tail);
++
+ // How many patches and modules learned.txt lists, those read at start included.
+ [[nodiscard]] std::size_t learned_count();
+ 
+-- 
+2.53.0.windows.1
+

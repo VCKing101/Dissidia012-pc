@@ -192,6 +192,10 @@ them, so the port keeps that code and lets PortableKit's interpreter run only wh
     - **The mod's own code** (`patched::module_region`): code a mod loads where the release has none, 64 KiB at
       `0x0BFE0000` in Emendatus 12.5.26. It is known by its base and an FNV-1a 64 of its bytes, kept as
       `module_<base>_<key>.bin`, and compiled whole. It was interpreted in every session until now.
+    - **Code past the end of an overlay** (23 December, PortableKit patch 0167): Emendatus's menu overlay is 3.7 KB
+      longer than the release's (`0x08B59258` to `0x08B5A144`), and that part ran interpreted. It is a module too, with
+      its bytes from the mod's disc. It is only there while the menu is: the battle overlay covers the same addresses.
+      So it is compared and dropped with the overlay in the slot (`patched::install_overlay_tail`).
     - `found.txt` says which version of the finder looked at which edition, so it is done once for each version of a
       mod. When it fails twice, or is turned off, the mod is learned as it is played (11), and the interpreter runs
       whatever has no compiled variant, as before.
@@ -213,6 +217,17 @@ them, so the port keeps that code and lets PortableKit's interpreter run only wh
     hidden start 9 s, the same `learned.txt` as on Windows line for line, 83 parts in 1 min 4 s; that start and the
     next learned nothing more, with no unit on the interpreter.
     Not run: the Steam Deck, Android, online, Story Mode and the Labyrinth with the code found this way.
+
+**The mod's code and the port's replacements** (23 December). Emendatus changes 53 functions of the executable, 30 of
+the battle overlay and 34 of the menu overlay; the port replaces 147. Three are on both lists: the character record
+(`0x088CB164`, where the port calls the mod's version, issue 23) and the Manikin look's two (`0x088D5AC8`,
+`0x088D5E0C`), which only call the mod's version while a disc mod plays. The mod's own code for the music and the pad in
+the menus (`0x08B59E38`, `0x08B59EB0`) goes on to the port's versions.
+A mod with 64 MiB may keep its data and its stack above `0x0A000000`, which two of the port's checks took for a bad
+address: the guard on a save made during a local versus or Training battle (`d012_versus.cpp`), and the Options row that
+opens the browser for the Japanese disc (`d012_voices_menu.cpp`). Both take addresses up to `0x0C000000` while a disc
+mod plays, and are as they were without one. V: with 12.5.26, the row opens the browser; after a Training battle the
+save's changed bytes are put back. Not run: a save made while the battle is still on.
 
 Port side (`port/host/d012_disc_mod.cpp`): the Disc mods page's rows (on the System page until patch 0139), `settings.ini`'s `disc_mod.image` and
 `disc_mod.enabled`, and the profile's `patched_disc`. Also changed: `PACKAGE.BIN` is served up to its size on the

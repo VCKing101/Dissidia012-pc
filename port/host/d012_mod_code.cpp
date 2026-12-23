@@ -77,7 +77,7 @@ using portablekit::install::path_to_utf8;
 
 // Raised when finding finds more, so that mods found by an earlier version
 // are looked at again.
-constexpr int kFindVersion = 1;
+constexpr int kFindVersion = 2;
 constexpr int kMostTries = 2;  // of a hidden start that fails
 constexpr const char *kFoundFile = "found.txt";
 constexpr unsigned kFindShare = 15u;     // of 100, of the whole
