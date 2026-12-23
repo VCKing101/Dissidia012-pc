@@ -31,7 +31,8 @@ constexpr const char *kCancelNote = "Cancelling keeps the parts made so far: the
 } // namespace
 
 Result run(install::InstallerUi *given, const std::string &title,
-           const std::function<int(install::InstallerUi *ui, const Hooks &hooks)> &compile, const std::string &stage) {
+           const std::function<int(install::InstallerUi *ui, const Hooks &hooks)> &compile, const std::string &stage,
+           const std::string &cancel_note) {
     std::unique_ptr<install::InstallerUi> own;
     if (given == nullptr) own = install::make_installer_ui();
     install::InstallerUi *ui = given != nullptr ? given : own.get();
@@ -82,7 +83,7 @@ Result run(install::InstallerUi *given, const std::string &title,
     if (own_screens) layer.set_interactive(true);
 #endif
     try {
-        if (ui != nullptr) ui->run_task(title, work, kCancelNote);
+        if (ui != nullptr) ui->run_task(title, work, cancel_note.empty() ? kCancelNote : cancel_note);
         else work();
     } catch (const install::InstallCancelled &) {
         cancelled = true;
@@ -95,8 +96,7 @@ Result run(install::InstallerUi *given, const std::string &title,
     // Cancelled as the last part finished: the code is made, so it is used.
     if (code == 0) return {Outcome::Done, {}};
     if (cancelled) {
-        std::cout << "[game-code] compiling cancelled; the next start goes on from the parts already made"
-                  << std::endl;
+        std::cout << "[game-code] cancelled: " << title << std::endl;
         return {Outcome::Cancelled, {}};
     }
     return {Outcome::Failed, last};

@@ -88,6 +88,7 @@
 
 #include "app_paths.hpp"
 #include "corpus_library.hpp"
+#include "d012_disc_mod.hpp"
 #include "d012_linux_setup.hpp"
 #include "d012_mod_scan.hpp"
 #include "d012_update_install.hpp"
@@ -129,6 +130,7 @@
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <shellapi.h>
 #else
 #include <fcntl.h>
 #include <spawn.h>
@@ -1761,6 +1763,20 @@ static int prepare(int argc, char **argv) {
     return d012::compile_game::main(static_cast<int>(compile.size()) - 1, compile.data());
 }
 
+// A path the program was given. On Windows argv has only the letters of the
+// system's own code page; the command line has them all.
+static std::filesystem::path path_argument(char **argv, int index) {
+#if defined(_WIN32)
+    int count = 0;
+    if (LPWSTR *wide = CommandLineToArgvW(GetCommandLineW(), &count)) {
+        const std::filesystem::path path = index < count ? std::filesystem::path(wide[index]) : std::filesystem::path();
+        LocalFree(wide);
+        if (!path.empty()) return path;
+    }
+#endif
+    return argv[index];
+}
+
 int main(int argc, char **argv) {
     // A restart (an update, Restart now, Set up game data again): the run that
     // started this one ends first (PortableKit's install/installer.hpp).
@@ -1772,6 +1788,9 @@ int main(int argc, char **argv) {
     if (argc >= 2 && std::string_view(argv[1]) == "--linux-setup") return d012::linux_setup::main(argc, argv);
 #endif
     if (argc >= 2 && std::string_view(argv[1]) == "--compile-game") return d012::compile_game::main(argc, argv);
+    // The Windows setup's optional disc mod, after --compile-game.
+    if (argc == 3 && std::string_view(argv[1]) == "--prepare-disc-mod")
+        return d012::disc_mod::prepare_from_command_line(path_argument(argv, 2));
     // An update that stopped half way is finished before the game's code loads.
     if (argc == 1 && d012::update_install::finish_at_start()) return 0;
     return d012_portablekit_main(argc, argv);
