@@ -126,9 +126,9 @@ const
   IsoPageText = 'Choose the .iso of your own Dissidia 012 Duodecim Final Fantasy disc (USA ULUS10566 or Europe ULES01505). '
     + 'Setup reads the game from it, decrypts its program and compiles the game''s code for your PC. '
     + 'Nothing is downloaded, and nothing made from your disc leaves your PC.';
-  ModPageText = 'A disc mod changes the game''s disc, such as Emendatus. If you have one, choose its file: a patch (.xdelta) '
-    + 'or a disc image already patched (.iso). Leave this empty to play the game as it is on your disc.'
-    + #13#10#13#10 + 'You can add a mod, or turn it off, at any time on the game menu''s Disc mods page.';
+  ModPageText = 'If you don''t know what this is, leave it empty and click Next. You can add a mod later, on the game menu''s '
+    + 'Disc mods page.' + #13#10#13#10 + 'A disc mod changes the game''s disc, such as Emendatus. If you have one, choose its file: a patch (.xdelta) '
+    + 'or a disc image already patched (.iso).';
   MinimumIsoBytes = 100000000;
   SynchronizeAccess = $00100000;
   GameExitWaitMs = 60000;

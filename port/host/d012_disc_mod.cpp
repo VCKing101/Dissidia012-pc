@@ -556,23 +556,24 @@ void ask_at_setup() {
                 ui::begin_panel("##setup-disc-mod", "Play with a disc mod?", kSubtitle, false);
                 ui::begin_content();
                 ImGui::Dummy({0.0f, ImGui::GetFontSize() * 0.3f});
-                ui::paragraph("A disc mod changes the game's disc, such as Emendatus. If you have one, choose its file "
-                              "now: a patch (.xdelta) or a disc image already patched (.iso).");
+                ui::paragraph("If you don't know what this is, you can continue and add one later, on the menu's Disc "
+                              "mods page.");
                 ImGui::Dummy({0.0f, ImGui::GetFontSize() * 0.4f});
-                ui::paragraph("You can add one, or turn it off, at any time on the menu's Disc mods page.",
+                ui::paragraph("A disc mod changes the game's disc, such as Emendatus. If you have one, choose its file: "
+                              "a patch (.xdelta) or a disc image already patched (.iso).",
                               ui::colors::kTextDim);
                 if (!error.empty()) ui::paragraph(error, ui::colors::kDanger);
                 ImGui::Dummy({0.0f, ImGui::GetFontSize() * 0.6f});
                 ui::RowOptions none;
                 none.description = "Sets up the game as it is on your disc.";
                 if (std::exchange(first, false)) ui::focus_next_row();
-                if (ui::button_row("No mod", none)) done = true;
+                if (ui::button_row("Continue without a mod", none)) done = true;
                 ui::RowOptions choose_row;
                 choose_row.description = "The mod is set up after the game, which adds a few minutes. It keeps its own "
                                          "saves.";
                 if (ui::button_row("Choose a disc mod…", choose_row)) browse = true;
                 ui::begin_footer();
-                ui::hints({{ui::Control::Confirm, "Select"}, {ui::Control::Back, "No mod"}});
+                ui::hints({{ui::Control::Confirm, "Select"}, {ui::Control::Back, "Continue without a mod"}});
                 ui::end_panel();
                 return !done && !browse;
             },

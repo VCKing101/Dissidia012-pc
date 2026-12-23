@@ -108,11 +108,11 @@ usual Windows file window instead, if you prefer it.
 
 ![The Disc image found screen: the disc passed its checks, with the choices Copy it into the data folder (Recommended) and Use it where it is](../images/beginners/setup-3-found.png)
 
-**5. Play with a disc mod?** Most players choose **No mod**. If you have a mod for the game's disc, such as Emendatus,
-choose **Choose a disc mod…** and its `.xdelta` file. It is set up after the game, which adds a few minutes. You can
-also add or turn off a mod later, on the menu's [Disc mods](#disc-mods) page.
+**5. Play with a disc mod?** If you don't know what this is, choose **Continue without a mod**. You can add one later,
+on the menu's [Disc mods](#disc-mods) page. If you have a mod for the game's disc, such as Emendatus, choose
+**Choose a disc mod…** and its `.xdelta` file. It is set up after the game, which adds a few minutes.
 
-![The Play with a disc mod? screen, with the choices No mod and Choose a disc mod…](../images/beginners/setup-disc-mod.png)
+![The Play with a disc mod? screen, with the choices Continue without a mod and Choose a disc mod…](../images/beginners/setup-disc-mod.png)
 
 **6. Wait while the game is made.** The game turns your disc into a program for your PC. This takes a few minutes
 (about 4 to 6 on a recent PC, longer on an older one). Nothing is downloaded and nothing leaves your PC. You can

@@ -238,7 +238,7 @@ them, so the port keeps that code and lets PortableKit's interpreter run only wh
       mods page.
 
     V (Windows): on the zip's screens, Emendatus 12.5.26 chosen in the first setup, then **Play** into the modded
-    game with its own code compiled; **No mod**; a file that is no mod, refused with the reason; Cancel while the patch
+    game with its own code compiled; **Continue without a mod**; a file that is no mod, refused with the reason; Cancel while the patch
     is applied, and a patch cut short, each then playing the game's own disc. A silent run of the Windows setup with
     `/DISCMOD`: 84 parts in 1 min 2 s after the game's own code, and the installed copy's first start learned nothing
     and had no unit on the interpreter. The new page seen in the wizard. A patch in a folder with accented and Japanese
