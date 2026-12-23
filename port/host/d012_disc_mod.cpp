@@ -6,7 +6,9 @@
 // way only the sectors the mod changes are kept, in
 // data/disc-mods/<name>.pkdisc (PortableKit's disc_patch.hpp). The game then
 // reads that file as the modded disc, taking every other sector from its own
-// image. No second image and no patching tool.
+// image. No second image and no patching tool. The code the mod changes is
+// then found and compiled in the same go (d012_mod_code.cpp), except for a mod
+// that is playing as it is prepared again: that waits for the next start.
 //
 // Online, a mod's disc is known by its identity (the sectors it changes,
 // whichever way it was prepared): its copies meet only copies playing the same
@@ -33,6 +35,9 @@
 #include "disc_patch.hpp"
 #include "install/user_data.hpp"
 #include "patched_edition.hpp"
+#if defined(D012_INSTALLER_BUILD)
+#include "d012_mod_code.hpp"
+#endif
 #include "profile.hpp"
 
 #if defined(PORTABLEKIT_HAS_RENDERER)
@@ -53,6 +58,7 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include <utility>
 
 namespace d012::disc_mod {
 namespace {
@@ -123,6 +129,9 @@ struct Preparation {
     bool image = false;  // a patched disc image, not a patch
     std::string error;   // for the player, once it failed
     std::string done;    // for the player, once it is ready
+    bool compiling = false;  // the mod is prepared; its code is being made
+    std::string step;        // of the compile
+    unsigned percent = 0u;
     ~Preparation() {
         progress.cancel = true;
         if (worker.joinable()) worker.join();
@@ -168,6 +177,43 @@ std::optional<std::string> prepare_now(const std::filesystem::path &patch, porta
     return std::nullopt;
 }
 
+// Finds and compiles the code the prepared mod changes, on the preparation's
+// thread. What to add to its summary, for the player.
+std::string compile_code([[maybe_unused]] const std::filesystem::path &disc) {
+#if defined(D012_INSTALLER_BUILD) && !defined(PORTABLEKIT_ANDROID_APP)
+    {
+        State &s = state();
+        std::lock_guard guard(s.lock);
+        if (s.playing == disc) return " Its code is compiled at the next start.";
+    }
+    Preparation &p = preparation();
+    {
+        std::lock_guard guard(p.lock);
+        p.compiling = true;
+    }
+    std::string why;
+    const mod_code::Outcome outcome = mod_code::compile(
+        disc,
+        [&p](const std::string &message, unsigned percent) {
+            std::lock_guard guard(p.lock);
+            p.step = message;
+            p.percent = percent;
+        },
+        [&p] { return p.progress.cancel.load(); }, why);
+    switch (outcome) {
+    case mod_code::Outcome::Done: std::cout << "[disc mod] the mod's code is compiled" << std::endl; return {};
+    case mod_code::Outcome::Cancelled:
+        std::cout << "[disc mod] compiling the mod's code cancelled" << std::endl;
+        return " Its code is compiled at the next start.";
+    case mod_code::Outcome::Failed: break;
+    }
+    std::cout << "[disc mod] the mod's code is not compiled: " << why << std::endl;
+    return " Its code could not be compiled, so it runs slower. The next start tries again.";
+#else
+    return {};
+#endif
+}
+
 void start_preparation(const std::filesystem::path &patch) {
     Preparation &p = preparation();
     if (p.running) return;
@@ -181,6 +227,9 @@ void start_preparation(const std::filesystem::path &patch) {
         p.image = !portablekit::disc_patch::is_patch_file(patch);
         p.error.clear();
         p.done.clear();
+        p.compiling = false;
+        p.step.clear();
+        p.percent = 0u;
     }
     p.running = true;
     p.worker = std::thread([patch] {
@@ -188,7 +237,10 @@ void start_preparation(const std::filesystem::path &patch) {
         std::filesystem::path out;
         std::string summary;
         const std::optional<std::string> error = prepare_now(patch, p.progress, out, summary);
-        if (!error) choose(out);
+        if (!error) {
+            choose(out);
+            summary += compile_code(out);
+        }
         {
             std::lock_guard guard(p.lock);
             if (error) p.error = *error == "Cancelled" ? "Cancelled. Nothing was kept." : *error;
@@ -206,6 +258,7 @@ struct Picker {
     std::filesystem::path folder;
     std::string error;
     bool preparing = false;  // the panel shows the preparation
+    bool offered = false;    // and the finished mod's row has had the focus
 };
 Picker &picker() {
     static Picker p;
@@ -225,9 +278,14 @@ ui::FileBrowser::Options browser_options() {
 bool preparation_frame(bool back) {
     Preparation &p = preparation();
     std::string name, error, done;
-    bool image = false;
+    bool image = false, compiling = false;
+    std::string step;
+    unsigned percent = 0u;
     {
         std::lock_guard guard(p.lock);
+        compiling = p.compiling;
+        step = p.step;
+        percent = p.percent;
         name = p.name;
         image = p.image;
         error = p.error;
@@ -235,7 +293,14 @@ bool preparation_frame(bool back) {
     }
     ui::begin_panel("##disc-mod", "Preparing the mod", "Disc mod", true);
     ui::begin_content();
-    if (p.running) {
+    bool close = false, offers = false;
+    if (p.running && compiling) {
+        ui::paragraph("Compiling the code " + name + " changes. This takes a minute or two, once for each version of "
+                      "the mod.");
+        ui::progress_bar(static_cast<float>(percent) / 100.0f, std::to_string(percent) + "%");
+        ui::paragraph(step.empty() ? std::string("Starting…") : step, ui::colors::kTextDim);
+        if (back) p.progress.cancel = true;
+    } else if (p.running) {
         const std::uint64_t made = p.progress.done, total = p.progress.total;
         ui::paragraph(image ? "Comparing " + name + " with your copy of the game's disc. Only what differs is kept; "
                               "this takes a minute or less."
@@ -248,12 +313,30 @@ bool preparation_frame(bool back) {
         ui::paragraph(name + ": " + error, ui::colors::kDanger);
     } else {
         ui::paragraph(name + " is ready: " + done);
-        ui::paragraph("Turn on Play the modded disc on the Disc mods page, then restart the game.");
+        offers = true;
+        ui::RowOptions play;
+        play.description = "Closes the game and starts it again with the mod. Progress since your last save is lost. "
+                           "Play the modded disc on the Disc mods page turns the mod off again.";
+        ImGui::Spacing();
+        if (!std::exchange(picker().offered, true)) ui::focus_next_row();
+        if (ui::button_row("Restart and play the mod", play)) {
+            {
+                State &s = state();
+                std::lock_guard guard(s.lock);
+                s.enabled = true;
+            }
+            save_setting(kEnabledKey, "1");
+            portablekit::install::request_restart_on_exit();
+            // The game's next flip quits, and it flips once this panel is closed.
+            ui::request_quit();
+            close = true;
+        }
     }
     ui::begin_footer();
-    ui::hints({{ui::Control::Back, p.running ? "Cancel" : "Close"}});
+    if (offers) ui::hints({{ui::Control::Confirm, "Select"}, {ui::Control::Back, "Close"}});
+    else ui::hints({{ui::Control::Back, p.running ? "Cancel" : "Close"}});
     ui::end_panel();
-    return p.running || !back;
+    return p.running || !(back || close);
 }
 
 bool picker_frame() {
@@ -307,6 +390,7 @@ bool picker_frame() {
     }
     p.error.clear();
     p.preparing = true;
+    p.offered = false;
     start_preparation(chosen);
     return true;
 }
@@ -331,8 +415,8 @@ void page_rows() {
 
     ui::RowOptions choose_row;
     choose_row.description = "A mod that patches the game's disc, such as Emendatus: its patch (.xdelta) or a disc "
-                             "image already patched (.iso). The code the mod changes runs slower until the next start "
-                             "compiles it.";
+                             "image already patched (.iso). The code it changes is compiled right away, which takes a "
+                             "minute or two.";
 #if defined(PORTABLEKIT_ANDROID_APP)
     choose_row.disabled = true;
     choose_row.note = "Not on Android yet";

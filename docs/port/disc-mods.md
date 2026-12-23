@@ -3,7 +3,7 @@
 Prototype of 19-21 November 2026. A disc mod is a patch to the game's disc, such as [Emendatus](#emendatus), which
 the community distributes as an xdelta patch for PPSSPP. The port takes the patch as it is: it applies it once to the
 player's own disc image, keeps only what it changes, and plays that on its own compiled code. The game's code is not
-recompiled: only the parts the mod changes are compiled, at the start after they are first played (11 below). No
+recompiled: only the parts the mod changes are compiled, as the mod is chosen (11 below). No
 second disc image is made, and the mod is switched on and off with a restart.
 
 Conventions as in the other port notes: "V:" verified (by a run, a trace or a capture), "I:" inference.
@@ -13,12 +13,11 @@ Conventions as in the other port notes: "V:" verified (by a run, a trace or a ca
 **Very early access: expect bugs.** Disc mods were added because players asked to play Emendatus in this port.
 Known so far with Emendatus: a battle against Chaos stops the game as it loads.
 
-The code a mod changes runs slower until it is compiled for your machine. The game notes it as you play, and the next
-start compiles it, once, on a screen of its own ("Compiling Emendatus11.18.26's code"; under a minute on a PC). So
-the first session with a mod, and the first time you reach a new part of it, can stutter on slower machines such as
-the Steam Deck; from the next start on, that part runs as fast as the game's own. Cancelling the compile starts the
-game anyway, and the next start compiles again. The compiled code is kept in `disc-mods/<mod>.code` in the data
-folder.
+The code a mod changes is compiled for your machine as you choose the mod, once for each version of it: one to two
+minutes on a PC. You do not need to install or run anything else. A mod chosen before this was added is compiled at
+the next start instead. Cancelling is fine: the mod still plays, but some of its code runs slower, and the next start
+compiles it. The compiled code is kept in `disc-mods/<mod>.code` in the data folder.
+On Android the code is compiled at the start after it is first played.
 
 For full Emendatus support, use [LiinkPK's Dissidia 012 recomp](https://github.com/LiinkPK/Dissidia012-PC), the
 project Emendatus officially supports.
@@ -28,8 +27,9 @@ and System):
 
 - **Choose the mod…** opens a file browser over the game. Choose the mod's patch (`.xdelta`), as its makers hand it
   out: the port applies it to the game's disc it was set up with, in a few seconds, and keeps only the sectors it
-  changes in `disc-mods/<name>.pkdisc` in the data folder (25 MB for Emendatus). A disc image already patched
+  changes in `disc-mods/<name>.pkdisc` in the data folder (25 to 43 MB for Emendatus). A disc image already patched
   (`.iso`) works too: it is compared with the game's disc and kept the same way, so the image is no longer needed.
+  Then it compiles the mod's code, and **Restart and play the mod** starts it.
 - **Play the modded disc** turns it on or off from the next start; **Restart the game now** restarts at once.
 - **Playing** and **Mod** say which disc this start plays and which mod is chosen.
 
@@ -172,6 +172,62 @@ them, so the port keeps that code and lets PortableKit's interpreter run only wh
     Setup, a Rematch, one more after Battle Setup) each had the field, the loader hook ran with the battle
     overlay's number at each load, and the two hooked units went to their variants and back by their own 4096
     addresses. PortableKit's framework tests pass, with the case in `test_unit_variants`.
+12. The changed code is found before anyone plays (22 December, PortableKit patch 0166; `host/d012_mod_code.cpp`), so
+    that a mod is compiled from its patch and its first session is not interpreted. The Disc mods page does it as the
+    mod is prepared (`mod_code::compile`), and a start does it for a mod prepared earlier (`mod_code::prepare`). Not
+    on Android, where a mod is still learned as it is played.
+    - **A hidden start** (`host/d012_mod_scout.cpp`): the same program runs as a child, with no window or sound, a
+      memory stick and a code folder of its own (`<mod>.code/scout/`), as fast as it can. It loads the mod as a real
+      start does, through the title and the title demo's battle, and so writes the mod's changes to the executable
+      and to the menu and battle overlays into `learned.txt`. It ends once nothing new was learned for 3,600 vblanks
+      (and after 7,200, since the demo's battle loads at about 4,190), at 18,000 at the latest: 4 to 7 s here. It is
+      stopped after 120 s of its own and 180 s of its parent's.
+    - **The hooks written later** (`host/d012_mod_scan.cpp`): code a mod writes only in a battle, such as
+      Emendatus's hook for Aerith's L+R field, is not reached by a hidden start. The mod's own code is read for
+      stores of a jump or call into the executable's code, and each unit such hooks are in is listed with every
+      combination of them (up to 5 in a unit).
+    - **The mod's variables**: words in the executable's code that the mod's code only loads and stores are data it
+      keeps there (two in Emendatus 12.5.26, `0x088BD918` and `0x088BD91C`). They go to `variables.txt` and are never
+      compared; else each new value would be another patch of that unit.
+    - **The mod's own code** (`patched::module_region`): code a mod loads where the release has none, 64 KiB at
+      `0x0BFE0000` in Emendatus 12.5.26. It is known by its base and an FNV-1a 64 of its bytes, kept as
+      `module_<base>_<key>.bin`, and compiled whole. It was interpreted in every session until now.
+    - **Code past the end of an overlay** (23 December, PortableKit patch 0167): Emendatus's menu overlay is 3.7 KB
+      longer than the release's (`0x08B59258` to `0x08B5A144`), and that part ran interpreted. It is a module too, with
+      its bytes from the mod's disc. It is only there while the menu is: the battle overlay covers the same addresses.
+      So it is compared and dropped with the overlay in the slot (`patched::install_overlay_tail`).
+    - `found.txt` says which version of the finder looked at which edition, so it is done once for each version of a
+      mod. When it fails twice, or is turned off, the mod is learned as it is played (11), and the interpreter runs
+      whatever has no compiled variant, as before.
+
+    V (22 December, Windows, installer build): Emendatus 12.5.26: 72 changes from the hidden start and 8 for later
+    hooks, 83 parts compiled in 1 min 6 s to 1 min 49 s; 11.18.26: the same counts, 81 parts, 1 min 24 s;
+    StandaloneAerithAddon: 34 changes, 35 parts, 30 s. In a start of each with no window, through the title demo's
+    battle, nothing new was learned and no unit went to the interpreter. V: every change noted in earlier play is
+    among those found: 77 for 12.5.26, 73 for 11.18.26 and 33 for the add-on. (One older list of 11.18.26 also has
+    pointers and numbers the game itself writes, from a build that compared those too.) V: a battle of Aerith against
+    Lightning with 12.5.26 in a window, with the L+R field: nothing learned, no unit to the interpreter. About 2.6
+    million instructions were interpreted in that whole session, 1.5 million of them the mod's own code setting itself
+    up as the game starts, before it is known.
+    V: the Disc mods page from the `.xdelta` to **Restart and play the mod** and the restart into the mod; Cancel
+    during the compile; closing the game during it (it ends within 5 s, with no process left behind); a start with a
+    mod prepared earlier. With the hidden start killed, the game starts and the mod is learned as it is played. The
+    release disc starts as before. `d012_tests` and PortableKit's framework tests pass (the ad hoc ones not run).
+    V (22 December, Linux, the installer build in WSL, no window): Emendatus 12.5.26 prepared from its `.xdelta`, the
+    hidden start 9 s, the same `learned.txt` as on Windows line for line, 83 parts in 1 min 4 s; that start and the
+    next learned nothing more, with no unit on the interpreter.
+    Not run: the Steam Deck, Android, online, Story Mode and the Labyrinth with the code found this way.
+
+**The mod's code and the port's replacements** (23 December). Emendatus changes 53 functions of the executable, 30 of
+the battle overlay and 34 of the menu overlay; the port replaces 147. Three are on both lists: the character record
+(`0x088CB164`, where the port calls the mod's version, issue 23) and the Manikin look's two (`0x088D5AC8`,
+`0x088D5E0C`), which only call the mod's version while a disc mod plays. The mod's own code for the music and the pad in
+the menus (`0x08B59E38`, `0x08B59EB0`) goes on to the port's versions.
+A mod with 64 MiB may keep its data and its stack above `0x0A000000`, which two of the port's checks took for a bad
+address: the guard on a save made during a local versus or Training battle (`d012_versus.cpp`), and the Options row that
+opens the browser for the Japanese disc (`d012_voices_menu.cpp`). Both take addresses up to `0x0C000000` while a disc
+mod plays, and are as they were without one. V: with 12.5.26, the row opens the browser; after a Training battle the
+save's changed bytes are put back. Not run: a save made while the battle is still on.
 
 Port side (`port/host/d012_disc_mod.cpp`): the Disc mods page's rows (on the System page until patch 0139), `settings.ini`'s `disc_mod.image` and
 `disc_mod.enabled`, and the profile's `patched_disc`. Also changed: `PACKAGE.BIN` is served up to its size on the
@@ -188,11 +244,14 @@ Test switches: `D012_PATCHED_DISC=<image or .pkdisc>` plays that disc whatever t
 release's code, a compiled variant and the interpreter, `=2` also every changed word, with the nearest function a port
 registered at or below it (a port's replacement of a
 function the patch changes runs instead of the patch's code: check it against the function's size); diagnoses:
-`D012_PATCHED_INTERPRET_ALL=1` (or `main`, `overlays`) runs all of that code under the interpreter, as an emulator
+`D012_PATCHED_INTERPRET_ALL=1` (or `main`, `overlays`, `modules`) runs all of that code under the interpreter, as an emulator
 would, `D012_PATCHED_INTERPRET_RANGE=lo-hi` narrows the executable's part, `D012_PATCHED_COMPARE_VBLANK=1` compares
 the code at every vblank too (code written with no cache flush), `D012_PATCHED_COMPARE_DCACHE=1` on data-cache
 writebacks too, `D012_TRACE_CACHE=1` logs each ranged cache call and its caller; `D012_NO_MOD_CODE_COMPILE=1` leaves a
-mod's learned code uncompiled at start, and `D012Native --compile-mod <disc-mods/<mod>.code>` compiles it by hand; `D012_TEST_DISC_PATCH=<patch or image>` prepares a mod into `disc-mods` as the game starts and logs the result.
+mod's learned code uncompiled at start, and `D012Native --compile-mod <disc-mods/<mod>.code>` compiles it by hand; `D012_NO_MOD_CODE_FIND=1` skips the
+hidden start and the reading of the mod (12), `D012_NO_PATCHED_MODULES=1` leaves the mod's own code interpreted,
+`D012_PATCHED_CODE_DIR=<folder>` keeps the mod's code in another folder for one run, and `D012_MOD_SCOUT` is what a
+hidden start is told by its parent; `D012_TEST_DISC_PATCH=<patch or image>` prepares a mod into `disc-mods` as the game starts and logs the result.
 
 ### Online
 

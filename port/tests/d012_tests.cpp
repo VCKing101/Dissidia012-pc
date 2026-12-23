@@ -47,6 +47,7 @@
 #include "d012_versus_rules.hpp"
 #include "d012_voice_scenes.hpp"
 #include "d012_where.hpp"
+#include "d012_mod_scan.hpp"
 #include "model.hpp"
 #include "names.hpp"
 #include "psp_iso.hpp"
@@ -4555,6 +4556,85 @@ void test_labyrinth_view_rules() {
     expect(vr::next_card(held, 2, 1) == 2 && vr::next_card(held, 0, -1) == 0, "labyrinth view: no card further that way");
 }
 
+// Reading a disc mod for the code it changes (host/d012_mod_scan.cpp). The
+// code below is made up for the tests.
+void test_mod_scan() {
+    namespace ms = d012::mod_scan;
+    const std::string text = "# edition abc\n"
+                             "0123456789ABCDEF main|0x08804040 0x08804044=0x00000001 0x08804048=0x0000000A\n"
+                             "FEDCBA9876543210 module 0BFE0000 FEDCBA9876543210|0x0BFE0000 0x00010000\n";
+    const ms::List list = ms::read_list(text + "not a line\n");
+    expect(list.edition == "abc" && list.patches.size() == 2u, "mod scan: a list's lines are read, others passed over");
+    expect(list.patches.size() == 2u && list.patches[0].first == 0x08804040u && list.patches[0].words.size() == 2u &&
+               list.patches[1].module_size == 0x10000u && list.patches[1].region == "module 0BFE0000 FEDCBA9876543210",
+           "mod scan: a patch and a module of the mod's own");
+    expect(ms::write_list(list) == text, "mod scan: a list is written as it was read");
+
+    // The executable: 0x4000 bytes a unit, two of them.
+    ms::Code main;
+    main.start = 0x08804040u;
+    main.release.assign(0x2000u, 0x24020001u);  // addiu v0, zero, 1
+    main.now = main.release;
+    const auto at = [&](std::uint32_t address) -> std::uint32_t & { return main.now[(address - main.start) / 4u]; };
+
+    // An overlay writes 0x0C001234 to 0x08804100 and to the word after it,
+    // and the release's word to 0x08808100.
+    ms::Code overlay;
+    overlay.start = 0x089DD4C0u;
+    overlay.now = {
+        0x3C080880u,  // lui t0, 0x0880
+        0x3C090C00u,  // lui t1, 0x0C00
+        0x35291234u,  // ori t1, t1, 0x1234
+        0xAD094100u,  // sw t1, 0x4100(t0)
+        0xAD094104u,  // sw t1, 0x4104(t0)
+        0x3C0A2402u,  // lui t2, 0x2402
+        0x354A0001u,  // ori t2, t2, 1
+        0x3C080881u,  // lui t0, 0x0881
+        0xAD0A8100u,  // sw t2, -0x7F00(t0)
+        0x0E201000u,  // jal
+        0x00000000u,
+        0xAD098200u,  // sw t1, -0x7E00(t0): t0 and t1 may be anything after a call
+        0x8D0B0000u,  // lw t3, 0(t0)
+    };
+    ms::Uses uses;
+    ms::find_uses(overlay, uses);
+    expect(uses.written.size() == 3u && uses.written.contains({0x08804100u, 0x0C001234u}) &&
+               uses.written.contains({0x08804104u, 0x0C001234u}) && uses.written.contains({0x08808100u, 0x24020001u}),
+           "mod scan: the constants written, and none after a call");
+
+    ms::List booted{"abc", {{"0", "main", 0x08804040u, {{0x08804200u, 5u}}, 0u}}};
+    std::vector<ms::Patch> late = ms::late_patches(main, uses.written, booted);
+    expect(late.size() == 1u && late[0].first == 0x08804040u &&
+               late[0].words == ms::Words{{0x08804100u, 0x0C001234u}, {0x08804104u, 0x0C001234u}, {0x08804200u, 5u}},
+           "mod scan: neighbours are one hook, laid over what the unit had");
+    uses.written.emplace(0x08804300u, 7u);
+    late = ms::late_patches(main, uses.written, booted);
+    expect(late.size() == 3u, "mod scan: every combination of a unit's hooks");
+    booted.patches.push_back(late[0]);
+    booted.patches.push_back(booted.patches[0]);  // the unit's last patch again
+    late = ms::late_patches(main, uses.written, booted);
+    expect(late.size() == 1u && late[0].words == ms::Words{{0x08804200u, 5u}, {0x08804300u, 7u}},
+           "mod scan: a hook already seen is not guessed at");
+    std::set<std::pair<std::uint32_t, std::uint32_t>> many;
+    for (std::uint32_t i = 0u; i <= ms::kMostHooks; ++i) many.emplace(0x08804400u + i * 16u, 9u);
+    expect(ms::late_patches(main, many, booted).empty(), "mod scan: too many hooks in one unit are left to playing");
+
+    // Data between two pieces of code: a jump, its delay slot, zeros.
+    at(0x08805000u) = 0x0A201000u;  // j
+    at(0x08805004u) = 0x34420001u;
+    at(0x08805008u) = 0u;
+    at(0x0880500Cu) = 0u;
+    // A zero the code runs into, and one that a branch reaches.
+    at(0x08805100u) = 0u;
+    at(0x08805200u) = 0x03E00008u;  // jr ra
+    at(0x08805204u) = 0x34420001u;
+    at(0x08805208u) = 0u;
+    at(0x08805300u) = 0x10400000u | ((0x08805208u - 0x08805304u) >> 2u & 0xFFFFu);  // beq v0, zero, 0x08805208
+    const std::set<std::uint32_t> data{0x08805008u, 0x08805100u, 0x08805208u, 0x08805400u, 0x09000000u};
+    expect(ms::variables(main, data) == std::set<std::uint32_t>{0x08805008u},
+           "mod scan: only a word no code reaches is the mod's data");
+}
+
 int main(int argc, char **argv) {
     if (argc == 2 && std::string(argv[1]) == "--print-cases") {
         test_shared_cases(true);
@@ -4614,6 +4694,7 @@ int main(int argc, char **argv) {
     test_training_panel();
     test_training_assists();
     test_training_setup();
+    test_mod_scan();
     if (g_failures == 0) std::cout << "all passed\n";
     return g_failures == 0 ? 0 : 1;
 }
