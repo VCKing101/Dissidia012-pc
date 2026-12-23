@@ -1,7 +1,7 @@
-From 03106598a6a389f2a2c8f26d6ae212b3610b950c Mon Sep 17 00:00:00 2001
+From 77525fcd24c758327c12d7107b5cfc5d4926171b Mon Sep 17 00:00:00 2001
 From: VCKing101 <59761021+VCKing101@users.noreply.github.com>
 Date: Tue, 22 Dec 2026 15:05:58 +1030
-Subject: [PATCH] Patched edition: a patch's own code runs compiled too
+Subject: [PATCH 166/167] Patched edition: a patch's own code runs compiled too
 
 Code a patch loads where the release has none ran under the interpreter
 in every session. Such a range, found when the guest invalidates its

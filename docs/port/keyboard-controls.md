@@ -7,16 +7,19 @@
 > 10 December 2026: the move keys make their moves directly and press nothing in the menus (`ComboControl::own_bit`
 > in PortableKit's `host/profile.*` and the renderer, the port's `d012_combo_moves.*`, `d012_decomp_pad.cpp`, the
 > replay track's moves streams).
+>
+> 22 December 2026: a seventh move, Lightning's Paradigm Shift (patch 0164,
+> [Paradigm Shift](#paradigm-shift-l-and-r)).
 
 Players on the keyboard asked on Discord for one key per battle move that takes two buttons, the mouse wheel in the
 menus, and prompts that show their keys. All three are in; clicking the game's menu items is not (see the end).
-The gamepad's buttons, the six moves included, are rebound in the same way since 12 December:
+The gamepad's buttons, the moves included, are rebound in the same way since 12 December:
 [Gamepad buttons](gamepad-buttons.md).
 
 ## One key for a two-button move
 
 The Controls page's **Keyboard and mouse** section opens **Keys and mouse buttons**, a page of its own since
-12 December ([Gamepad buttons](gamepad-buttons.md#pages-of-their-own)), which lists six more rows after the PSP's
+12 December ([Gamepad buttons](gamepad-buttons.md#pages-of-their-own)), which lists seven more rows after the PSP's
 controls. Since 13 December the page also shows the keyboard and mouse as a picture with each key's control on it
 ([Pictures](gamepad-buttons.md#pictures)). Each key makes its move, as the two buttons together do on a pad:
 
@@ -28,6 +31,7 @@ controls. Since 13 December the page also shows the keyboard and mouse as a pict
 | Summon | R + ○ (not checked: the test save has no summon equipped) | V |
 | Brave assist | L + ○ | Z |
 | HP assist | L + □ | X |
+| Paradigm Shift | L + R (Lightning) | None until one is picked |
 
 On a pad the game takes these moves only when both buttons go down within two frames of each other: with R down
 three or more frames before × or △, Lightning blocks and the dodge or dash never comes, which is what made them hard
@@ -38,7 +42,7 @@ to play on two keys. A held L still makes the assists, and a held R still enters
 makes its move and nothing else: the menus do not see it, and in a fight it is the move alone, not also ×'s jump or
 ○'s Brave attack (with no summon equipped, R + ○ on a pad is a Brave attack; V is nothing).
 
-How: each key presses a button bit of its own (`ComboControl::own_bit`, bits 26 to 31 of the PSP's button word,
+How: each key presses a button bit of its own (`ComboControl::own_bit`, bits 25 to 31 of the PSP's button word,
 which the PSP does not have and the game never reads). The battle asks the pad whether a move's action bit is held,
 pressed, let go or repeating (the pad module's LogicalPad queries, main `0x08872740` to `0x08872854`, which the game
 calls only through the pad's vtable). The port answers yes when the raw pad holds that move's own bit the same way:
@@ -50,7 +54,7 @@ the pad's own state each frame, so rollback and save states need nothing more.
   game's own ad hoc exchange (a watched battle with no relay) packs 16 bits; there the keys press their two buttons
   again (`d012_combo_moves.cpp` at the exchange's pad read, main `0x0890D6EC`).
 - **Replays**: the game's replay records only the PSP's buttons, so the port records each fighter's moves in the
-  replay track ([replay-input-track.md](replay-input-track.md), format 2) and plays them back. A battle with a move by
+  replay track ([replay-input-track.md](replay-input-track.md), formats 2 and 3) and plays them back. A battle with a move by
   its own key is saved as a `PCREPLAY.BIN`.
 - **Training's input display** shows a key's move as its two buttons. A move key held through Retry (Select) or
   Load state makes no move until it is let go, as a held button makes none.
@@ -58,13 +62,31 @@ the pad's own state each frame, so rollback and save states need nothing more.
   before, and the battle's queries are the game's own.
 
 They are rebound like any other row (`input.bind.dodge`, `input.bind.dash`, `input.bind.ex_mode`,
-`input.bind.summon`, `input.bind.brave_assist`, `input.bind.hp_assist` in `settings.ini`), take a mouse button or the
+`input.bind.summon`, `input.bind.brave_assist`, `input.bind.hp_assist`, `input.bind.paradigm_shift` in
+`settings.ini`), take a mouse button or the
 wheel, and reach player 2 when player 2 plays on the keyboard. Holding R or L and pressing the face button still
 works as before. **Use the classic keyboard layout** keeps them, apart from a key the classic layout takes.
 
 The rows are the profile's (`GameProfile::combos`): PortableKit reads the key and adds the row's own bit to the pad
 (its buttons, for a row with no own bit or with the switch set). The touch controls' move buttons on Android do the
 same.
+
+### Paradigm Shift (L and R)
+
+> 22 December 2026, PortableKit patch 0164.
+
+KNIGHT asked on Discord for L and R together on one button of the pad, L3. **Paradigm Shift (L + R)** is a row on
+both pages, on no key or button until the player picks one (`input.bind.paradigm_shift`, `input.pad.paradigm_shift`).
+In a fight it does what L and R together do: Lightning changes paradigm, and in the Emendatus disc mod Aerith raises
+her field. It does not turn lock-on off or on as L does, or block as R does, and does nothing in the menus. Held, it
+shifts once. It has no touch button: L and R can be held together there.
+
+It is made differently from the other six. The pad's action table has a bit for L and R together (`{0, 0x20000}`),
+but in the fights traced (`D012_TRACE_PAD_CALLS=1`, Lightning, and Aerith in Emendatus) nothing asked for it. The
+shift's own check (battle `0x08B3315C`) asks for L held and then R pressed, by the bits table A gives them (`0x10000`
+and `0x20000`). So the key's own bit (`0x02000000`, the Memory Stick's, which a PSP never gives a game) answers yes to
+those two queries, known by where they return to (`0x08B33304` and `0x08B3333C`), and to no other
+(`combo_moves::shift_button`).
 
 ## Confirm and back in the menus alone
 
@@ -74,7 +96,7 @@ same.
 
 A player on Discord asked for confirm and back on keys of their own: on the keyboard the menus confirm with ×
 (Space, the jump) and go back with ○ (the right mouse button or F, an attack). Keys and mouse buttons and Gamepad
-buttons each list two more rows after the six moves:
+buttons each list two more rows after the moves:
 
 | Row | Does | Default | `settings.ini` |
 | --- | --- | --- | --- |
@@ -152,7 +174,7 @@ How a shared key is kept apart (`ComboControl::shares_keys`, which Dissidia sets
 
 > 19 December 2026, [issue 40](https://github.com/VCKing101/Dissidia012-pc/issues/40), PortableKit patch 0159.
 
-A key on L2 or R2 (1 and 3 by default) can also be one of the six moves' keys, and a move's key can be added to L2
+A key on L2 or R2 (1 and 3 by default) can also be one of the moves' keys, and a move's key can be added to L2
 or R2: neither takes it from the other. The key then does both: in a fight the move, on the loading screen and the
 skill pages L2 or R2. Another move or a PSP control still takes it, as before. The rows' help says so. The rule and
 why it holds are in [gamepad-buttons.md](gamepad-buttons.md#l2-and-r2-beside-the-moves), where it began, for the
@@ -377,3 +399,20 @@ Story Mode's world map, Android (the touch controls without the two buttons), Li
 disc; on the port's screens, the keyboard screen (the game asking for a name), a hold-to-leave wait (Back held, as
 Esc held), a real pad and a mouse button. With a shared key: Training's pause, Customization, Story Mode, a disc
 where ○ confirms, a release the game acts on (none was seen), input records and replays.
+
+Paradigm Shift (22 December), on Windows with the clang build and the USA disc, the virtual pad and keyboard, scripted,
+on copies of test saves, with the row on L3 (Left Stick) and on T:
+
+- Training, Lightning: L3 changed her from Ravager to Medic, L3 held for 40 frames to Commando and no further, T to
+  Ravager. `D012_TRACE_COMBO_MOVES=1` showed the two queries above answered and no other. The lock-on stayed.
+- Emendatus (its 100% save), Aerith in Training: L3 and T each raised her field, as L and R on the pad then did.
+- Menus: on Customization's Abilities and Equipment pages, where R opens the next page, L3 did nothing.
+- L3 and R3 together still opened the port's menu. Gamepad buttons showed the row with LS, named L3 "Paradigm Shift" on
+  the picture, and added the share button as its second (`input.pad.paradigm_shift=Left Stick / Misc`).
+- A Quick Battle won with eight shifts by L3 was saved as a `PCREPLAY.BIN`. Played back in a new run with the row on
+  nothing, it made the eight shifts and ended the same way. The 1.0.0 build refused it: "This replay was made by a newer
+  version. Update to play it."
+- PortableKit's tests but the ad hoc ones, and the port's.
+
+Not tested: a real pad, online, player 2, other fighters whose form changes, Aerith's field in a replay, Emendatus's
+starter pack, the European disc, the Steam Deck, Linux, Android.

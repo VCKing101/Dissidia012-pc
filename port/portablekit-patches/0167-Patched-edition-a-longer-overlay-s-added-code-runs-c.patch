@@ -1,7 +1,8 @@
-From 738d591b256abd147467d433404a18673b9627c6 Mon Sep 17 00:00:00 2001
+From 01014fcbc08feba2137dfd1b2e18ff352c444b1d Mon Sep 17 00:00:00 2001
 From: VCKing101 <59761021+VCKing101@users.noreply.github.com>
 Date: Wed, 23 Dec 2026 20:42:46 +1030
-Subject: [PATCH] Patched edition: a longer overlay's added code runs compiled
+Subject: [PATCH 167/167] Patched edition: a longer overlay's added code runs
+ compiled
 
 A patched overlay can be longer than the release's. What its disc has
 past the release's end ran interpreted, since the slot has a corpus for

@@ -4,7 +4,8 @@
 > Controls page, settings) and the port's prompts (`d012_button_prompts.cpp`, `d012_dialogs.cpp` and the texts that
 > name buttons). The plan this follows was approved on 10 December. 13 December: a picture of the pad and of the
 > keyboard and mouse on each page (patch 0151, [Pictures](#pictures)). 19 December: a button can be on L2 or R2 and
-> on a move at once (patch 0159, [L2 and R2 beside the moves](#l2-and-r2-beside-the-moves)).
+> on a move at once (patch 0159, [L2 and R2 beside the moves](#l2-and-r2-beside-the-moves)). 22 December: Paradigm Shift, L and R
+> together on one button (patch 0164).
 
 Players could rebind every key on the keyboard but none of the gamepad's buttons: the gamepad had only Confirm
 button (cross and circle trade places), Swap shoulders and triggers, Trigger point and Right stick, and the port
@@ -26,16 +27,17 @@ One row per control, in this order:
 | L2, R2 (BGM menu or battle) | LT, RT | `input.pad.l2`, `input.pad.r2` |
 | R3 (recentre camera) | Right stick click | `input.pad.r3` |
 | Dodge, Dash, EX Mode, Summon, Brave assist, HP assist | None | `input.pad.dodge` and so on |
+| Paradigm Shift (L + R) | None | `input.pad.paradigm_shift` |
 | Confirm (menus only), Back (menus only) | None | `input.pad.menu_confirm`, `input.pad.menu_back` |
 
 A key can be on Confirm (menus only) or Back (menus only) and on another control at once (see
 [keyboard-controls.md](keyboard-controls.md#confirm-and-back-in-the-menus-alone)), but a pad button cannot: choosing
 one for either row takes it from the control it was on, as for every other row. The one pair that shares a pad
-button is L2 or R2 with one of the six moves ([below](#l2-and-r2-beside-the-moves)).
+button is L2 or R2 with one of the seven moves ([below](#l2-and-r2-beside-the-moves)).
 
 The extra buttons are listed only when the game reads them (`GameProfile::extra_buttons`; Dissidia 012 reads L2, R2
-and R3, so L3 has no row), with the profile's labels (`GameProfile::extra_labels`, new). The six moves are the
-keyboard's six move rows (`GameProfile::combos`): a pad button bound to one makes the move directly and presses
+and R3, so L3 has no row but is free for any other), with the profile's labels (`GameProfile::extra_labels`, new). The moves
+are the keyboard's move rows (`GameProfile::combos`): a pad button bound to one makes the move directly and presses
 nothing in the menus, as the key does (patch 0148, [keyboard-controls.md](keyboard-controls.md)): the pad's read asks
 `portablekit::combo_buttons()` as the keyboard's does, so the button sends the move's own bit. With
 `D012_COMBOS_AS_BUTTONS=1` it presses the two buttons together instead. The two menu rows (18 December) confirm
@@ -57,7 +59,7 @@ Choose a row ("Press a button on the gamepad"), then press the pad button for it
   a back paddle becomes a second × or a dodge. A button only an extra the game does not read had counts as free.
 - A button another control has **swaps** with the row's first button: put × on B and ○ goes to A, in one step. So
   every PSP control always has a button, and the game can always be confirmed and paused.
-- A row with no button (one of the six moves) cannot take a PSP control's only button: the row says "The only
+- A row with no button (one of the moves) cannot take a PSP control's only button: the row says "The only
   button of SELECT" for three seconds. It can take an extra button or a move's, which is then left with none.
 - The row's own button: removed if the row has two, otherwise nothing changes. Esc on the keyboard or a mouse click
   also leaves the row as it was.
@@ -83,7 +85,7 @@ The menu's own buttons do not move with the rows: only what the game sees does.
 > of `assign_pad` and `keep_saved_pad`, the pictures) and the port's `d012_profile.cpp`.
 
 A player wanted Dash on RT and RT's BGM switch kept. L2 and R2 work only outside a fight (the loading screen's
-music, d012_bgm_playlist.cpp, and the skill pages, d012_skill_pages.cpp), and the six moves only in one: they press
+music, d012_bgm_playlist.cpp, and the skill pages, d012_skill_pages.cpp), and the moves only in one: they press
 nothing in the menus (patch 0148, [keyboard-controls.md](keyboard-controls.md)). So one button can be both:
 
 - Choosing Dash and pressing RT adds RT to Dash and leaves it on R2; choosing R2 and pressing a move's button does
@@ -99,7 +101,7 @@ nothing in the menus (patch 0148, [keyboard-controls.md](keyboard-controls.md)).
 - R3 (the camera's recentre, which works in a fight) and Confirm (menus only) and Back (menus only) (which work in
   the menus, as L2 and R2 do) share no pad button.
 
-The help of those rows (L2, R2 and the six moves) ends "L2 or R2 can share a button or key with a move: in a fight
+The help of those rows (L2, R2 and the moves) ends "L2 or R2 can share a button or key with a move: in a fight
 it makes the move, everywhere else it is L2 or R2." The picture names both controls on the button ("R2 /
 Dash"), and lights it when either row is focused. `settings.ini` keeps each row as before
 (`input.pad.r2=Right Trigger`, `input.pad.dash=Right Trigger`); a file that gives one button to R2 and two moves
@@ -111,7 +113,7 @@ its own (the link and the input records carry the extra buttons as they always h
 lists no L2 or R2 rows, and then nothing is shared.
 
 How: the profile names the extra buttons that may share (`extras_beside_combos`); `portablekit::binding_sharing()`
-adds them, from bit 8, to the combos that share their keys (`sharing_combos()`), and the menu and `settings.ini` pass
+adds them, from bit 16, to the combos that share their keys (`sharing_combos()`), and the menu and `settings.ini` pass
 that to the binding rules. `input::extra_beside_combo` is the pad's rule; the keyboard's `may_share` takes it in
 beside the sharing combos'. The pad's read already pressed every control a held button is on (`read_pad`).
 
