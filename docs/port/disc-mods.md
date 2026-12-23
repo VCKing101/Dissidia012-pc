@@ -22,7 +22,11 @@ On Android the code is compiled at the start after it is first played.
 For full Emendatus support, use [LiinkPK's Dissidia 012 recomp](https://github.com/LiinkPK/Dissidia012-PC), the
 project Emendatus officially supports.
 
-Menu (Esc, or L3 + R3), Settings, the **Disc mods** page (L1 and R1 move between pages; it is between Cheats
+You can choose a mod as you set the game up: the Windows setup has a **Disc mod (optional)** page, and the zip and the
+Linux setup ask **Play with a disc mod?** after the disc. The mod is then ready the first time you play. If it cannot
+be set up, the game is still ready without it.
+
+To add, change or turn off a mod later: menu (Esc, or L3 + R3), Settings, the **Disc mods** page (L1 and R1 move between pages; it is between Cheats
 and System):
 
 - **Choose the mod…** opens a file browser over the game. Choose the mod's patch (`.xdelta`), as its makers hand it
@@ -217,6 +221,31 @@ them, so the port keeps that code and lets PortableKit's interpreter run only wh
     hidden start 9 s, the same `learned.txt` as on Windows line for line, 83 parts in 1 min 4 s; that start and the
     next learned nothing more, with no unit on the interpreter.
     Not run: the Steam Deck, Android, online, Story Mode and the Labyrinth with the code found this way.
+
+13. A mod can be chosen in the setup (23 December, `host/d012_disc_mod.cpp`).
+    - **The setup's own screens** (the Windows zip, and Linux, where the installed copy's first start shows them): the
+      profile's `prepare_game` asks once the disc is set up and before the game's code is compiled (`ask_at_setup`),
+      so that the long part needs nobody. Finding a mod's code runs the game, so the mod waits in `settings.ini`
+      (`disc_mod.setup_file`) until that code is there; then `prepare_from_setup` prepares it and turns it on, and
+      `mod_code::prepare` (12) compiles its code. A setup stopped before that goes on with the mod at the next start.
+      It is not asked when a mod is already chosen. Cancel leaves the mod out; a mod that cannot be prepared is left
+      out with a message that offers Play and Quit.
+    - **The Windows setup** (`tools/port/installer/dissidia012.iss`): an optional page after the ISO's, or
+      `/DISCMOD="<file>"`. After `--compile-game` it runs `D012Native --prepare-disc-mod <file>`, which does all of it
+      and prints the same progress lines. An empty page changes nothing, and an update from the game's menu skips it.
+      A mod that cannot be set up gives a message, and the setup ends as usual.
+    - Not in the Linux setup's text questions (no window), RecompLauncher's setup step or on Android: there, the Disc
+      mods page.
+
+    V (Windows): on the zip's screens, Emendatus 12.5.26 chosen in the first setup, then **Play** into the modded
+    game with its own code compiled; **No mod**; a file that is no mod, refused with the reason; Cancel while the patch
+    is applied, and a patch cut short, each then playing the game's own disc. A silent run of the Windows setup with
+    `/DISCMOD`: 84 parts in 1 min 2 s after the game's own code, and the installed copy's first start learned nothing
+    and had no unit on the interpreter. The new page seen in the wizard. A patch in a folder with accented and Japanese
+    letters is found.
+    V (Linux, WSL, no window): a mod waiting from the setup was prepared, compiled and turned on at the start; nothing
+    learned, no unit on the interpreter.
+    Not run: the Steam Deck; the question itself on a Linux screen; a modded `.iso` chosen in the setup.
 
 **The mod's code and the port's replacements** (23 December). Emendatus changes 53 functions of the executable, 30 of
 the battle overlay and 34 of the menu overlay; the port replaces 147. Three are on both lists: the character record

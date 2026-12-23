@@ -66,21 +66,28 @@ bool prepare_at_start(portablekit::install::InstallerUi *ui, const std::filesyst
 #endif
 
 #if defined(D012_INSTALLER_BUILD)
+#include "d012_disc_mod.hpp"
 #include "d012_mod_code.hpp"
 
 namespace {
 
 // Each system's own step before the game starts (the game's code made or
-// checked), then a disc mod's learned code compiled (d012_mod_code.cpp).
+// checked), then a disc mod's code compiled (d012_mod_code.cpp). The first
+// setup's screens (`ui`) ask for a mod before the long part and prepare it
+// after (d012_disc_mod.cpp).
 bool prepare_game(portablekit::install::InstallerUi *ui, const std::filesystem::path &executable,
                   const std::filesystem::path &disc_image) {
 #if defined(PORTABLEKIT_ANDROID_APP)
     if (!d012::device_compile::prepare(ui, executable, disc_image)) return false;
-#elif defined(__linux__)
+#else
+    if (ui != nullptr) d012::disc_mod::ask_at_setup();
+#if defined(__linux__)
     if (!d012::update_install::prepare_after_update(ui, executable, disc_image)) return false;
     if (!d012::game_code::prepare_at_start(ui, executable, disc_image)) return false;
 #elif defined(_WIN32)
     if (!d012::game_code::prepare_at_start(ui, executable, disc_image)) return false;
+#endif
+    if (d012::disc_mod::prepare_from_setup(ui) == d012::disc_mod::AfterSetup::Quit) return false;
 #endif
     d012::mod_code::prepare(ui);
     return true;

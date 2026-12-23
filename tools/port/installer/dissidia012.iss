@@ -4,10 +4,11 @@
 ;
 ;   D012Native --install <iso> [--in-place]   decrypts the executable into data\ (PortableKit's installer)
 ;   D012Native --compile-game                 makes the game's code into game-code\ (host/d012_compile_game.cpp)
+;   D012Native --prepare-disc-mod <file>      a disc mod, when the player chose one (host/d012_disc_mod.cpp)
 ;
 ; Built by tools/port/package_installer.py, which stages the folder and passes AppVersion, Stage and OutputDir:
 ;   ISCC /DAppVersion=0.3.0 /DStage=<staged folder> /DOutputDir=<dir> dissidia012.iss
-; Silent install for tests: setup.exe /VERYSILENT /CURRENTUSER /ISO="<path>" [/DIR="<folder>"] [/COPYISO]
+; Silent install for tests: setup.exe /VERYSILENT /CURRENTUSER /ISO="<path>" [/DIR="<folder>"] [/COPYISO] [/DISCMOD="<file>"]
 ;
 ; The game starts it to install an update from its menu (port/host/d012_update_install.cpp):
 ;   setup.exe /UPDATE=1 /WAITPID=<the game> /DIR="<its folder>" /SILENT /SUPPRESSMSGBOXES ...
@@ -125,12 +126,16 @@ const
   IsoPageText = 'Choose the .iso of your own Dissidia 012 Duodecim Final Fantasy disc (USA ULUS10566 or Europe ULES01505). '
     + 'Setup reads the game from it, decrypts its program and compiles the game''s code for your PC. '
     + 'Nothing is downloaded, and nothing made from your disc leaves your PC.';
+  ModPageText = 'A disc mod changes the game''s disc, such as Emendatus. If you have one, choose its file: a patch (.xdelta) '
+    + 'or a disc image already patched (.iso). Leave this empty to play the game as it is on your disc.'
+    + #13#10#13#10 + 'You can add a mod, or turn it off, at any time on the game menu''s Disc mods page.';
   MinimumIsoBytes = 100000000;
   SynchronizeAccess = $00100000;
   GameExitWaitMs = 60000;
 
 var
   IsoPage: TInputFileWizardPage;
+  ModPage: TInputFileWizardPage;
   CopyIsoBox: TNewCheckBox;
   ProgressPage: TOutputProgressWizardPage;
   LastLine: String;
@@ -170,6 +175,13 @@ begin
   if (Result = '') and (IsoPage <> nil) then Result := IsoPage.Values[0];
 end;
 
+{ The disc mod to set up; empty for none. }
+function ModPath(): String;
+begin
+  Result := '';
+  if ModPage <> nil then Result := Trim(ModPage.Values[0]);
+end;
+
 function CopyIso(): Boolean;
 begin
   Result := (Pos('/COPYISO', UpperCase(GetCmdTail)) > 0) or ((CopyIsoBox <> nil) and CopyIsoBox.Checked);
@@ -189,6 +201,10 @@ begin
   CopyIsoBox.Caption := 'Copy the disc image into the install folder (1.7 GB more), so the original can be moved '
     + 'or deleted. Otherwise the game reads it where it is.';
   CopyIsoBox.Checked := GetPreviousData('CopyIso', '0') = '1';
+
+  ModPage := CreateInputFilePage(IsoPage.ID, 'Disc mod (optional)', 'Do you want to play with a disc mod?', ModPageText);
+  ModPage.Add('Disc mod (.xdelta or .iso):', 'Disc mods (*.xdelta, *.vcdiff, *.iso)|*.xdelta;*.vcdiff;*.iso|All files|*.*', '');
+  ModPage.Values[0] := ExpandConstant('{param:DISCMOD|}');
 
   ProgressPage := CreateOutputProgressPage('Setting up the game',
     'Setup is making the game from your disc. This takes a few minutes; the PC may be busy meanwhile.');
@@ -221,6 +237,11 @@ begin
       Result := False;
     end;
   end;
+  if (ModPage <> nil) and (CurPageID = ModPage.ID) and not IsMenuUpdate() and (ModPath() <> '')
+    and not FileExists(ModPath()) then begin
+    MsgBox('The disc mod was not found. Choose its file, or leave the box empty.', mbError, MB_OK);
+    Result := False;
+  end;
 end;
 
 { Each line the program prints: "[compile-game] <percent>% <message>" moves the progress bar. }
@@ -247,7 +268,7 @@ begin
   end;
 end;
 
-function Run(const Params, What: String): Boolean;
+function RunQuietly(const Params: String): Boolean;
 var
   Code: Integer;
 begin
@@ -255,6 +276,11 @@ begin
   Log('Running ' + ExpandConstant('{app}\{#AppExe}') + ' ' + Params);
   Result := ExecAndLogOutput(ExpandConstant('{app}\{#AppExe}'), Params, ExpandConstant('{app}'), SW_HIDE,
     ewWaitUntilTerminated, Code, @OnOutput) and (Code = 0);
+end;
+
+function Run(const Params, What: String): Boolean;
+begin
+  Result := RunQuietly(Params);
   if not Result then
     MsgBox(What + ' did not succeed.' + #13#10#13#10 + LastLine + #13#10#13#10
       + 'The log is in ' + ExpandConstant('{app}') + ' (game-code-build.log) and in Setup''s log. '
@@ -291,6 +317,15 @@ begin
     end;
     ProgressPage.SetText('Making the game''s code for your PC', '');
     GameIsReady := Run('--compile-game', 'Compiling the game''s code');
+    { The game is ready either way: a mod that cannot be set up is left out. }
+    if GameIsReady and not IsMenuUpdate() and (ModPath() <> '') then begin
+      ProgressPage.SetText('Setting up the disc mod', '');
+      ProgressPage.SetProgress(0, 100);
+      if not RunQuietly('--prepare-disc-mod ' + AddQuotes(ModPath())) then
+        SuppressibleMsgBox('The disc mod was not set up.' + #13#10#13#10 + LastLine + #13#10#13#10
+          + 'The game is ready and starts without it. You can choose a mod again on the game menu''s Disc mods page.',
+          mbError, MB_OK, IDOK);
+    end;
     { The update from the game's menu is finished (port/host/d012_update_install.cpp). }
     if GameIsReady then DeleteFile(ExpandConstant('{app}\update-download\pending.txt'));
   finally
