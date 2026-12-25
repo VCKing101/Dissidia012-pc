@@ -4346,6 +4346,27 @@ void test_training_assists() {
     expect(ta::kDiscLooks == (1u << 1 | 1u << 2 | 1u << 3), "the disc's three looks");
 }
 
+void test_random_stage() {
+    namespace rs = d012::random_stage;
+    using List = std::vector<std::uint8_t>;
+    // Beside Random, with an Ω stage to leave out and another to choose.
+    const List some = {0, 1, 2, 19, 20, 34};
+    const List with = rs::with_no_omega(some);
+    expect(with == List({0, 64, 1, 2, 19, 20, 34}) && rs::offered(with) && !rs::offered(some), "it goes after Random");
+    expect(rs::with_no_omega(with) == with, "it goes in once");
+    expect(rs::with_no_omega(List({0, 1, 19})) == List({0, 1, 19}), "no Ω stage unlocked: not offered");
+    expect(rs::with_no_omega(List({0, 20, 21})) == List({0, 20, 21}), "only Ω stages: not offered");
+    expect(rs::with_no_omega(List({1, 20})) == List({1, 20}) && rs::with_no_omega(List()).empty(), "a list without Random");
+    List full(64, 1);
+    full[0] = 0;
+    full[1] = 20;
+    expect(rs::with_no_omega(full) == full, "a full list has no room");
+    // What each chooses from; neither chooses a Random.
+    expect(rs::pool(with, rs::kNoOmega) == List({1, 2, 19}), "it leaves the Ω stages out");
+    expect(rs::pool(with, rs::kRandom) == List({1, 2, 19, 20, 34}), "Random has them all, as before");
+    expect(!rs::omega(19) && rs::omega(20) && rs::omega(34) && !rs::omega(35), "the Ω entries");
+}
+
 void test_training_setup() {
     namespace tsu = d012::training_setup;
     // Stages: Random, the 19, then 15 in their (Ω) forms.
@@ -4354,6 +4375,7 @@ void test_training_setup() {
     expect(tsu::stage_name(20) == "Old Chaos Shrine (Ω)" && tsu::stage_name(34) == "Orphan's Cradle (Ω)", "the Ω forms");
     expect(tsu::stage_name(21) == "Pandaemonium (Ω)", "Pandaemonium (Ω)");
     expect(tsu::stage_name(35) == "Stage 35" && tsu::stage_name(-1) == "Stage -1", "a stage out of range");
+    expect(tsu::stage_name(d012::random_stage::kNoOmega) == "Random (No Ω)", "the second Random");
     expect(tsu::judgment_name(0) == "None" && tsu::judgment_name(3) == "Double Judgment" &&
                tsu::judgment_name(tsu::kRandomJudgment) == "Random" && tsu::judgment_name(5) == "Judgment 5",
            "Judgment names");
@@ -4707,6 +4729,7 @@ int main(int argc, char **argv) {
     test_training_attacks();
     test_training_panel();
     test_training_assists();
+    test_random_stage();
     test_training_setup();
     test_mod_scan();
     if (g_failures == 0) std::cout << "all passed\n";
