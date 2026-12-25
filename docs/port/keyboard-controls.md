@@ -176,7 +176,8 @@ How a shared key is kept apart (`ComboControl::shares_keys`, which Dissidia sets
 
 A key on L2 or R2 (1 and 3 by default) can also be one of the moves' keys, and a move's key can be added to L2
 or R2: neither takes it from the other. The key then does both: in a fight the move, on the loading screen and the
-skill pages L2 or R2. Another move or a PSP control still takes it, as before. The rows' help says so. The rule and
+skill pages L2 or R2. With a disc mod on, only L2 shares: R2 needs a key of its own
+([gamepad-buttons.md](gamepad-buttons.md#l2-and-r2-beside-the-moves)). Another move or a PSP control still takes it, as before. The rows' help says so. The rule and
 why it holds are in [gamepad-buttons.md](gamepad-buttons.md#l2-and-r2-beside-the-moves), where it began, for the
 pad's triggers.
 

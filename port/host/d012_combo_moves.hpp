@@ -100,6 +100,10 @@ inline constexpr std::uint32_t kShiftAsksL = 0x08B33304u, kShiftAsksR = 0x08B333
     return 0u;
 }
 
+// A development PSP's R2, which the game's pad gets only while a disc mod
+// plays (GameProfile::patched_game_extras): Emendatus' Adjacents.
+inline constexpr std::uint32_t kDevkitR2 = 0x0800u;
+
 // The moves a button word holds by their own bits: bit i for kMoves[i].
 [[nodiscard]] constexpr std::uint8_t moves_of(std::uint32_t buttons) {
     std::uint8_t moves = 0u;

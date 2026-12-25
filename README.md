@@ -78,7 +78,7 @@ each step of the portable version on Windows, with pictures.
   dodge, dash, EX Mode, summon, assists and Paradigm Shift (L + R), and a confirm and a back for the menus alone
   (on the keyboard and mouse these can share a key with another control: the right mouse button can attack in a
   fight and confirm in the menus), back paddles included. L2 or R2 can share a button with a move: RT can switch the music before a fight
-  and dash in it. A picture of your pad shows where each control
+  and dash in it (with a disc mod on, R2 needs its own button). A picture of your pad shows where each control
   is, and the game's prompts show your buttons (menu's Controls page, **Gamepad buttons**;
   [notes](docs/port/gamepad-buttons.md)).
 - **Choose each player's controller**: player 1 and player 2 each on a controller of your choice or on the keyboard

@@ -4012,8 +4012,22 @@ void test_replay_track() {
     const DecodeResult shifted_back = decode(shifted_bytes);
     expect(shifted_back.status == Decoded::Ok, "replay track: format 3 decodes (" + shifted_back.reason + ")");
     replay_test::same_track(shifted_back.track, shifted, "replay track: Paradigm Shift round trips");
-    static_assert((1u << d012::combo_moves::kMoves.size()) - 1u == 0x7Fu && kFormat2Moves == 0x3Fu,
-                  "a new move needs a new format");
+    static_assert((1u << d012::combo_moves::kMoves.size()) - 1u == 0x7Fu && kFormat2Moves == 0x3Fu && kR2Held == 0x80u,
+                  "a new move needs a new format, and R2 has the last bit");
+    // A disc mod's R2 held: format 4.
+    Track held_r2 = t;
+    held_r2.moves[0].assign(12u, MoveSlot{});
+    held_r2.moves[0][9].moves = kR2Held;
+    held_r2.moves[0][10].moves = kR2Held | 0x01u;
+    expect(needed(held_r2, why) && why == "fighter 0 held R2 from frame 9", "replay track: R2 needs the track (" + why + ")");
+    const std::vector<std::uint8_t> r2_bytes = encode(held_r2);
+    expect(r2_bytes[4] == 4u, "replay track: a track with R2 held is format 4, which older copies refuse as newer");
+    const DecodeResult r2_back = decode(r2_bytes);
+    expect(r2_back.status == Decoded::Ok, "replay track: format 4 decodes (" + r2_back.reason + ")");
+    replay_test::same_track(r2_back.track, held_r2, "replay track: R2 round trips");
+    expect((d012::combo_moves::kDevkitR2 & (d012::combo_moves::kOwnBits | d012::combo_moves::kMenuBits)) == 0u &&
+               d012::combo_moves::as_buttons(d012::combo_moves::kDevkitR2) == d012::combo_moves::kDevkitR2,
+           "combo moves: R2's bit is none of theirs, and stays where they become buttons");
     std::vector<std::uint8_t> as_old = moved_bytes;
     as_old[4] = 1u;
     replay_test::put32(as_old, as_old.size() - 4u,

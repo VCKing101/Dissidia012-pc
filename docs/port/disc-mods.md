@@ -45,6 +45,12 @@ A modded disc keeps its saves and downloadable content apart from the game's own
 (the Steam Deck's) and one built from source. A mod's starter saves go in `ms0-patched/PSP/SAVEDATA`, and DLC costumes
 and music in `ms0-patched/PSP/GAME/ULUS10566`.
 
+**R2 with Emendatus (12.25.26 on).** Hold R2 in a fight to use a second set of attacks, Adjacents. Set them in
+Customization, Abilities: R2 changes between Normal and Adjacents. R2 is RT on a gamepad and 3 on the keyboard. While
+a mod plays, R2 needs a button of its own: if yours is also on a move, such as Dash, the move keeps it and R2's row on
+the Controls page says **Needs a button** (or **Needs a key**). Player 2, replays and online battles have Adjacents
+too. A replay with Adjacents saved before this was added plays differently from the fight.
+
 While a mod plays, Aerith is unlocked as an assist without her DLC key, as the mod's menus already show her.
 
 A battle replay made with a mod plays only with that mod on; otherwise the game says which mod it was made with. A
@@ -200,6 +206,12 @@ them, so the port keeps that code and lets PortableKit's interpreter run only wh
       longer than the release's (`0x08B59258` to `0x08B5A144`), and that part ran interpreted. It is a module too, with
       its bytes from the mod's disc. It is only there while the menu is: the battle overlay covers the same addresses.
       So it is compared and dropped with the overlay in the slot (`patched::install_overlay_tail`).
+    - **What 12.25.26 needed** (25 December, PortableKit patch 0168). It rewrites one word of its own module as it
+      starts (`0x0BFE1440`), and hooks the two words at `0x088CBDFC` and `0x088CBE00` but flushes only the first's
+      cache line. A module with no compiled code yet was kept but not compared, so the hidden start took the rewrite
+      for a module of its own; it is compared now. The second word, the first's delay slot, was seen only at the next
+      whole flush, and until then the compiled code stored to the stack there as the release does; the cache line
+      after a flush is compared now too.
     - `found.txt` says which version of the finder looked at which edition, so it is done once for each version of a
       mod. When it fails twice, or is turned off, the mod is learned as it is played (11), and the interpreter runs
       whatever has no compiled variant, as before.
@@ -336,6 +348,46 @@ A modded ISO made with the mod's patch and pointed at as the port's own disc ima
 executable and recompiled overlays then run beside the mod's data and code (I: what the Discord report of broken
 story scenes and saves was), and since the Japanese voices change (v0.5.3) the mod's code past the index read as
 zeros and the game stopped at the first menu.
+
+`Emendatus12.25.26.xdelta` (25 December 2026): 43,176 sectors changed, a 46 MB layer, identity `8bbd156903da...`. Its
+executable and menu overlay are 12.5.26's; 82 words of the battle overlay and its own module differ. V (Windows,
+installer build, with 0168): 95 changes from the hidden start and 8 for later hooks, 106 parts compiled in about 2
+minutes; 8 demo battles with no window, then in a window with the starter save Training as Aerith (her L+R field,
+Planet Protector, the pause's tabs, the reset, Exit) and a Quick Battle of Cloud against Lightning: nothing learned,
+no unit to the interpreter. 12.5.26 gives the same list as before. The battle against Chaos stops at the same place.
+
+### R2 (Adjacents)
+
+12.25.26 reads PPSSPP's Dev-kit R2, bit 0x800 of the pad's button word, which no PSP sends and the game never reads.
+Built 25 December 2026 (PortableKit patch 0169, `port/host/d012_mod_adjacents.cpp`):
+
+- **The button.** While a disc mod plays, the R2 control also sends 0x800 to the game, for player 1 and player 2
+  (`GameProfile::patched_game_extras`). The game's own disc never gets it. R2 no longer shares a button or key with a
+  move then ([gamepad-buttons.md](gamepad-buttons.md#l2-and-r2-beside-the-moves)); `settings.ini` keeps the sharing for
+  the game's own disc. The row reads "R2 (Adjacent attacks, BGM)" for a mod with Emendatus in its name and "R2 (disc
+  mod, BGM)" for another. Training's input display shows it.
+- **Which attacks.** With the bit held in the fighter's raw pad, the mod takes the attack from a copy in the side's
+  battle set-up (main `0x09AFB8A0 + side * 0x1060`, `+0xF40`: "ADJ1", the character, the set, 0x5A bytes of ability
+  keys at `+0xF48`), else from the player's save, but the save only for a pad the game reads itself. It makes the copy
+  only for the game's own online exchange. V: so player 2 on one PC, and both fighters of a replay, got the ordinary
+  attacks, and a replay of a fight with Adjacents went another way.
+- **The copy.** The port makes the same copy for both sides of every battle that is neither online nor a replay, as the
+  game stores the set-ups in its replay (main `0x088C990C`), so the replay's file has it. It does so only when the
+  mod's two routines, the one that makes the copy and the one that reads it, are in memory unchanged (a checksum each).
+  A later version that changes them loses Adjacents for player 2 and in replays until the port is updated; player 1's
+  still work. The log says `[disc mod] Adjacents for player 2 and replays` when it is on.
+- **Replays** keep R2 in the port's input track (format 4, [replay-input-track.md](replay-input-track.md)). **Online**
+  the link carries the whole button word, so nothing was added.
+
+V (Windows, installer build, 12.25.26, Lightning with Ruinga in her Adjacents): R2 changes the Abilities page; R2 + ○
+is Ruinga and ○ alone Launch for player 1, for player 2 in Player vs Player (1-on-1), and for both online; a Quick
+Battle's replay went as the fight had, to the same Bravery on both sides. Online: two copies on one PC over the loopback server with
+`D012_NET_SIM=40,10,1`, both using R2, in step to the end with rollback (frame 1,930) and with lockstep (frame 1,290).
+The BGM switch on the loading screen still works with the mod on. With RT saved on both R2 and Dash, the mod's game gets
+Dash alone and R2's row says "Needs a button"; the file keeps both, and the game's own disc shares them as before.
+
+Not checked: Party battles, Player vs Player (Party) and Group Battle with Adjacents, a real controller, Linux, the
+Steam Deck and Android. The mod's own R2 picture on the Abilities screen stays "R2" with any controller.
 
 ## Verified (19-21 November 2026)
 

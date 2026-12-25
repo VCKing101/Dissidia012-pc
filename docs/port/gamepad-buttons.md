@@ -24,7 +24,7 @@ One row per control, in this order:
 | L, R | LB, RB | `input.pad.l`, `input.pad.r` |
 | START, SELECT | Menu, View | `input.pad.start`, `input.pad.select` |
 | D-pad up, down, left, right | The D-pad | `input.pad.dpad_up` and so on |
-| L2, R2 (BGM menu or battle) | LT, RT | `input.pad.l2`, `input.pad.r2` |
+| L2, R2 (BGM menu or battle; R2 has another name with a disc mod on, [below](#l2-and-r2-beside-the-moves)) | LT, RT | `input.pad.l2`, `input.pad.r2` |
 | R3 (recentre camera) | Right stick click | `input.pad.r3` |
 | Dodge, Dash, EX Mode, Summon, Brave assist, HP assist | None | `input.pad.dodge` and so on |
 | Paradigm Shift (L + R) | None | `input.pad.paradigm_shift` |
@@ -108,7 +108,12 @@ Dash"), and lights it when either row is focused. `settings.ini` keeps each row 
 keeps it on R2 and the first move. The keyboard takes the same rule: a key on L2 or R2 can be a move's key too
 ([keyboard-controls.md](keyboard-controls.md#l2-and-r2-beside-the-moves)).
 
-Nothing reads L2 or R2 in a fight, so an online battle or a replay plays as it would with the move on a button of
+**With a disc mod on, R2 does not share** (25 December 2026, PortableKit patch 0169): the game then gets R2 too, and
+Emendatus uses it in a fight ([disc-mods.md](disc-mods.md#r2-adjacents)). A button on R2 and a move is the move's, and
+R2's row reads "Needs a button" ("Needs a key" on the keyboard's page) when it has no other. The saved rows are left as
+they are until one of the two is changed, so with the mod off again they share as before. L2 still shares.
+
+Without a disc mod nothing reads L2 or R2 in a fight, so an online battle or a replay plays as it would with the move on a button of
 its own (the link and the input records carry the extra buttons as they always have). `<prefix>_NO_EXTRA_BUTTONS=1`
 lists no L2 or R2 rows, and then nothing is shared.
 

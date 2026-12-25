@@ -1,0 +1,671 @@
+From a1ff345e201c3d57d3f51fc0cc25bbe5ba340c82 Mon Sep 17 00:00:00 2001
+From: VCKing101 <59761021+VCKing101@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 21:06:13 +1030
+Subject: [PATCH 169/169] Input: an extra button that a patched edition's game
+ reads itself
+
+GameProfile::patched_game_extras names extra buttons (L2, R2) that reach the
+game too, as a development PSP's, while a patched edition plays: for both
+players' pads. Such a button no longer shares a button or key with a combo
+then: the combo keeps it (input::played_bindings), and the row says that it
+needs one. settings.ini keeps what the release shares (saved_sharing()).
+The row can have a name and a sharing note of its own.
+
+Nothing changes in the release. The framework's tests pass.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ cmake/PortableKit.cmake        |  1 +
+ host/gpu/vulkan_renderer.cpp   | 11 ++++---
+ host/hle/hle_media.cpp         |  5 ++--
+ host/input/bindings.cpp        | 14 +++++++++
+ host/input/bindings.hpp        |  5 ++++
+ host/input/pad_bindings.cpp    | 13 +++++++++
+ host/input/pad_bindings.hpp    |  3 ++
+ host/input/played_bindings.cpp | 19 ++++++++++++
+ host/input/played_bindings.hpp | 17 +++++++++++
+ host/patched_edition.cpp       |  1 +
+ host/profile.cpp               | 38 +++++++++++++++++++++++-
+ host/profile.hpp               | 40 ++++++++++++++++++++++---
+ host/settings/settings.cpp     |  4 +--
+ host/ui/menu.cpp               | 53 +++++++++++++++++++++++-----------
+ tests/input_tests.cpp          | 28 ++++++++++++++++++
+ tests/profile_tests.cpp        | 19 ++++++++++++
+ tests/test_profile.cpp         |  9 ++++++
+ 17 files changed, 250 insertions(+), 30 deletions(-)
+ create mode 100644 host/input/played_bindings.cpp
+ create mode 100644 host/input/played_bindings.hpp
+
+diff --git a/cmake/PortableKit.cmake b/cmake/PortableKit.cmake
+index 78a6a59..5872404 100644
+--- a/cmake/PortableKit.cmake
++++ b/cmake/PortableKit.cmake
+@@ -42,6 +42,7 @@ set(PORTABLEKIT_HOST_SOURCES
+     host/input/bindings.cpp
+     host/input/button_prompts.cpp
+     host/input/pad_bindings.cpp
++    host/input/played_bindings.cpp
+     host/input/players.cpp
+     host/input/stick.cpp
+     host/input/touch_controls.cpp
+diff --git a/host/gpu/vulkan_renderer.cpp b/host/gpu/vulkan_renderer.cpp
+index 236ba6a..0b6b509 100644
+--- a/host/gpu/vulkan_renderer.cpp
++++ b/host/gpu/vulkan_renderer.cpp
+@@ -25,6 +25,7 @@
+ #include "input/bindings.hpp"
+ #include "input/motion.hpp"
+ #include "input/pad_sdl.hpp"
++#include "input/played_bindings.hpp"
+ #include "input/stick.hpp"
+ #include "settings/settings.hpp"
+ 
+@@ -774,7 +775,7 @@ PadTuning pad_tuning() {
+     value.confirm_south = player.confirm_south;
+     value.swap_triggers = player.swap_triggers;
+     value.swap_face = player.confirm_south != (portablekit::game().confirm_button == 1u);
+-    value.buttons = player.pad_buttons;
++    value.buttons = input::played_pad_bindings(player.pad_buttons);
+     value.jump = player.jump_button;
+     value.trace = trace;
+     return value;
+@@ -5823,7 +5824,8 @@ void VulkanRenderer::Impl::apply_texture_edits() {
+     const settings::Settings &s = settings::current();
+     TextureEditContext context;
+     context.prompts = input::button_prompts(s.button_prompts, prompt_pad_kind(), s.confirm_south,
+-                                            profile.confirm_button == 1u, s.swap_triggers, s.pad_buttons);
++                                            profile.confirm_button == 1u, s.swap_triggers,
++                                            input::played_pad_bindings(s.pad_buttons));
+     // The keys shown in the keyboard style: the first bound to each button.
+     if (context.prompts.style == input::PromptStyle::Keyboard)
+         for (std::size_t i = 0; i < input::kPromptKeys; ++i)
+@@ -8395,6 +8397,7 @@ void VulkanRenderer::Impl::sample_pad(bool focused) {
+     // Keyboard and mouse buttons to the PSP pad, through the player's
+     // bindings. Bits follow SceCtrlButtons; the stick is centred at 0x80.
+     const settings::Settings &player = settings::current();
++    const input::Bindings bindings = input::played_bindings(player.bindings);
+     const bool *keys = SDL_GetKeyboardState(nullptr);
+     const auto down = [&](int position) {
+         return (focused && position < SDL_SCANCODE_COUNT && keys[position]) ||
+@@ -8406,14 +8409,14 @@ void VulkanRenderer::Impl::sample_pad(bool focused) {
+         std::cout << "[pad] num lock " << (num_lock ? "on" : "off") << std::endl;
+     }
+     const input::PadInput typed = input::read(
+-        player.bindings,
++        bindings,
+         [&](input::Binding binding) {
+             if (const int button = input::mouse_button_of(binding))
+                 return impl_->mouse_captured && (impl_->mouse_buttons & (1u << button)) != 0u;
+             if (const int wheel = input::wheel_of(binding))
+                 return impl_->mouse_captured && impl_->wheel.held() == wheel;
+             const int position = input::key_position(binding);
+-            return position >= 0 && input::key_held(player.bindings, position, num_lock, down);
++            return position >= 0 && input::key_held(bindings, position, num_lock, down);
+         },
+         portablekit::sharing_combos());
+     // The keys and mouse buttons into a player's pad: player 1's, or player
+diff --git a/host/hle/hle_media.cpp b/host/hle/hle_media.cpp
+index 626d95d..9a4e9c8 100644
+--- a/host/hle/hle_media.cpp
++++ b/host/hle/hle_media.cpp
+@@ -449,7 +449,8 @@ CtrlSample sample_ctrl() {
+         const gpu::PadState pad = media().renderer->pad();
+         // The mouse is player 2's with the keyboard (Controls > Player 2).
+         const bool mouse = !media().renderer->keyboard_player2();
+-        sample.buttons = pad.buttons;
++        // With the extra buttons a patched edition reads itself.
++        sample.buttons = pad.buttons | extra_game_buttons(pad.extra);
+         sampled_extra() = pad.extra;
+         sampled_shared() = pad.shared;
+         stall_watchdog::note_pad(sample.buttons);
+@@ -1212,7 +1213,7 @@ SecondPadSample second_pad_sample() {
+         const gpu::PadState pad = media().renderer->second_pad();
+         sample.connected = media().renderer->second_pad_connected();
+         sample.keyboard = media().renderer->keyboard_player2();
+-        sample.buttons = pad.buttons;
++        sample.buttons = pad.buttons | extra_game_buttons(pad.extra);
+         sample.extra = pad.extra;
+         sample.shared = pad.shared;
+         sample.analog_x = pad.analog_x;
+diff --git a/host/input/bindings.cpp b/host/input/bindings.cpp
+index 8f91732..d120ced 100644
+--- a/host/input/bindings.cpp
++++ b/host/input/bindings.cpp
+@@ -166,6 +166,20 @@ bool may_share(Action a, Action b, std::uint32_t sharing) {
+     return shares_keys(a, sharing) != shares_keys(b, sharing) || extra_beside_combo(a, b, sharing);
+ }
+ 
++void leave_to_combos(Bindings &bindings, std::uint32_t extras, std::uint32_t sharing) {
++    for (std::size_t i = 0; i < kActions; ++i) {
++        if ((extra_bit(static_cast<Action>(i)) & extras) == 0u) continue;
++        for (Binding &binding : bindings[i])
++            for (std::size_t j = 0; j < kActions && binding != kNone; ++j) {
++                const auto combo = static_cast<Action>(j);
++                if (combo_index(combo) < 0 || shares_keys(combo, sharing)) continue;
++                for (const Binding other : bindings[j])
++                    if (other == binding) binding = kNone;
++            }
++        if (bindings[i][0] == kNone) std::swap(bindings[i][0], bindings[i][1]);
++    }
++}
++
+ void keep_saved(Bindings &bindings, const std::array<bool, kActions> &saved, std::uint32_t sharing) {
+     for (std::size_t i = 0; i < kActions; ++i) {
+         if (saved[i]) continue;
+diff --git a/host/input/bindings.hpp b/host/input/bindings.hpp
+index 50a0252..eb14e79 100644
+--- a/host/input/bindings.hpp
++++ b/host/input/bindings.hpp
+@@ -189,6 +189,11 @@ static_assert(kCombos <= kSharingExtrasShift);
+ // a control that does not, or an extra button beside a combo.
+ [[nodiscard]] bool may_share(Action a, Action b, std::uint32_t sharing);
+ 
++// Takes from each extra button in `extras` (kExtra* bits) the keys that a
++// combo whose keys are its own has too: for a game that reads the extra
++// button itself, where one press would be both. The combo keeps them.
++void leave_to_combos(Bindings &bindings, std::uint32_t extras, std::uint32_t sharing);
++
+ // After settings.ini is read: the actions it held keep what it said, and
+ // the others, left at the defaults, lose any key or button one of those
+ // already has, so a default added later cannot press two controls at once.
+diff --git a/host/input/pad_bindings.cpp b/host/input/pad_bindings.cpp
+index 72c3b0b..c90c06a 100644
+--- a/host/input/pad_bindings.cpp
++++ b/host/input/pad_bindings.cpp
+@@ -203,6 +203,19 @@ bool parse_pad(std::string_view text, PadSlots &slots) {
+     return true;
+ }
+ 
++void leave_to_combos_pad(PadBindings &bindings, std::uint32_t extras, std::uint32_t sharing) {
++    for (std::size_t i = 0; i < kActions; ++i) {
++        if ((extra_bit(static_cast<Action>(i)) & extras) == 0u) continue;
++        for (PadButton &button : bindings[i])
++            for (std::size_t j = 0; j < kActions && button != PadButton::None; ++j) {
++                const auto combo = static_cast<Action>(j);
++                if (combo_index(combo) >= 0 && !shares_keys(combo, sharing) && has(bindings[j], button))
++                    button = PadButton::None;
++            }
++        compact(bindings[i]);
++    }
++}
++
+ void keep_saved_pad(PadBindings &bindings, const std::array<bool, kActions> &saved, const PadBindings &defaults,
+                     std::uint32_t sharing) {
+     // The rows that kept each button so far, bit n for Action n.
+diff --git a/host/input/pad_bindings.hpp b/host/input/pad_bindings.hpp
+index 70bf8c3..710dd05 100644
+--- a/host/input/pad_bindings.hpp
++++ b/host/input/pad_bindings.hpp
+@@ -94,6 +94,9 @@ bool parse_pad(std::string_view text, PadSlots &slots);
+ // (extra_beside_combo): those two may have one button, which then presses
+ // both. A combo that shares its keys still never shares a pad button.
+ 
++// input::leave_to_combos for the pad's buttons.
++void leave_to_combos_pad(PadBindings &bindings, std::uint32_t extras, std::uint32_t sharing);
++
+ // After settings.ini is read: the actions it held keep what it said (a
+ // button it gave two keeps the first, unless the two may share it), and the
+ // others keep their defaults but the buttons those took. A PSP control left
+diff --git a/host/input/played_bindings.cpp b/host/input/played_bindings.cpp
+new file mode 100644
+index 0000000..5c59830
+--- /dev/null
++++ b/host/input/played_bindings.cpp
+@@ -0,0 +1,19 @@
++#include "input/played_bindings.hpp"
++
++#include "profile.hpp"
++
++namespace portablekit::input {
++
++Bindings played_bindings(const Bindings &saved) {
++    Bindings out = saved;
++    if (const std::uint32_t extras = game_extras(); extras != 0u) leave_to_combos(out, extras, sharing_combos());
++    return out;
++}
++
++PadBindings played_pad_bindings(const PadBindings &saved) {
++    PadBindings out = saved;
++    if (const std::uint32_t extras = game_extras(); extras != 0u) leave_to_combos_pad(out, extras, sharing_combos());
++    return out;
++}
++
++} // namespace portablekit::input
+diff --git a/host/input/played_bindings.hpp b/host/input/played_bindings.hpp
+new file mode 100644
+index 0000000..ddb684f
+--- /dev/null
++++ b/host/input/played_bindings.hpp
+@@ -0,0 +1,17 @@
++#pragma once
++
++// The rows of Controls as this run plays them. They are settings.ini's, but
++// for a patched edition that reads an extra button itself
++// (portablekit::game_extras()): there one press would be both that button and
++// a combo on the same key, so the extra button leaves the key or pad button
++// to the combo. settings.ini keeps what the player chose, for the release.
++
++#include "input/bindings.hpp"
++#include "input/pad_bindings.hpp"
++
++namespace portablekit::input {
++
++[[nodiscard]] Bindings played_bindings(const Bindings &saved);
++[[nodiscard]] PadBindings played_pad_bindings(const PadBindings &saved);
++
++} // namespace portablekit::input
+diff --git a/host/patched_edition.cpp b/host/patched_edition.cpp
+index c56acfb..0b525c4 100644
+--- a/host/patched_edition.cpp
++++ b/host/patched_edition.cpp
+@@ -583,6 +583,7 @@ void begin(psprecomp::Runtime &runtime, const Edition &edition, std::uint32_t lo
+            const std::filesystem::path &release_disc) {
+     State &s = state();
+     s.active = true;
++    set_playing_patched(true);
+     s.release_disc = release_disc;
+     s.code_start = load_base;
+     s.code.resize(code_end - load_base);
+diff --git a/host/profile.cpp b/host/profile.cpp
+index e470e4d..8042ca9 100644
+--- a/host/profile.cpp
++++ b/host/profile.cpp
+@@ -1,6 +1,7 @@
+ #include "profile.hpp"
+ 
+ #include <cstdlib>
++#include <iterator>
+ #include <string>
+ 
+ namespace portablekit {
+@@ -24,6 +25,39 @@ std::uint32_t active_extra_buttons() {
+     return off ? 0u : game().extra_buttons;
+ }
+ 
++namespace {
++bool g_playing_patched = false;
++}
++
++void set_playing_patched(bool patched) { g_playing_patched = patched; }
++
++std::uint32_t game_extras() {
++    return g_playing_patched ? game().patched_game_extras & active_extra_buttons() : 0u;
++}
++
++std::uint32_t extra_game_buttons(std::uint32_t extra) {
++    extra &= game_extras();
++    return ((extra & input::kExtraL2) != 0u ? 0x400u : 0u) | ((extra & input::kExtraR2) != 0u ? 0x800u : 0u);
++}
++
++const char *extra_label(input::Action action) {
++    static constexpr input::Action kExtras[] = {input::Action::L2, input::Action::R2, input::Action::L3,
++                                                input::Action::R3};
++    static_assert(input::kExtraL2 == 1u && input::kExtraR2 == 2u && input::kExtraL3 == 4u && input::kExtraR3 == 8u);
++    for (std::size_t i = 0; i < std::size(kExtras); ++i) {
++        if (action != kExtras[i]) continue;
++        if ((game_extras() & (1u << i)) != 0u && game().patched_extra_label != nullptr)
++            if (const char *label = game().patched_extra_label(action)) return label;
++        return game().extra_labels[i];
++    }
++    return nullptr;
++}
++
++const char *extras_beside_combos_note() {
++    const char *patched = game().patched_extras_beside_combos_note;
++    return game_extras() != 0u && patched != nullptr ? patched : game().extras_beside_combos_note;
++}
++
+ const ComboControl *combo_control(input::Action action) {
+     const int index = input::combo_index(action);
+     if (index < 0) return nullptr;
+@@ -71,10 +105,12 @@ std::uint32_t sharing_combos(std::span<const ComboControl> combos) {
+ 
+ std::uint32_t sharing_combos() { return sharing_combos(game().combos); }
+ 
+-std::uint32_t binding_sharing() {
++std::uint32_t saved_sharing() {
+     return sharing_combos() | input::sharing_extras(game().extras_beside_combos & active_extra_buttons());
+ }
+ 
++std::uint32_t binding_sharing() { return saved_sharing() & ~input::sharing_extras(game_extras()); }
++
+ namespace {
+ const ProfileVariant *g_active_variant = nullptr;
+ }
+diff --git a/host/profile.hpp b/host/profile.hpp
+index 4948abe..325c4bf 100644
+--- a/host/profile.hpp
++++ b/host/profile.hpp
+@@ -481,6 +481,19 @@ struct GameProfile {
+     // A sentence for those rows' help on Controls, saying where each acts.
+     // Null: none.
+     const char *extras_beside_combos_note = nullptr;
++    // The extra buttons (kExtraL2, kExtraR2) that a patched edition of the
++    // game (patched_disc below) may read itself, as a development PSP's L2
++    // and R2, which a mod can use though no retail PSP has them. Only while
++    // one plays, the game's pad gets their bits too (extra_game_buttons()),
++    // and they are no longer extras_beside_combos: the game would take one
++    // press for both. A button or key one of them shared is then the combo's
++    // alone; settings.ini keeps both, for the release. 0: none.
++    std::uint32_t patched_game_extras = 0u;
++    // The name of such a button's row while a patched edition plays, or null
++    // for extra_labels'. Null: extra_labels' for all.
++    const char *(*patched_extra_label)(input::Action action) = nullptr;
++    // extras_beside_combos_note while one plays. Null: that one.
++    const char *patched_extras_beside_combos_note = nullptr;
+ 
+     // --- Hooks -------------------------------------------------------------
+     // Called after the framework has registered its own HLE, so a game can add
+@@ -669,6 +682,20 @@ void set_active_region_release(const RegionRelease *release);
+ [[nodiscard]] std::span<const SaveFolder> active_save_folders();
+ // GameProfile::extra_buttons, or 0 with <prefix>_NO_EXTRA_BUTTONS set.
+ [[nodiscard]] std::uint32_t active_extra_buttons();
++// Said by patched::begin(): this run plays a patched edition of the game.
++void set_playing_patched(bool patched);
++// The extra buttons the running game reads itself
++// (GameProfile::patched_game_extras of the extra buttons read); 0 for the
++// release.
++[[nodiscard]] std::uint32_t game_extras();
++// The game's pad bits (SceCtrlButtons) for the extra buttons in `extra` that
++// it reads itself: L2 0x400, R2 0x800, as a development PSP has them.
++[[nodiscard]] std::uint32_t extra_game_buttons(std::uint32_t extra);
++// The extra button's name on Controls, or null for its own, and the
++// sentence on sharing (GameProfile::extra_labels, patched_extra_label,
++// extras_beside_combos_note and patched_extras_beside_combos_note).
++[[nodiscard]] const char *extra_label(input::Action action);
++[[nodiscard]] const char *extras_beside_combos_note();
+ // The game's combo a combo action stands for (GameProfile::combos), or null:
+ // not a combo action, or one the game does not name.
+ [[nodiscard]] const ComboControl *combo_control(input::Action action);
+@@ -694,10 +721,15 @@ void set_active_region_release(const RegionRelease *release);
+ [[nodiscard]] std::uint32_t sharing_combos(std::span<const ComboControl> combos);
+ // The same for the game's combos (GameProfile::combos).
+ [[nodiscard]] std::uint32_t sharing_combos();
+-// What Controls and settings.ini take as `sharing` (input::assign,
+-// input::keep_saved, input::assign_pad, input::keep_saved_pad):
+-// sharing_combos(), and GameProfile::extras_beside_combos of the extra
+-// buttons read (active_extra_buttons()) as input::sharing_extras.
++// What settings.ini takes as `sharing` (input::keep_saved,
++// input::keep_saved_pad), and Controls for a row that leaves the rows as they
++// are saved: sharing_combos(), and GameProfile::extras_beside_combos of the
++// extra buttons read (active_extra_buttons()) as input::sharing_extras. The
++// same with a patched edition or without, so that a start of one keeps what
++// the player shares in the release.
++[[nodiscard]] std::uint32_t saved_sharing();
++// The same less game_extras(): what shares as the game is played now, for the
++// rows as input::played_bindings gives them.
+ [[nodiscard]] std::uint32_t binding_sharing();
+ 
+ // getenv("<env_prefix>_" + name), so host code names the variable without the
+diff --git a/host/settings/settings.cpp b/host/settings/settings.cpp
+index 8092ca4..b9503cd 100644
+--- a/host/settings/settings.cpp
++++ b/host/settings/settings.cpp
+@@ -592,7 +592,7 @@ void load(State &s) {
+         saved[i] = !key.empty() && s.file.count(key) != 0u;
+         any_saved = any_saved || saved[i];
+     }
+-    if (any_saved) input::keep_saved(s.values.bindings, saved, portablekit::binding_sharing());
++    if (any_saved) input::keep_saved(s.values.bindings, saved, portablekit::saved_sharing());
+     // A file from before the wheel could be bound saved every binding then:
+     // the wheel's defaults are added to it, once (save() writes version 2).
+     if (const auto version = s.file.find("input.bindings_version");
+@@ -625,7 +625,7 @@ void load(State &s) {
+             any_pad_saved = true;
+         }
+         if (any_pad_saved)
+-            input::keep_saved_pad(s.values.pad_buttons, pad_saved, defaults().pad_buttons, portablekit::binding_sharing());
++            input::keep_saved_pad(s.values.pad_buttons, pad_saved, defaults().pad_buttons, portablekit::saved_sharing());
+     }
+     if (portablekit::env("TRACE_PAD") != nullptr) {
+         // As the game gets them: with Confirm button and Swap shoulders and
+diff --git a/host/ui/menu.cpp b/host/ui/menu.cpp
+index 8f35497..12d0a0b 100644
+--- a/host/ui/menu.cpp
++++ b/host/ui/menu.cpp
+@@ -29,6 +29,7 @@
+ #include "profile.hpp"
+ #include "input/bindings.hpp"
+ #include "input/motion.hpp"
++#include "input/played_bindings.hpp"
+ #include "install/installer.hpp"
+ #include "install/user_data.hpp"
+ #include "perf/frame_stats.hpp"
+@@ -838,11 +839,7 @@ input::PadKind menu_pad_kind() {
+ // extra button, and the game's confirm and back buttons as the console says.
+ std::string control_label(input::Action action) {
+     if (const ComboControl *combo = portablekit::combo_control(action)) return combo->label;
+-    static constexpr input::Action kExtras[] = {input::Action::L2, input::Action::R2, input::Action::L3,
+-                                                input::Action::R3};
+-    for (std::size_t i = 0; i < std::size(kExtras); ++i)
+-        if (action == kExtras[i] && portablekit::game().extra_labels[i] != nullptr)
+-            return portablekit::game().extra_labels[i];
++    if (const char *label = portablekit::extra_label(action)) return label;
+     std::string label = input::info(action).label;
+     const bool cross_confirms = portablekit::game().confirm_button == 1u;
+     if (action == input::Action::Circle) label += cross_confirms ? "  (back)" : "  (confirm)";
+@@ -885,10 +882,23 @@ bool beside_combos(input::Action action, bool pad) {
+     return false;
+ }
+ 
++// What an empty row says: that it needs one, for an extra button the running
++// game reads itself (game_extras()), which a combo may have taken it from.
++const char *empty_row(input::Action action, const char *needs) {
++    return (input::extra_bit(action) & portablekit::game_extras()) != 0u ? needs : "None";
++}
++
++// Changing an extra button the game reads itself, or a combo, starts from the
++// rows as they are played and shown (played_bindings()); any other row
++// leaves what the two share in settings.ini as it is.
++bool changes_played_rows(input::Action action) {
++    return (input::extra_bit(action) & portablekit::game_extras()) != 0u || input::combo_index(action) >= 0;
++}
++
+ // A key row's help with the profile's sentence on sharing after it, for a
+ // row beside_combos() names.
+ std::string with_sharing_note(std::string help, input::Action action) {
+-    const char *note = portablekit::game().extras_beside_combos_note;
++    const char *note = portablekit::extras_beside_combos_note();
+     if (note != nullptr && beside_combos(action, false)) help = help + " " + note;
+     return help;
+ }
+@@ -926,10 +936,10 @@ bool Menu::binding_picture(const std::string &key, float width, float height) {
+     if (pad) {
+         const bool cross_confirms = portablekit::game().confirm_button == 1u;
+         SDL_Gamepad *gamepad = Layer::get().attached() ? Layer::get().menu_gamepad() : nullptr;
+-        look::pad_picture(input::with_switches(s.pad_buttons, s.confirm_south != cross_confirms, s.swap_triggers),
++        look::pad_picture(input::with_switches(input::played_pad_bindings(s.pad_buttons), s.confirm_south != cross_confirms, s.swap_triggers),
+                           menu_pad_kind(), gamepad, controls, width, height);
+     } else {
+-        look::keys_picture(s.bindings, controls, width, height);
++        look::keys_picture(input::played_bindings(s.bindings), controls, width, height);
+     }
+     return true;
+ }
+@@ -969,9 +979,13 @@ bool Menu::gamepad_buttons() {
+         if (const auto pressed = layer.take_captured_pad()) {
+             const auto button = static_cast<input::PadButton>(*pressed);
+             bool swap_face = s.confirm_south != cross_confirms;
+-            input::PadBindings seen = input::with_switches(s.pad_buttons, swap_face, s.swap_triggers);
++            input::PadBindings seen = input::with_switches(
++                changes_played_rows(*pad_binding_) ? input::played_pad_bindings(s.pad_buttons) : s.pad_buttons,
++                swap_face, s.swap_triggers);
+             const input::PadBindResult done =
+-                input::assign_pad(seen, *pad_binding_, button, extras, portablekit::binding_sharing());
++                input::assign_pad(seen, *pad_binding_, button, extras,
++                                  changes_played_rows(*pad_binding_) ? portablekit::binding_sharing()
++                                                                     : portablekit::saved_sharing());
+             if (done.change == input::PadChange::Refused) {
+                 pad_refusal_ = {*pad_binding_, done.other, ImGui::GetTime()};
+             } else if (done.change != input::PadChange::None) {
+@@ -998,7 +1012,8 @@ bool Menu::gamepad_buttons() {
+     }
+     const input::PadKind kind = menu_pad_kind();
+     const input::PadBindings seen =
+-        input::with_switches(s.pad_buttons, s.confirm_south != cross_confirms, s.swap_triggers);
++        input::with_switches(input::played_pad_bindings(s.pad_buttons), s.confirm_south != cross_confirms,
++                             s.swap_triggers);
+     const RowOptions o{off, off ? "Set by " + portablekit::env_name("NO_PAD_BUTTONS") : std::string(),
+                        "Press a gamepad button to put this control on it. A button no control has is added "
+                        "(two at most); one another control has trades places with this control's. Its own button, "
+@@ -1011,7 +1026,7 @@ bool Menu::gamepad_buttons() {
+         "Press a gamepad button to put this control on it. A button no control has is added (two at most); one "
+         "another control has trades places with this control's. Its own button, or Esc, leaves it as it is; "
+         "pressed again, a second or shared button is removed.";
+-    if (const char *note = portablekit::game().extras_beside_combos_note) shares.description += std::string(" ") + note;
++    if (const char *note = portablekit::extras_beside_combos_note()) shares.description += std::string(" ") + note;
+     // The PSP's buttons first, then the D-pad, the extra buttons and the moves.
+     static constexpr input::Action kOrder[] = {
+         input::Action::Cross, input::Action::Circle, input::Action::Square, input::Action::Triangle,
+@@ -1026,7 +1041,7 @@ bool Menu::gamepad_buttons() {
+             if (!value.empty()) value += " / ";
+             value += input::pad_button_name(kind, button);
+         }
+-        if (value.empty()) value = "None";
++        if (value.empty()) value = empty_row(action, "Needs a button");
+         if (pad_binding_ == action) value = "Press a button on the gamepad";
+         else if (pad_refusal_.row == action && ImGui::GetTime() - pad_refusal_.when < 3.0)
+             value = "The only button of " + control_label(pad_refusal_.other);
+@@ -1075,7 +1090,10 @@ bool Menu::key_bindings() {
+     if (binding_) {
+         if (const auto pressed = layer.take_captured_binding()) {
+             if (*pressed != input::kNone) {
+-                input::assign(s.bindings, *binding_, *pressed, portablekit::binding_sharing());
++                const bool played = changes_played_rows(*binding_);
++                if (played) s.bindings = input::played_bindings(s.bindings);
++                input::assign(s.bindings, *binding_, *pressed,
++                              played ? portablekit::binding_sharing() : portablekit::saved_sharing());
+                 settings::save();
+             }
+             binding_.reset();
+@@ -1083,12 +1101,13 @@ bool Menu::key_bindings() {
+             binding_.reset();
+         }
+     }
++    const input::Bindings played = input::played_bindings(s.bindings);
+     for (std::size_t i = 0; i < input::kActions; ++i) {
+         const auto action = static_cast<input::Action>(i);
+         if (!key_row_listed(action)) continue;
+-        std::string value = input::format(s.bindings[i]);
++        std::string value = input::format(played[i]);
+         if (binding_ == action) value = "Press a key or a mouse button";
+-        else if (value.empty()) value = "None";
++        else if (value.empty()) value = empty_row(action, "Needs a key");
+         // A combo that shares its keys (ComboControl::shares_keys) leaves
+         // them on the other controls too.
+         const bool sharing = input::shares_keys(action, portablekit::sharing_combos());
+@@ -1129,7 +1148,7 @@ bool Menu::key_bindings() {
+             kept[i] = !combo;
+             if (combo) classic[i] = s.bindings[i];
+         }
+-        input::keep_saved(classic, kept, portablekit::binding_sharing());
++        input::keep_saved(classic, kept, portablekit::saved_sharing());
+         s.bindings = classic;
+         settings::save();
+     }
+diff --git a/tests/input_tests.cpp b/tests/input_tests.cpp
+index b62698a..3b96f5b 100644
+--- a/tests/input_tests.cpp
++++ b/tests/input_tests.cpp
+@@ -774,6 +774,33 @@ void test_pad_assign() {
+           "the usual table is neither");
+ }
+ 
++// An extra button a patched edition reads itself (GameProfile::
++// patched_game_extras) leaves what it shares to the combo.
++void test_leave_to_combos() {
++    constexpr std::uint32_t sharing = 1u << 7u;
++    const Action dash = combo_action(1), confirm = combo_action(7);
++    const Binding three = from_name("3"), c = from_name("C"), one = from_name("1");
++    Bindings k{};
++    k[static_cast<std::size_t>(Action::L2)] = {one, kNone};
++    k[static_cast<std::size_t>(Action::R2)] = {three, c};
++    k[static_cast<std::size_t>(dash)] = {three, one};
++    k[static_cast<std::size_t>(confirm)] = {c, kNone};
++    leave_to_combos(k, kExtraR2, sharing);
++    check(slots_of(k, Action::R2)[0] == c && slots_of(k, Action::R2)[1] == kNone && slots_of(k, dash)[0] == three,
++          "R2 leaves the key it shares to the move, and keeps its own and a sharing combo's");
++    check(slots_of(k, Action::L2)[0] == one, "an extra button not named keeps what it shares");
++
++    PadBindings b = default_pad_bindings(kExtraL2 | kExtraR2);
++    const PadBindings usual = b;
++    leave_to_combos_pad(b, kExtraR2, sharing);
++    check(b == usual, "with nothing shared the pad's table is as it was");
++    b[static_cast<std::size_t>(dash)] = {PadButton::RightTrigger, PadButton::LeftTrigger};
++    leave_to_combos_pad(b, kExtraR2, sharing);
++    check(pad_of(b, Action::R2)[0] == PadButton::None && pad_of(b, dash)[0] == PadButton::RightTrigger &&
++              pad_of(b, Action::L2)[0] == PadButton::LeftTrigger,
++          "R2 leaves RT to Dash; L2, not named, keeps LT");
++}
++
+ // Extra buttons beside combos (GameProfile::extras_beside_combos): L2 and R2
+ // may share a key or a pad button with a combo whose keys are its own, and
+ // with no other control. Combo 8 shares its keys, as a menu confirm does.
+@@ -954,6 +981,7 @@ int main() {
+     test_pad_saved();
+     test_pad_assign();
+     test_extras_beside_combos();
++    test_leave_to_combos();
+     test_pad_prompts();
+     test_button_prompts();
+     test_keep_saved();
+diff --git a/tests/profile_tests.cpp b/tests/profile_tests.cpp
+index dc0bd8a..d3c98cc 100644
+--- a/tests/profile_tests.cpp
++++ b/tests/profile_tests.cpp
+@@ -82,6 +82,25 @@ int main() {
+           "the combo the screens take as OK is found, and none as back");
+     check(sharing_combos(combos) == 0b010u && sharing_combos({}) == 0u, "the combos that share their keys, as bits");
+ 
++    // An extra button a patched edition reads itself (patched_game_extras).
++    constexpr std::uint32_t both = input::kExtraL2 | input::kExtraR2;
++    check(game_extras() == 0u && extra_game_buttons(both) == 0u && binding_sharing() == input::sharing_extras(both) &&
++              std::string(extra_label(input::Action::R2)) == "R2 (music)",
++          "the release never gets the extra buttons, which may share a combo's");
++    set_playing_patched(true);
++    check(game_extras() == input::kExtraR2 && extra_game_buttons(both) == 0x800u &&
++              extra_game_buttons(input::kExtraL2) == 0u,
++          "a patched edition gets R2 as a development PSP's, and L2, which it does not name, not at all");
++    check(binding_sharing() == input::sharing_extras(input::kExtraL2), "R2 shares no longer; L2 still does");
++    check(saved_sharing() == input::sharing_extras(both),
++          "settings.ini still keeps what R2 shares in the release");
++    check(std::string(extra_label(input::Action::R2)) == "R2 (the mod's)" &&
++              std::string(extra_label(input::Action::L2)) == "L2 (music)" && extra_label(input::Action::R3) == nullptr &&
++              extra_label(input::Action::Cross) == nullptr,
++          "R2's row has the patched edition's name, the others their own");
++    set_playing_patched(false);
++    check(game_extras() == 0u, "and the release's rows are back without it");
++
+     if (g_failures != 0) std::printf("%d failed\n", g_failures);
+     return g_failures == 0 ? 0 : 1;
+ }
+diff --git a/tests/test_profile.cpp b/tests/test_profile.cpp
+index 8b44667..26d0028 100644
+--- a/tests/test_profile.cpp
++++ b/tests/test_profile.cpp
+@@ -47,6 +47,10 @@ constexpr RegionRelease kRegionReleases[] = {
+      .save_folders = kRegionSaveFolders},
+ };
+ 
++const char *patched_extra_label(input::Action action) {
++    return action == input::Action::R2 ? "R2 (the mod's)" : nullptr;
++}
++
+ } // namespace
+ 
+ const GameProfile &game() {
+@@ -74,6 +78,11 @@ const GameProfile &game() {
+         .save_game_name = "TEST00001",
+         .save_folders = kSaveFolders,
+         .adhoc_product_code = "TEST00001",
++        .extra_buttons = input::kExtraL2 | input::kExtraR2,
++        .extra_labels = {"L2 (music)", "R2 (music)", nullptr, nullptr},
++        .extras_beside_combos = input::kExtraL2 | input::kExtraR2,
++        .patched_game_extras = input::kExtraR2,
++        .patched_extra_label = &patched_extra_label,
+     };
+     return profile;
+ }
+-- 
+2.53.0.windows.1
+
