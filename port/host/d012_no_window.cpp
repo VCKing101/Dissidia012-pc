@@ -35,6 +35,8 @@ void renderer_unavailable(const std::string &why) {
     constexpr auto system = no_window_rules::System::Windows;
 #elif defined(__linux__)
     constexpr auto system = no_window_rules::System::Linux;
+#elif defined(__APPLE__)
+    constexpr auto system = no_window_rules::System::Mac;
 #else
     constexpr auto system = no_window_rules::System::Other;
 #endif

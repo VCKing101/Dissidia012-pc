@@ -1139,6 +1139,9 @@ void test_no_window_rules() {
     const std::string linux_text = rules::message(why, rules::System::Linux, "");
     expect(linux_text.find("Mesa") != std::string::npos && linux_text.find("AMD, NVIDIA or Intel") == std::string::npos,
            "Linux is told about its own drivers");
+    const std::string mac_text = rules::message(why, rules::System::Mac, "");
+    expect(mac_text.find("Update macOS") != std::string::npos && mac_text.find("driver") == std::string::npos,
+           "a Mac, whose drivers come with macOS, is not told to install one");
     expect(!rules::keep_running(nullptr) && !rules::keep_running("") && !rules::keep_running("0"),
            "unset, empty and 0 say what is wrong and end");
     expect(rules::keep_running("1"), "D012_HEADLESS_FALLBACK=1 runs on without a window");
@@ -1690,7 +1693,9 @@ std::vector<std::string> take_datagrams(TestSocket s, int ms) {
         fd_set set;
         FD_ZERO(&set);
         FD_SET(s, &set);
-        timeval time{0, (out.empty() ? ms : 0) * 1000};
+        // Whole seconds apart: a Mac's select takes no million microseconds.
+        const int wait = out.empty() ? ms : 0;
+        timeval time{wait / 1000, (wait % 1000) * 1000};
         if (select(static_cast<int>(s + 1), &set, nullptr, nullptr, &time) <= 0) return out;
         char data[2048];
         const int got = static_cast<int>(recv(s, data, sizeof data, 0));

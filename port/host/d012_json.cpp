@@ -309,8 +309,19 @@ void write_number(std::string &out, double number) {
         return;
     }
     char buffer[64];
+#if defined(__APPLE__)
+    // macOS has std::to_chars for a double from 13.3 only, and the app runs on
+    // 13.0: the fewest digits that read back the same.
+    int length = 0;
+    for (int precision = 0; precision <= 16; ++precision) {
+        length = std::snprintf(buffer, sizeof buffer, "%.*e", precision, number);
+        if (std::strtod(buffer, nullptr) == number) break;
+    }
+    const std::string_view text(buffer, static_cast<std::size_t>(length));
+#else
     const auto [end, ec] = std::to_chars(buffer, buffer + sizeof buffer, number, std::chars_format::scientific);
     const std::string_view text(buffer, static_cast<std::size_t>(end - buffer));
+#endif
     const std::size_t e = text.find('e');
     std::string_view mantissa = text.substr(0u, e);
     const int exponent = std::atoi(std::string(text.substr(e + 1u)).c_str());

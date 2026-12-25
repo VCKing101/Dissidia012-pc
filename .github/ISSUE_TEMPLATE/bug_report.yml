@@ -17,6 +17,7 @@ body:
         - Windows portable zip
         - Linux or Steam Deck setup (AppImage)
         - Android app (APK)
+        - Mac app (DMG)
         - RecompLauncher
         - Built from source (setup.ps1)
         - Built manually (port/README.md)
@@ -36,7 +37,7 @@ body:
     attributes:
       label: System
       description: >-
-        Windows, Linux, SteamOS or Android and its version, the graphics card or phone model and, for source builds,
+        Windows, Linux, SteamOS, Android or macOS and its version, the graphics card, phone or Mac model and, for source builds,
         the Visual Studio and Python versions.
       placeholder: Windows 11 24H2, RTX 3060
     validations:

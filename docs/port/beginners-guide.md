@@ -4,7 +4,7 @@ This guide takes you from nothing to playing, one step at a time. It uses the **
 holds the whole game, with nothing installed on your PC. Then it shows the port's menu, how to bring in your saves and
 DLC, and how to add your own battle music.
 
-On Linux, the Steam Deck or Android, follow the [README](../../README.md#installing) instead.
+On Linux, the Steam Deck, Android or a Mac, follow the [README](../../README.md#installing) instead.
 
 **On this page**
 

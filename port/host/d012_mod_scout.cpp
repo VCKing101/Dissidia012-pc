@@ -19,6 +19,7 @@
 
 #include "d012_mod_scout.hpp"
 
+#include "app_paths.hpp"
 #include "install/user_data.hpp"
 #include "kernel/kernel.hpp"
 #include "patched_edition.hpp"
@@ -250,7 +251,11 @@ Outcome run(const fs::path &disc, const fs::path &eboot, const fs::path &iso, co
     CloseHandle(process.hProcess);
     if (job != nullptr) CloseHandle(job);
 #else
+#if defined(__APPLE__)
+    const fs::path program = portablekit::executable_path();  // no /proc on a Mac
+#else
     const fs::path program = fs::read_symlink("/proc/self/exe", ec);
+#endif
     std::vector<std::string> entries;
     for (const auto &[name, value] : variables) entries.push_back(name + "=" + value);
     std::vector<char *> block;

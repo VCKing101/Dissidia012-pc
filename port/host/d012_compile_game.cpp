@@ -91,6 +91,7 @@
 #include "d012_disc_mod.hpp"
 #include "d012_linux_setup.hpp"
 #include "d012_mod_scan.hpp"
+#include "d012_portable.hpp"
 #include "d012_update_install.hpp"
 #include "install/installer.hpp"
 #include "install/user_data.hpp"
@@ -132,6 +133,7 @@
 #include <windows.h>
 #include <shellapi.h>
 #else
+#include <dlfcn.h>
 #include <fcntl.h>
 #include <spawn.h>
 #include <sys/wait.h>
@@ -152,6 +154,9 @@ constexpr std::uint32_t kHashWindow = 4096u;     // overlay_meta.py's default id
 #if defined(_WIN32)
 constexpr const char *kLibrary = ".dll";
 constexpr const char *kRecompiler = "psp_recomp.exe";
+#elif defined(__APPLE__)
+constexpr const char *kLibrary = ".dylib";
+constexpr const char *kRecompiler = "psp_recomp";
 #else
 constexpr const char *kLibrary = ".so";
 constexpr const char *kRecompiler = "psp_recomp";
@@ -211,11 +216,16 @@ struct Paths {
     fs::path folder, game_dir, eboot, iso, recompiler, compiler, sdk, out, work, status, log;
     fs::path android_sysroot, android_builtins;  // in the Android app
     fs::path cache;  // each part's object, by what it is made from (compile step)
+    fs::path mac_sdk;  // on a Mac: the SDK of Apple's tools
 };
 
 // clang's target for the Android app: arm64, Android 10 (API 29).
 constexpr const char *kAndroidTarget = "aarch64-linux-android29";
 constexpr const char *kAndroidBuiltinsDir = "aarch64-unknown-linux-android29";
+
+// The oldest macOS the app runs on, as PortableKit's release script marks it
+// (packaging/sources.sh, MACOS_DEPLOYMENT_TARGET).
+[[maybe_unused]] constexpr const char *kMacTarget = "-mmacosx-version-min=13.0";
 
 const char *library_extension(const Options &options) {
     return options.android ? ".so" : kLibrary;
@@ -546,6 +556,36 @@ unsigned default_jobs() {
     return std::max(1u, std::min(cpus, by_memory));
 }
 
+#if defined(__APPLE__)
+// The compiler and the SDK of Apple's developer tools: the Command Line Tools,
+// or Xcode when that is the one chosen. The port may not ship either.
+// xcode-select only answers; running clang++ or xcrun from /usr/bin instead
+// opens macOS's install window when there are no tools.
+void find_apple_tools(Paths &p) {
+    std::string folder;
+    if (std::FILE *answer = popen("/usr/bin/xcode-select -p 2>/dev/null", "r"); answer != nullptr) {
+        char buffer[1024];
+        while (std::fgets(buffer, sizeof buffer, answer) != nullptr) folder += buffer;
+        pclose(answer);
+    }
+    while (!folder.empty() && (folder.back() == '\n' || folder.back() == '/')) folder.pop_back();
+    if (folder.empty()) return;
+    const fs::path tools = path_of(folder.c_str());
+    const std::pair<fs::path, fs::path> places[] = {
+        {tools / "usr" / "bin" / "clang++", tools / "SDKs" / "MacOSX.sdk"},
+        {tools / "Toolchains" / "XcodeDefault.xctoolchain" / "usr" / "bin" / "clang++",
+         tools / "Platforms" / "MacOSX.platform" / "Developer" / "SDKs" / "MacOSX.sdk"},
+    };
+    std::error_code ec;
+    for (const auto &[compiler, sdk] : places)
+        if (fs::is_regular_file(compiler, ec) && fs::is_directory(sdk, ec)) {
+            p.compiler = compiler;
+            p.mac_sdk = sdk;
+            return;
+        }
+}
+#endif
+
 Paths find_paths(const Options &options) {
     Paths p;
 #if defined(PORTABLEKIT_ANDROID_APP)
@@ -556,7 +596,7 @@ Paths find_paths(const Options &options) {
     // them in toolchain/bin).
     p.folder = portablekit::install::user_data_directory();
 #else
-    p.folder = portablekit::executable_directory();
+    p.folder = portable::folder();
 #endif
     // The executable and the disc image as the game finds them: a game/
     // folder when D012_GAME_DIR names one (game/disc.iso), otherwise what
@@ -578,12 +618,15 @@ Paths find_paths(const Options &options) {
 #if defined(PORTABLEKIT_ANDROID_APP)
     p.recompiler = portablekit::executable_directory() / "libpsp_recomp.so";
 #else
-    p.recompiler = recompiler != nullptr && *recompiler != '\0' ? path_of(recompiler) : p.folder / kRecompiler;
+    p.recompiler = recompiler != nullptr && *recompiler != '\0' ? path_of(recompiler)
+                                                                 : portablekit::executable_directory() / kRecompiler;
 #endif
     const char *toolchain = std::getenv("D012_TOOLCHAIN_DIR");
     const fs::path toolchain_dir = toolchain != nullptr && *toolchain != '\0' ? path_of(toolchain) : p.folder / "toolchain";
 #if defined(_WIN32)
     p.compiler = toolchain_dir / "bin" / "clang++.exe";
+#elif defined(__APPLE__)
+    find_apple_tools(p);
 #else
     p.compiler = toolchain_dir / "bin" / "clang++";
 #endif
@@ -593,6 +636,13 @@ Paths find_paths(const Options &options) {
     const std::string out = "game-code";
 #else
     p.sdk = p.folder / "sdk";
+#if defined(__APPLE__)
+    // An app carries it in Contents/Resources, beside Contents/MacOS.
+    p.sdk = portablekit::executable_directory() / "sdk";
+    if (const fs::path resources = portablekit::executable_directory().parent_path() / "Resources" / "sdk";
+        p.folder != portablekit::executable_directory())
+        p.sdk = resources;
+#endif
     const std::string out = "game-code";
 #endif
     p.out = p.folder / out;
@@ -613,6 +663,24 @@ Paths find_paths(const Options &options) {
     return p;
 }
 
+// The programs and sdk/, which a compile needs whatever it makes.
+void check_tools(const Paths &p) {
+    std::error_code ec;
+#if defined(__APPLE__)
+    if (p.compiler.empty()) {
+        const char *launcher = std::getenv("RECOMPLAUNCHER");
+        const bool launched = launcher != nullptr && std::string_view(launcher) == "1";
+        throw Error(std::string("Apple's Command Line Tools are not installed. Open Terminal, type xcode-select "
+                                "--install and press Return. When they have installed, ") +
+                    (launched ? "press Set Up again" : "start the game again"));
+    }
+#endif
+    for (const fs::path &tool : {p.recompiler, p.compiler})
+        if (!fs::is_regular_file(tool, ec)) throw Error(text(tool) + " is missing; reinstall the port");
+    for (const char *name : {"corpus_module.cpp.in", "overlay_module.cpp.in", "dispatch-calls.txt", "d012_math.cpp"})
+        if (!fs::is_regular_file(p.sdk / name, ec)) throw Error(text(p.sdk / name) + " is missing; reinstall the port");
+}
+
 void check_inputs(const Paths &p) {
     std::error_code ec;
     if (!fs::is_regular_file(p.eboot, ec))
@@ -622,10 +690,7 @@ void check_inputs(const Paths &p) {
         throw Error(text(p.eboot) + " is not the v1.00 executable this port is made for");
     if (p.iso.empty() || !fs::is_regular_file(p.iso, ec))
         throw Error("the disc image is not known; pass --iso <your ULUS10566 or ULES01505 .iso>");
-    for (const fs::path &tool : {p.recompiler, p.compiler})
-        if (!fs::is_regular_file(tool, ec)) throw Error(text(tool) + " is missing; reinstall the port");
-    for (const char *name : {"corpus_module.cpp.in", "overlay_module.cpp.in", "dispatch-calls.txt", "d012_math.cpp"})
-        if (!fs::is_regular_file(p.sdk / name, ec)) throw Error(text(p.sdk / name) + " is missing; reinstall the port");
+    check_tools(p);
     if (!p.android_sysroot.empty() &&
         (!fs::is_regular_file(p.android_sysroot / "usr" / "include" / "c++" / "v1" / "vector", ec) ||
          p.android_builtins.empty()))
@@ -648,6 +713,12 @@ std::vector<std::string> compile_flags(const Options &options) {
     // part ("Network sync failed"). x86-64 has nothing to fuse into, as for
     // the program (port/CMakeLists.txt).
     if (options.android) flags.push_back("-ffp-contract=off");
+#if defined(__APPLE__)
+    // The same on a Mac. Apple's clang also takes the maths functions to leave
+    // errno alone, and then makes one call to the system's __sincosf_stret of
+    // a sinf and a cosf, past the port's own (d012_math.cpp).
+    flags.insert(flags.end(), {"-ffp-contract=off", "-fmath-errno", "-arch", "arm64", kMacTarget});
+#endif
     return flags;
 }
 
@@ -655,6 +726,7 @@ std::vector<std::string> compile_flags(const Options &options) {
 // out of the keys: they name the folder, and the keys name what is in it
 // (add_tools).
 std::vector<std::string> target_args(const Paths &p) {
+    if (!p.mac_sdk.empty()) return {"-isysroot", text(p.mac_sdk)};
     if (p.android_sysroot.empty()) return {};
 #if defined(PORTABLEKIT_ANDROID_APP)
     // clang++ is a link to libclang.so: clang then takes its folder, its own
@@ -672,6 +744,10 @@ std::vector<std::string> link_flags(const Options &options) {
         return {"-shared", "-fuse-ld=lld", "-static-libgcc", "-static-libstdc++", "-Wl,--exclude-libs,ALL"};
 #if defined(_WIN32)
     return {"-shared", "-static", "-static-libgcc", "-static-libstdc++"};
+#elif defined(__APPLE__)
+    // The C++ runtime is macOS's own, for the program too. Apple's linker
+    // signs what it makes for this Mac.
+    return {"-dynamiclib", "-arch", "arm64", kMacTarget};
 #else
     // Its C++ runtime linked in and kept to itself, as PortableKit links a
     // release's overlay libraries (cmake/PortableKit.cmake).
@@ -705,6 +781,8 @@ void add_tools(std::ostringstream &key, const Paths &p) {
     if (const fs::path config = fs::path(p.compiler).concat(".cfg"); fs::is_regular_file(config, config_ec))
         key << "compiler-config=" << psprecomp::sha256_file(config) << "\n";
     for (const auto &[name, path] : files_under(p.sdk)) key << "sdk " << name << "=" << psprecomp::sha256_file(path) << "\n";
+    // Apple's SDK by the file that names its version.
+    if (!p.mac_sdk.empty()) key << "mac-sdk=" << psprecomp::sha256_file(p.mac_sdk / "SDKSettings.json") << "\n";
     if (!p.android_sysroot.empty()) {
         key << "target=" << kAndroidTarget << "\nandroid-builtins=" << psprecomp::sha256_file(p.android_builtins)
             << "\n";
@@ -919,6 +997,83 @@ std::size_t link_parts(const Paths &p, const Options &options, const std::string
     if (code == -1) throw Error("cannot start " + args.front() + " (" + what + ")");
     if (code != 0) throw Error(what + " failed (exit code " + std::to_string(code) + "); see " + text(p.log));
     return again;
+}
+
+// --check-compiler: makes a small library the way the game's code is made
+// (the same tools, flags and link) and loads it, without a disc. It answers
+// whether this computer can make the game's code, and whether that code's
+// floating point is the same as everywhere else: online play and replays need
+// it bit for bit. For tests on a system nobody here can play on.
+int check_compiler(const Options &options) {
+    // The hash the library below gives on x86-64, Windows and Linux.
+    constexpr std::uint64_t kExpected = 0xD2281D5A6F565BFAull;
+    const Paths p = find_paths(options);
+    const fs::path work = p.folder / "compiler-check";
+    Progress progress(p.folder / "compiler-check-status.txt", false);
+    try {
+        check_tools(p);
+        std::error_code ec;
+        fs::remove_all(work, ec);
+        fs::create_directories(work);
+        Paths here = p;
+        here.log = work / "build.log";
+        write_all(work / "check.cpp",
+                  "#include \"psprecomp/corpus_abi.hpp\"\n#include <cmath>\n#include <cstdint>\n#include <vector>\n"
+                  "#if defined(_WIN32)\n#define D012_EXPORT __declspec(dllexport)\n#else\n#define D012_EXPORT "
+                  "__attribute__((visibility(\"default\")))\n#endif\n"
+                  "extern \"C\" D012_EXPORT std::uint32_t portablekit_corpus_abi_version() { return "
+                  "psprecomp::kCorpusAbiVersion; }\n"
+                  "extern \"C\" D012_EXPORT std::uint64_t d012_check() {\n"
+                  "    std::vector<float> results;\n"
+                  "    for (int i = -20000; i < 20000; ++i) {\n"
+                  "        const float x = static_cast<float>(i) * 0.00317f;\n"
+                  "        const float s = std::sin(x), c = std::cos(x);\n"
+                  "        results.insert(results.end(), {s, c, s * x + c, c * x - s * s, std::sqrt(x * x + s),\n"
+                  "                                       std::exp2(s), std::asin(s), std::log2(x * x + 1.0f)});\n"
+                  "    }\n"
+                  "    std::uint64_t hash = 0xCBF29CE484222325ull;\n"
+                  "    for (const float f : results)\n"
+                  "        hash = (hash ^ (f != f ? 0x7FC00000u : std::bit_cast<std::uint32_t>(f))) * "
+                  "0x100000001B3ull;\n"
+                  "    return hash;\n}\n");
+        const std::vector<Part> parts{{work / "check.cpp", {}, work / "check.o"},
+                                      {p.sdk / "d012_math.cpp", {}, work / "math.o"}};
+        std::vector<const Part *> all;
+        std::set<fs::path> compiled;
+        for (const Part &part : parts) {
+            all.push_back(&part);
+            compiled.insert(part.object);
+        }
+        progress.step("Compiling a test library", static_cast<unsigned>(all.size()));
+        compile_parts(here, options, all, 2, work, "p", progress);
+        const fs::path library = work / (std::string("check") + library_extension(options));
+        link_parts(here, options, "linking the test library", all, compiled, work / "check.rsp", library, 1, work,
+                   progress);
+#if defined(_WIN32)
+        const HMODULE handle = LoadLibraryW(library.wstring().c_str());
+        if (handle == nullptr) throw Error("the test library does not load: error " + std::to_string(GetLastError()));
+        const auto symbol = [&](const char *name) { return reinterpret_cast<void *>(GetProcAddress(handle, name)); };
+#else
+        void *const handle = dlopen(library.c_str(), RTLD_NOW | RTLD_LOCAL);
+        if (handle == nullptr) throw Error(std::string("the test library does not load: ") + dlerror());
+        const auto symbol = [&](const char *name) { return dlsym(handle, name); };
+#endif
+        const auto version = reinterpret_cast<std::uint32_t (*)()>(symbol("portablekit_corpus_abi_version"));
+        const auto check = reinterpret_cast<std::uint64_t (*)()>(symbol("d012_check"));
+        if (version == nullptr || check == nullptr) throw Error("the test library does not export its functions");
+        if (version() != psprecomp::kCorpusAbiVersion) throw Error("the test library is of another corpus ABI");
+        const std::uint64_t hash = check();
+        char line[96];
+        std::snprintf(line, sizeof line, "floating point %016llx, expected %016llx",
+                      static_cast<unsigned long long>(hash), static_cast<unsigned long long>(kExpected));
+        std::cout << "[check-compiler] " << text(p.compiler) << "\n[check-compiler] " << line << std::endl;
+        if (hash != kExpected) throw Error("the test library's floating point is not the same as on other systems");
+        progress.finish("done", "This computer can make the game's code.");
+        return 0;
+    } catch (const std::exception &e) {
+        progress.finish("failed", e.what());
+        return 1;
+    }
 }
 
 int run(const Options &options) {
@@ -1610,6 +1765,7 @@ int run_here(bool check_only, std::function<void(const std::string &, unsigned)>
 
 int main(int argc, char **argv) {
     Options options;
+    bool compiler_check = false;  // --check-compiler: a test library instead of the game's code
     fs::path mod_code;  // --compile-mod: a disc mod's code folder instead of the game's code
     for (int i = 2; i < argc; ++i) {
         const std::string_view arg = argv[i];
@@ -1632,15 +1788,18 @@ int main(int argc, char **argv) {
             options.keep_work = true;
         } else if (arg == "--launcher-progress") {
             options.launcher = true;
+        } else if (arg == "--check-compiler") {
+            compiler_check = true;
         } else if (arg == "--compile-mod") {
             mod_code = path_of(value());
         } else {
             std::cerr << "--compile-game: unknown option " << arg
                       << "\nusage: D012Native --compile-game [--iso PATH] [--opt N] [--jobs N] [--force] [--keep-work] "
-                         "[--launcher-progress] [--compile-mod <mod code folder>]\n";
+                         "[--launcher-progress] [--check-compiler] [--compile-mod <mod code folder>]\n";
             return 2;
         }
     }
+    if (compiler_check) return check_compiler(options);
     if (!mod_code.empty()) return run_mod(options, mod_code);
     return run(options);
 }

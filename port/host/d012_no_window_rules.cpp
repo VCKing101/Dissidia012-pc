@@ -20,6 +20,9 @@ std::string message(const std::string &why, System system, const std::string &lo
         text += "The game draws with Vulkan. Install your graphics driver's Vulkan support (Mesa's Vulkan drivers, "
                 "or NVIDIA's own driver), then start the game again.";
         break;
+    case System::Mac:
+        text += "The game draws with Apple's Metal. Update macOS, then start the game again.";
+        break;
     case System::Other:
         text += "The game draws with Vulkan. Update your graphics driver, then start the game again.";
         break;

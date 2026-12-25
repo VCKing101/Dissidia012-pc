@@ -261,6 +261,11 @@ private:
         std::memcpy(address.sun_path, path.c_str(), path.size() + 1);
         fd_ = socket(AF_UNIX, SOCK_STREAM, 0);
         if (fd_ < 0) return false;
+#if defined(SO_NOSIGPIPE)
+        // A Mac's way to say what kNoSignal says elsewhere.
+        const int on = 1;
+        setsockopt(fd_, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof on);
+#endif
         if (connect(fd_, reinterpret_cast<const sockaddr *>(&address), sizeof address) != 0) {
             close();
             return false;
@@ -275,7 +280,7 @@ private:
     bool write_all(const std::string &bytes) {
         std::size_t at = 0;
         while (at < bytes.size()) {
-            const ssize_t wrote = send(fd_, bytes.data() + at, bytes.size() - at, MSG_NOSIGNAL);
+            const ssize_t wrote = send(fd_, bytes.data() + at, bytes.size() - at, kNoSignal);
             if (wrote < 0 && errno == EINTR) continue;
             if (wrote <= 0) return false;
             at += static_cast<std::size_t>(wrote);
@@ -300,6 +305,12 @@ private:
     }
 
 private:
+    // Discord closing its end is an error to read, not a signal that ends the game.
+#if defined(MSG_NOSIGNAL)
+    static constexpr int kNoSignal = MSG_NOSIGNAL;
+#else
+    static constexpr int kNoSignal = 0;
+#endif
     int fd_ = -1;
 #endif
 };
