@@ -166,15 +166,16 @@ bool has_moves(const Track &track) { return moves_made(track) != 0u; }
 std::uint16_t format_of(const Track &track) {
     const std::uint8_t made = moves_made(track);
     if (made == 0u) return 1u;
+    if ((made & kR2Held) != 0u) return 4u;
     return (made & ~static_cast<unsigned>(kFormat2Moves)) == 0u ? std::uint16_t{2u} : std::uint16_t{3u};
 }
 
 std::vector<std::uint8_t> encode(const Track &track) {
     Writer w;
     for (const char c : kMagic) w.u8(static_cast<std::uint8_t>(c));
-    // Format 1 unless a move was made by its own key, and 2 unless one was
-    // that format 2's copies do not know, so older copies play every track
-    // they can.
+    // Format 1 unless a move was made by its own key, 2 unless one was that
+    // format 2's copies do not know, and 4 only with R2 held, so older copies
+    // play every track they can.
     const std::uint16_t format = format_of(track);
     const bool moves = format >= 2u;
     w.u16(format);
@@ -510,7 +511,9 @@ bool needed(const Track &track, std::string &why) {
         const std::size_t n = std::min<std::size_t>(slots.size(), track.frames);
         for (std::size_t i = 0; i < n; ++i)
             if (slots[i].moves != 0u)
-                return why = "fighter " + std::to_string(f) + " made a move by its own key from frame " +
+                return why = "fighter " + std::to_string(f) +
+                             ((slots[i].moves & kR2Held) != 0u ? " held R2 from frame "
+                                                               : " made a move by its own key from frame ") +
                              std::to_string(i),
                        true;
     }

@@ -64,6 +64,8 @@
 #include "gpu/vulkan_renderer.hpp"
 #include "imgui.h"
 #include "input/bindings.hpp"
+#include "input/played_bindings.hpp"
+#include "settings/settings.hpp"
 #include "ui/layer.hpp"
 #include "ui/ui.hpp"
 #endif
@@ -4093,10 +4095,14 @@ constexpr float kMsPerRead = 1000.0f / 30.0f;
 constexpr std::size_t kInputLines = 16u;
 constexpr std::uint32_t kRepeatReads = 30u;  // 1 s
 constexpr unsigned kComboGapReads = 10u;
-constexpr std::uint32_t kShownButtons = kTriangle | kCircle | kCross | kSquare | kL | kR;
+// With the R2 a disc mod reads, which no other game's pad holds.
+constexpr std::uint32_t kShownButtons =
+    kTriangle | kCircle | kCross | kSquare | kL | kR | combo_moves::kDevkitR2;
 // Held through a new start of the fight or a loaded state, and taken out
-// until let go: the buttons shown and the move keys' own bits.
-constexpr std::uint32_t kHeldThroughButtons = kShownButtons | combo_moves::kOwnBits;
+// until let go: the buttons shown and the move keys' own bits, but not R2,
+// which makes no attack by itself: held on, the next one is still its.
+constexpr std::uint32_t kHeldThroughButtons =
+    (kShownButtons & ~combo_moves::kDevkitR2) | combo_moves::kOwnBits;
 constexpr int kStickDead = 40;  // of 128 from the stick's centre
 
 struct InputLine {
@@ -4568,6 +4574,17 @@ Face face_of(std::uint32_t button) {
         const pki::Binding b = p.keys[static_cast<std::size_t>(k)];
         return b == pki::kNone ? std::string("?") : pki::name(b);
     };
+    if (button == combo_moves::kDevkitR2) {
+        // No prompt picture has R2: where the player has it, by name.
+        if (p.style == pki::PromptStyle::Psp) return {"R2"};
+        if (p.style == pki::PromptStyle::Keyboard) {
+            const pki::Binding b = pki::played_bindings(
+                portablekit::settings::current().bindings)[static_cast<std::size_t>(pki::Action::R2)][0];
+            return {b == pki::kNone ? std::string("R2") : pki::name(b)};
+        }
+        const pki::PadButton pad = p.extras[static_cast<std::size_t>(pki::PromptExtra::R2)];
+        return {pad == pki::PadButton::None ? std::string("R2") : prompt_button_name(p, pad)};
+    }
     const pki::PromptKey prompt = button == kL          ? pki::PromptKey::L
                                   : button == kR        ? pki::PromptKey::R
                                   : button == kTriangle ? pki::PromptKey::Triangle
@@ -4617,7 +4634,7 @@ Face face_of(std::uint32_t button) {
     }
 }
 
-constexpr std::uint32_t kButtonOrder[] = {kL, kR, kSquare, kTriangle, kCross, kCircle};
+constexpr std::uint32_t kButtonOrder[] = {combo_moves::kDevkitR2, kL, kR, kSquare, kTriangle, kCross, kCircle};
 
 float button_width(const Canvas &c, float h, const Face &f) {
     if (f.name.empty()) return h;

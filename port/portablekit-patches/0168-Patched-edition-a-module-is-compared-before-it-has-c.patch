@@ -1,0 +1,188 @@
+From d6509a42e7c71ae07ed606acffe630c03b748d9b Mon Sep 17 00:00:00 2001
+From: VCKing101 <59761021+VCKing101@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 21:06:09 +1030
+Subject: [PATCH 168/169] Patched edition: a module is compared before it has
+ compiled code
+
+A module of the patch's own that rewrites itself was kept for the compile
+step as it was at its last flush only, and compared afterwards only once it
+ran compiled. It is a known region from the first time it is seen now, its
+units interpreted until the compile step has them. A flush also has the
+cache line after it compared: a hook over two lines whose writer flushes
+the first took effect in half.
+
+Nothing changes without a patched edition. Tested with Dissidia 012:
+Emendatus 12.25.26 runs compiled from its first session, and 12.5.26
+gives the same list as before.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ host/patched_edition.cpp | 53 +++++++++++++++++++++++++++-------------
+ host/patched_edition.hpp | 11 ++++++++-
+ 2 files changed, 46 insertions(+), 18 deletions(-)
+
+diff --git a/host/patched_edition.cpp b/host/patched_edition.cpp
+index ef85c9b..c56acfb 100644
+--- a/host/patched_edition.cpp
++++ b/host/patched_edition.cpp
+@@ -32,6 +32,8 @@ namespace {
+ 
+ constexpr std::uint32_t kLargeMemory = 64u * 1024u * 1024u;
+ constexpr std::uint32_t kCompareChunk = 4096u;
++constexpr std::uint32_t kCacheLine = 64u;
++constexpr std::uint32_t kModuleUnitBytes = 0x4000u;  // as psp_recomp splits a module
+ 
+ struct Baseline {
+     std::uint32_t base{};
+@@ -52,10 +54,10 @@ struct State {
+     std::map<std::tuple<std::string, std::uint32_t, std::uint64_t>, void (*)(psprecomp::CorpusRuntime &)> variants;
+     std::set<std::uint64_t> learned;  // the keys in learned.txt
+     std::set<std::uint32_t> variables;  // variables.txt: words never compared
+-    // The patch's own code on compiled code, by base (module_region()).
++    // The patch's own code, by base (module_region()).
+     struct Module {
+         std::uint64_t key{};
+-        std::vector<std::uint8_t> image;  // as it was when it was registered
++        std::vector<std::uint8_t> image;  // as it was when it was found
+         Region region;
+     };
+     std::map<std::uint32_t, Module> modules;
+@@ -199,6 +201,11 @@ Region::Unit *unit_of(psprecomp::Runtime &runtime, Region &region, std::uint32_t
+         if (address <= it->second.last) return &it->second;
+     }
+     std::uint32_t first = 0u, last = 0u;
++    if (!region.compiled) {
++        first = region.start + (address - region.start) / kModuleUnitBytes * kModuleUnitBytes;
++        last = std::min(first + kModuleUnitBytes, region.end) - 4u;
++        return &region.units.emplace(first, Region::Unit{first, last, Region::Unit::Code::Interpreted}).first->second;
++    }
+     if (!runtime.unit_range(address, first, last)) return nullptr;
+     Region::Unit unit{first, last};
+     // Retired already: the whole executable taken for the interpreter
+@@ -662,6 +669,12 @@ std::string module_file(std::uint32_t base, std::uint64_t key) {
+ 
+ namespace {
+ 
++// The end of the cache line after the one that `to` ends (code_flushed()).
++std::uint32_t past_flush(std::uint32_t to) {
++    const std::uint64_t line_end = (std::uint64_t{to} + kCacheLine - 1u) / kCacheLine * kCacheLine;
++    return static_cast<std::uint32_t>(std::min<std::uint64_t>(line_end + kCacheLine, 0xFFFFFFFCu));
++}
++
+ constexpr std::uint32_t kLargestModule = 4u * 1024u * 1024u;
+ 
+ // Another image comes over the module at `base`.
+@@ -696,14 +709,6 @@ bool register_module(psprecomp::Runtime &runtime, std::uint32_t base, std::span<
+     return true;
+ }
+ 
+-bool put_module(psprecomp::Runtime &runtime, std::uint32_t base, const std::vector<std::uint8_t> &image,
+-                std::uint64_t key) {
+-    State::Module module{key, image, {}};
+-    if (!register_module(runtime, base, module.image, key, module.region)) return false;
+-    state().modules[base] = std::move(module);  // the image's bytes stay where they are
+-    return true;
+-}
+-
+ // Keeps code the variants library does not have for the compile step.
+ void learn_module(std::uint32_t base, std::span<const std::uint8_t> image, std::uint64_t key) {
+     State &s = state();
+@@ -730,20 +735,35 @@ bool modules_off() {
+     return off;
+ }
+ 
++void put_module(psprecomp::Runtime &runtime, std::uint32_t base, const std::vector<std::uint8_t> &image,
++                std::uint64_t key) {
++    State::Module module{key, image, {}};
++    if (!register_module(runtime, base, module.image, key, module.region)) {
++        module.region.name = module_region(base, key);
++        module.region.start = base;
++        module.region.end = base + static_cast<std::uint32_t>(module.image.size());
++        module.region.release = module.image.data();
++        module.region.compiled = false;
++        learn_module(base, module.image, key);
++    }
++    state().modules[base] = std::move(module);  // the image's bytes stay where they are
++}
++
+ // The patch's own code at [from, to), just made visible to the processor.
+ void module_flushed(psprecomp::Runtime &runtime, std::uint32_t from, std::uint32_t to) {
+     State &s = state();
+     if (modules_off()) return;
+-    const std::uint32_t flushed = to;
++    const std::uint32_t flushed = past_flush(to);
++    const std::uint32_t end = to;
+     const auto read = s.reads.find(from);
+     if (read != s.reads.end()) to = std::max(to, from + (read->second & ~3u));
+     const bool whole = to - from >= 16u && to - from <= kLargestModule && (from & 3u) == 0u && (to & 3u) == 0u;
+     const std::uint8_t *memory = whole ? runtime.memory().raw_pointer(from, to - from) : nullptr;
+-    // Part of a module already on compiled code: its changed units leave it.
++    // Part of a module already known: its changed units leave its compiled code.
+     if (const auto known = s.modules.find(from); known == s.modules.end() || known->second.region.end != to) {
+         bool inside = false;
+         for (auto &[base, module] : s.modules) {
+-            if (from >= module.region.end || flushed <= base) continue;
++            if (from >= module.region.end || end <= base) continue;
+             compare_region(runtime, module.region, from, flushed);
+             inside = true;
+         }
+@@ -765,8 +785,7 @@ void module_flushed(psprecomp::Runtime &runtime, std::uint32_t from, std::uint32
+         }
+         forget_module(runtime, from);
+     }
+-    if (put_module(runtime, from, image, key)) return;
+-    learn_module(from, image, key);
++    put_module(runtime, from, image, key);
+ }
+ 
+ } // namespace
+@@ -829,8 +848,8 @@ void code_flushed(psprecomp::Runtime &runtime, std::uint32_t address, std::uint3
+         from = address & 0x1FFFFFFFu;
+         to = static_cast<std::uint32_t>(std::min<std::uint64_t>(std::uint64_t{from} + size, 0xFFFFFFFFu));
+     }
+-    compare_region(runtime, s.main, from, to);
+-    recompare_patched_overlays(runtime, from, to);
++    compare_region(runtime, s.main, from, past_flush(to));
++    recompare_patched_overlays(runtime, from, past_flush(to));
+     module_flushed(runtime, from, to);
+ }
+ 
+diff --git a/host/patched_edition.hpp b/host/patched_edition.hpp
+index 289ae03..d4dfd6a 100644
+--- a/host/patched_edition.hpp
++++ b/host/patched_edition.hpp
+@@ -68,6 +68,11 @@ void begin(psprecomp::Runtime &runtime, const Edition &edition, std::uint32_t lo
+ // now differ from the release's runs a compiled variant of that patch when
+ // there is one, or the interpreter; a unit whose patch is gone runs the
+ // release's code again.
++//
++// The cache line after the range is looked at too. A patch can invalidate only
++// the line of a hook's jump when the jump is that line's last word: the word
++// after it, which runs with it, is then in the next line, and compiled code
++// would keep the release's there.
+ void code_flushed(psprecomp::Runtime &runtime, std::uint32_t address, std::uint32_t size);
+ // The guest wrote its data cache back. Nothing is compared unless
+ // <prefix>_PATCHED_COMPARE_DCACHE=1, as before code was looked for only where
+@@ -96,6 +101,9 @@ struct Region {
+         std::uint64_t key{};  // the patch its variant was compiled for
+     };
+     std::map<std::uint32_t, Unit> units;  // by first address
++    // False for a module with no compiled code yet: nothing is registered to
++    // tell its units, so they are taken as the compile step will lay them out.
++    bool compiled = true;
+ };
+ // Compares [from, to) of the region with the release, notes the words a patch
+ // changed or put back, and settles each unit they are in.
+@@ -116,7 +124,8 @@ void reset_region(psprecomp::Runtime &runtime, Region &region);
+ // on compared like any region, with the image at that flush in the release's
+ // place; one it does not hold runs interpreted and is kept for the compile
+ // step: its image as module_<base>_<key>.bin beside learned.txt, and a line
+-// there. <prefix>_NO_PATCHED_MODULES=1 leaves them all interpreted.
++// there. It is compared all the same, so that what the patch then changes in
++// it is learned with it. <prefix>_NO_PATCHED_MODULES=1 leaves them all interpreted.
+ [[nodiscard]] std::uint64_t module_key(std::uint32_t base, const std::vector<std::uint8_t> &image);
+ [[nodiscard]] std::string module_region(std::uint32_t base, std::uint64_t key);
+ [[nodiscard]] std::string module_file(std::uint32_t base, std::uint64_t key);
+-- 
+2.53.0.windows.1
+

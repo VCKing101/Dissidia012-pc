@@ -265,6 +265,14 @@ constexpr ComboControl kCombos[] = {
     menu_key(1, "Back (menus only)", ComboScreen::Back),
 };
 
+// R2's row on Controls while a disc mod plays: what it does is the mod's, and
+// known for Emendatus (from its 12.25.26 on).
+const char *modded_extra_label(input::Action action) {
+    if (action != input::Action::R2) return nullptr;
+    static const bool emendatus = d012::disc_mod::playing_name().find("Emendatus") != std::string::npos;
+    return emendatus ? "R2 (Adjacent attacks, BGM)" : "R2 (disc mod, BGM)";
+}
+
 // The mouse wheel moves through the game's lists, as D-pad up and down.
 void keyboard_defaults(input::Bindings &bindings, bool &) {
     bindings[static_cast<std::size_t>(input::Action::Up)][1] = input::kWheelUp;
@@ -503,6 +511,13 @@ const GameProfile &game() {
         .extras_beside_combos = input::kExtraL2 | input::kExtraR2,
         .extras_beside_combos_note = "L2 or R2 can share a button or key with a move: in a fight it makes the move, "
                                      "everywhere else it is L2 or R2.",
+        // With a disc mod the game gets R2 as PPSSPP's Dev-kit R2, which
+        // Emendatus reads in a fight (docs/port/disc-mods.md): R2 then has
+        // its button to itself.
+        .patched_game_extras = input::kExtraR2,
+        .patched_extra_label = &modded_extra_label,
+        .patched_extras_beside_combos_note = "L2 can share a button or key with a move: in a fight it makes the move, "
+                                             "everywhere else it is L2.",
 
         .register_extra_hle = &d012::register_extra_hle,
         .patch_loaded_image = &d012::patch_loaded_image,

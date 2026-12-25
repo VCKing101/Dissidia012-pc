@@ -547,7 +547,8 @@ std::uint32_t play_moves(Guest *g, const Recorder &r, gaddr out) {
     const auto &slots = held().track.moves[static_cast<std::size_t>(fighter)];
     if (r.clock >= slots.size() || slots[r.clock].moves == 0u) return 0u;
     ++playback().moves;
-    return combo_moves::bits_of(slots[r.clock].moves);
+    const std::uint8_t moves = slots[r.clock].moves;
+    return combo_moves::bits_of(moves) | ((moves & kR2Held) != 0u ? combo_moves::kDevkitR2 : 0u);
 }
 
 } // namespace
@@ -587,9 +588,11 @@ std::uint32_t dead_zone_call(Guest *g, gaddr out, gaddr in) {
     Recording &rec = recording();
     const auto i = static_cast<std::size_t>(fighter);
     put(rec.track.sticks[i], rec.stick_writes[i], r.clock, slot);
-    // The moves its own keys hold. Only a battle with a move keeps the
-    // stream, so the rest are still written as format 1.
-    const MoveSlot moves{combo_moves::moves_of(poll_buttons(g, out - PAD_STICK, in))};
+    // The moves its own keys hold, and a disc mod's R2. Only a battle with
+    // one keeps the stream, so the rest are still written as format 1.
+    const std::uint32_t buttons = poll_buttons(g, out - PAD_STICK, in);
+    MoveSlot moves{combo_moves::moves_of(buttons)};
+    if ((buttons & combo_moves::kDevkitR2) != 0u) moves.moves |= kR2Held;
     if (moves.moves != 0u || !rec.track.moves[i].empty()) put(rec.track.moves[i], rec.move_writes[i], r.clock, moves);
     return 0u;
 }

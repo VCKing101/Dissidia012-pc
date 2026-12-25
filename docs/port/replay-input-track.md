@@ -108,6 +108,8 @@ For each fighter the recorder records (a player's pad, not the CPU's), each fram
   word the same poll took (the injected word, or the `SceCtrlData` it read). Played back, the dead-zone override
   returns the frame's own bits and the poll ORs them into its button word (main `0x08871F60`), as when it was fought.
   Paradigm Shift (22 December 2026) is bit 6, the first past format 2's six: a track with it is format 3.
+  R2 (25 December 2026) is bit 7: held with a disc mod on, it chooses Emendatus's Adjacents
+  ([disc-mods.md](disc-mods.md#r2-adjacents)). A track with it is format 4.
 
 For each fighter's camera, each camera update:
 
@@ -497,7 +499,8 @@ frames, or the track is broken.
 A track is written as format 2 only when a fighter made a move by its own key within its frames; every other track
 is still format 1, which 0.10 and older copies play. A build before format 2 refuses a format 2 track as newer.
 Format 3 has format 2's layout and is written only when one of those moves is Paradigm Shift, so 1.0.0 still plays
-every other track and refuses that one (`format_of` in `d012_replay_track.cpp`).
+every other track and refuses that one (`format_of` in `d012_replay_track.cpp`). Format 4 is the same with R2 held
+(section 3.1), so only a fight fought with a disc mod on can need it.
 
 ### 4.4 Steps
 
