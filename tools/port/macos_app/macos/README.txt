@@ -20,7 +20,8 @@ and press Return.
 Install
 -------
 
-Drag Dissidia012 into Applications.
+Move Dissidia012 into Applications. You can ignore the other files here,
+such as recomplauncher.json.
 
 This build is not notarized by Apple, so the first time you open it macOS
 says it cannot verify the developer. Choose Done, then:

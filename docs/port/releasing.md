@@ -13,10 +13,9 @@ all named with the version in `tools/port/release-version.txt`:
 | `Dissidia012-Setup-<version>-x86_64.AppImage` | Linux and the Steam Deck, and RecompLauncher on Linux (`recomplauncher.json` inside) | `tools/port/linux_setup.sh` (WSL) |
 | `Dissidia012-BgmMaker-<version>-x86_64.AppImage` | the Battle BGM Maker on Linux and the Steam Deck, on its own | `tools/port/linux_bgm_maker.sh` (WSL) |
 | `Dissidia012-<version>-Android-arm64.apk` | Android 10 and later, arm64 | `tools/port/android_build.sh --release` (WSL) |
-| `Dissidia012-<version>-macos-arm64.dmg` | Macs with Apple Silicon, macOS 13 and later (supported, untested) | GitHub's Mac, `.github/workflows/macos.yml` |
-| `Dissidia012-<version>-macos-arm64.zip` | the same app for RecompLauncher on a Mac, a `recomplauncher.json` of its own beside it | the same run |
+| `Dissidia012-<version>-macos-arm64.zip` | Macs with Apple Silicon, macOS 13 and later (supported, untested), by hand and through RecompLauncher: the app, a `recomplauncher.json` of its own beside it. The only Mac download: no `.dmg` | GitHub's Mac, `.github/workflows/macos.yml` |
 | `ffmpeg-7.1.5.tar.xz` | FFmpeg's source, which the Mac app's licence notes promise beside it | the same run |
-| `SHA256SUMS` | all eight, `sha256sum -c` format (two spaces) | collected by hand from the scripts' |
+| `SHA256SUMS` | all seven, `sha256sum -c` format (two spaces) | collected by hand from the scripts' |
 | `SHA256SUMS.sig` | the game's **Download and install**: the list's signature | `tools/port/release_signing.sh sign` |
 
 The Windows setup is not called `Dissidia012-PC-Setup-<version>.exe` (as up to 0.8.0) on purpose. That is the name
@@ -244,10 +243,10 @@ file, a key or a secret in the workflow or its settings: it needs none, and sign
    ```
 
    Every file says OK, `BUILDINFO.txt` names the release commit, and the sums are those on the run's page. Look at
-   `window/screen.png`. The `.dmg`, the `.zip` and `ffmpeg-*.tar.xz` go with the release's files; this `SHA256SUMS`
+   `window/screen.png`. The `.zip` and `ffmpeg-*.tar.xz` go with the release's files; this `SHA256SUMS`
    and `BUILDINFO.txt` do not.
 
-The names have no "PC" in them on purpose: RecompLauncher takes that word for Windows, and a Windows PC with an ARM
+The name has no "PC" in it on purpose: RecompLauncher takes that word for Windows, and a Windows PC with an ARM
 processor could then be given the Mac's zip.
 
 This shows that the app builds, starts and can make code. It does not show that the game plays on a Mac. Until a
@@ -255,7 +254,7 @@ player has said so, the README and the notes say "supported but untested".
 
 ## 6. The release files and notes
 
-Copy the eight files into `build/port/release/v<version>-files/` and write `SHA256SUMS` there for all eight
+Copy the seven files into `build/port/release/v<version>-files/` and write `SHA256SUMS` there for all seven
 (`sha256sum Dissidia012-* ffmpeg-* > SHA256SUMS`; check with `sha256sum -c SHA256SUMS`). Then sign the list, with the owner
 typing the key's password in a terminal:
 
@@ -271,7 +270,7 @@ The notes go in `build/port/release/v<version>-notes.md`. They are a changelog, 
 to download, before What's new: players land on the release page and many grab the zip or the source code.
 
 - **Which file to download**, first, as a table like the README's [Download](../../README.md#download) table: Windows
-  the Setup.exe (installed) or the zip (portable), Linux and Steam Deck the setup AppImage, Android the APK, macOS the `.dmg` (supported, untested), each with
+  the Setup.exe (installed) or the zip (portable), Linux and Steam Deck the setup AppImage, Android the APK, macOS the `.zip` (supported, untested), each with
   its quick start. Then one line saying "Source code" is not the game.
 - **What's new** and **Fixes:** one bullet each, with the issue or pull request.
 - **Install:** updating, and anything beyond the table: one line per system naming its file and linking to the README's quick start
@@ -293,7 +292,7 @@ Each with the owner's yes, in this order:
 
 1. Push `main` (`gh auth status` shows VCKing101 active; never the work account).
 2. An annotated tag `v<version>` on the release commit (tagger VCKing101 with the noreply address), pushed.
-3. The GitHub release `v<version>`, full (latest) unless the owner says pre-release, with the eight files, `SHA256SUMS`,
+3. The GitHub release `v<version>`, full (latest) unless the owner says pre-release, with the seven files, `SHA256SUMS`,
    `SHA256SUMS.sig` and the notes. Check that GitHub's digests match `SHA256SUMS`.
 4. Tell those waiting on it (RecompLauncher, an issue's reporter); a Discord announcement, which the owner posts.
 

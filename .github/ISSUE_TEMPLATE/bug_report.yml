@@ -17,7 +17,7 @@ body:
         - Windows portable zip
         - Linux or Steam Deck setup (AppImage)
         - Android app (APK)
-        - Mac app (DMG)
+        - Mac app (ZIP)
         - RecompLauncher
         - Built from source (setup.ps1)
         - Built manually (port/README.md)

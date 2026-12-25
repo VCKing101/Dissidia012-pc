@@ -26,8 +26,8 @@ Apple Silicon (M1 and newer), macOS 13 and newer. Intel Macs are left out.
 From the launcher's own guide (`docs/DEVELOPERS.md` in elripalda/RecompLauncher, newer than the copy in
 RecompLauncher-SDK) and its source, read 22 December 2026:
 
-- It installs the `.zip`, before a `.dmg`: `Dissidia012.app` with `recomplauncher.json` beside it. An update replaces
-  the whole app.
+- One file per system: the `.zip`, the same one players download by hand, with `Dissidia012.app` and
+  `recomplauncher.json` beside it. An update replaces the whole app.
 - The Mac zip has a `recomplauncher.json` of its own. `tools/port/macos_app/launcher_manifest.py` writes it from the
   one at the root, which the Windows and Linux downloads keep as it is: the app is added to the programs, the disc is
   a named input (`inputs`) and the paths are in `{data}`. The save folder keeps its place in the list, so a cloud save
@@ -61,8 +61,12 @@ On a Mac: `tools/port/macos_build.sh`. On GitHub: `.github/workflows/macos.yml`,
 FFmpeg source its licence asks for, a log and a picture of the window stay on the run's page for 30 days, where anyone
 signed in to GitHub can download them. No game file, key or secret is used, and nothing is released.
 
+The release is one file, the `.zip`. There is no `.dmg`, so nobody has to choose, and the launcher takes the `.zip` as
+it is.
+
 What a green run shows: the port and PortableKit build with Apple's clang, the tests that need no game pass, the packed
-app starts, and it can make and load code with the right floating point.
+app starts, and it can make and load code with the right floating point. The zip unpacked as Finder does it keeps its
+signature, and the app works from a read-only volume, as macOS may run an app left in Downloads from a read-only copy.
 
 PortableKit's timing test (`portablekit_present_queue_tests`) is only shown, not required: on GitHub's shared Macs its
 waits ended up to 36 ms late, where it allows 20 ms. Whether frames come evenly on a real Mac is still to be seen.
