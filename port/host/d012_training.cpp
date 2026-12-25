@@ -2025,10 +2025,8 @@ bool apply_setup(Guest *g, State &t) {
     }
     t.want_look = d.look[1];
     int stage = d.stage;
-    if (stage == tsu::kRandomStage) {
-        std::vector<std::uint8_t> stages;
-        for (const std::uint8_t s : t.lists.stages)
-            if (s != tsu::kRandomStage) stages.push_back(s);
+    if (random_stage::random(stage)) {
+        const std::vector<std::uint8_t> stages = random_stage::pool(t.lists.stages, stage);
         stage = stages.empty() ? t.fight.stage : stages[next_random(t) % stages.size()];
     }
     if (stage != tsu::kRandomStage) g_st16(g, request + kRequestStage, static_cast<std::uint16_t>(stage_id(g, stage)));
@@ -5542,7 +5540,7 @@ void note_setup(Guest *g, std::uint32_t setup) {
     l.stages = list(0u);
     l.judgments = list(4u);
     l.rules = list(5u);
-    l.stages.erase(std::remove_if(l.stages.begin(), l.stages.end(), [](std::uint8_t e) { return e >= tsu::kStages; }),
+    l.stages.erase(std::remove_if(l.stages.begin(), l.stages.end(), [](std::uint8_t e) { return e >= tsu::kStages && e != random_stage::kNoOmega; }),
                    l.stages.end());
     l.judgments.erase(std::remove_if(l.judgments.begin(), l.judgments.end(), [](std::uint8_t e) { return e > tsu::kRandomJudgment; }),
                       l.judgments.end());

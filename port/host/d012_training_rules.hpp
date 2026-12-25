@@ -27,6 +27,8 @@
 // and 28 more attacks of 10 fighters an HP attack (Lightning's Launch >
 // Flourish of Steel).
 
+#include "d012_random_stage_rules.hpp"
+
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -261,7 +263,7 @@ inline int costume_of(int costume) { return costume >= 1 && costume <= kMostCost
 namespace d012::training_setup {
 
 inline constexpr int kStages = 35;
-inline constexpr int kRandomStage = 0;
+inline constexpr int kRandomStage = random_stage::kRandom;
 inline constexpr int kRandomJudgment = 4;
 inline constexpr std::size_t kRulesRecord = 0x154u;
 inline constexpr std::size_t kRulesName = 0x1Au;  // UTF-16, 13 units
@@ -280,6 +282,7 @@ inline constexpr std::array<const char *, 20> kStageNames = {
     "Pandaemonium - Top Floor", "Crystal Tower", "Phantom Train",   "M.S. Prima Vista"};
 
 inline std::string stage_name(int index) {
+    if (index == random_stage::kNoOmega) return random_stage::kName;
     if (index >= 0 && index < static_cast<int>(kStageNames.size())) return kStageNames[static_cast<std::size_t>(index)];
     if (index >= 20 && index < kStages) return std::string(kStageNames[static_cast<std::size_t>(index - 19)]) + " (Ω)";
     return "Stage " + std::to_string(index);
