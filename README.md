@@ -36,7 +36,7 @@ each step of the portable version on Windows, with pictures.
 | Windows, portable (nothing installed) | `Dissidia012-PC-<version>-Windows-x64-Portable.zip` | [Beginner's guide](docs/port/beginners-guide.md), with pictures, or [Portable version (Windows)](#portable-version-windows) |
 | Linux and Steam Deck | `Dissidia012-Setup-<version>-x86_64.AppImage` | [Quick start (Linux and Steam Deck)](#quick-start-linux-and-steam-deck) |
 | Android | `Dissidia012-<version>-Android-arm64.apk` | [Quick start (Android)](#quick-start-android) |
-| Mac with Apple Silicon (supported, untested) | `Dissidia012-<version>-macos-arm64.dmg` | [Quick start (macOS)](#quick-start-macos) |
+| Mac with Apple Silicon (supported, untested) | `Dissidia012-<version>-macos-arm64.zip` | [Quick start (macOS)](#quick-start-macos) |
 
 ## Features
 
@@ -298,7 +298,6 @@ The other files on the release page are not needed to play:
 
 - `Dissidia012-BgmMaker-<version>-x86_64.AppImage`: the Battle BGM Maker for Linux, for making music mods. On
   Windows it comes with both downloads: `BgmMaker.exe` in the portable zip, or the setup's **Battle BGM Maker** box.
-- `Dissidia012-<version>-macos-arm64.zip`: the Mac app again, for RecompLauncher.
 - `ffmpeg-<version>.tar.xz`: the source code of a library in the Mac app, which its licence asks for.
 - `SHA256SUMS` and `SHA256SUMS.sig`: to check the downloads.
 - "Source code (zip)" and "Source code (tar.gz)": this repository's code, for developers. It is not the game.
@@ -467,9 +466,10 @@ You need a Mac with Apple Silicon (M1 or newer), macOS 13 or later, and your own
 **1. Install Apple's Command Line Tools.** They are free, and the game's code is made with them. Open **Terminal**,
 type `xcode-select --install`, press Return and follow the window that opens. Skip this if you have them already.
 
-**2. Download** `Dissidia012-<version>-macos-arm64.dmg` from the
-[latest release](https://github.com/VCKing101/Dissidia012-pc/releases/latest). Open it and drag **Dissidia012** into
-**Applications**.
+**2. Download** `Dissidia012-<version>-macos-arm64.zip` from the
+[latest release](https://github.com/VCKing101/Dissidia012-pc/releases/latest). Double-click it to unpack it, then move
+**Dissidia012** from the new folder into **Applications**. You can ignore the other files in that folder, such as
+`recomplauncher.json`.
 
 **3. Open it the first time.** Apple has not checked this app (it is not notarized), so macOS stops it once. Close
 that message, open **System Settings > Privacy & Security**, scroll down to the line about Dissidia012 and choose
@@ -478,8 +478,8 @@ that message, open **System Settings > Privacy & Security**, scroll down to the 
 **4. Choose your ISO.** The app makes the game's code from it on your Mac. That takes several minutes the first time.
 Nothing is downloaded, and nothing made from your disc leaves your Mac. Then the game starts.
 
-**To update:** download the new release's `.dmg` and put the new app in place of the old one. Your saves, settings and
-mods stay.
+**To update:** download the new release's `.zip`, unpack it and move the new app into **Applications** in place of the
+old one. Your saves, settings and mods stay.
 
 - Your files are in `Library/Application Support/Dissidia012-PC` in your home folder: saves in `data/ms0`, mods in
   `data/mods`. In Finder, choose **Go > Go to Folder** and enter `~/Library/Application Support/Dissidia012-PC`.

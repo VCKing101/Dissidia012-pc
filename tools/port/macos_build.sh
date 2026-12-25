@@ -10,7 +10,8 @@
 # Needs Apple's Command Line Tools or Xcode, and from Homebrew: cmake ninja
 # glslang vulkan-headers vulkan-loader. Everything it makes goes to
 # build/macos/: PortableKit (the pinned commit with port/portablekit-patches), the
-# build, and release/dist/ with the .dmg and .zip.
+# build, and release/dist/ with the .zip, the one file for players and for
+# RecompLauncher (no disk image, so nobody has to choose).
 set -euo pipefail
 
 repo="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -103,7 +104,7 @@ python3 "$repo/tools/port/macos_app/launcher_manifest.py" "$repo/recomplauncher.
 packed=1
 PORTABLEKIT_CHECK_SDK="$(xcrun --sdk macosx --show-sdk-path)" \
     bash "$kit/scripts/release_macos.sh" --game "$repo" --packaging "$repo/tools/port/macos_app" \
-    --version "$version" --jobs "$jobs" --zip \
+    --version "$version" --jobs "$jobs" --zip --no-dmg \
     --notices "$repo/port/fonts/GoudyBookletter1911-OFL.txt" \
     --notices "$repo/port/fonts/Cinzel-OFL.txt" --notices "$repo/port/fonts/Barlow-OFL.txt" \
     --extra "$work/recomplauncher.json" \
@@ -132,6 +133,26 @@ code=0
 "$app/psp_recomp" --help > /dev/null 2>&1 || code=$?
 [[ $code -lt 126 ]] || { echo "error: psp_recomp does not start ($code)" >&2; exit 1; }
 [[ $packed -eq 1 ]] || { echo "error: the app was not packed (see above)" >&2; exit 1; }
+
+step "The zip, unpacked by hand and started from a read-only place"
+# Finder's double-click unpacks as ditto does. macOS runs a downloaded app that
+# is still in Downloads from a read-only copy (App Translocation); a read-only
+# volume stands in for that here, as only a real download gets the real one.
+dist="$PORTABLEKIT_RELEASE_WORK/dist"
+[[ -z "$(find "$dist" -name '*.dmg')" ]] || { echo "error: a disk image in $dist" >&2; exit 1; }
+rm -rf "$work/by-hand"
+mkdir -p "$work/by-hand/unpacked" "$work/by-hand/home" "$work/by-hand/volume"
+ditto -x -k "$dist"/*.zip "$work/by-hand/unpacked"
+codesign --verify --deep --strict "$work/by-hand/unpacked"/*/Dissidia012.app
+hdiutil create -quiet -volname "Read only" -srcfolder "$work/by-hand/unpacked" -format UDRO "$work/by-hand/read-only.dmg"
+hdiutil attach -quiet -readonly -nobrowse -mountpoint "$work/by-hand/volume" "$work/by-hand/read-only.dmg"
+code=0
+HOME="$work/by-hand/home" "$work/by-hand/volume"/*/Dissidia012.app/Contents/MacOS/Dissidia012 \
+    --compile-game --check-compiler || code=$?
+hdiutil detach -quiet "$work/by-hand/volume" || hdiutil detach -quiet -force "$work/by-hand/volume"
+[[ $code -eq 0 ]] || { echo "error: the app does not work from a read-only place ($code)" >&2; exit 1; }
+[[ -d "$work/by-hand/home/Library/Application Support/Dissidia012-PC/compiler-check" ]] ||
+    { echo "error: the code was not made in Application Support" >&2; exit 1; }
 
 step "The zip, installed and started as RecompLauncher does it"
 "$repo/tools/port/macos_launcher_check.sh" "$PORTABLEKIT_RELEASE_WORK"/dist/*.zip "$work/launcher-check"
