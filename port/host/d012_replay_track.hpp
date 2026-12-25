@@ -24,8 +24,11 @@ inline constexpr std::uint32_t kMaxFrames = 5400u * 255u;
 // This layout (4.3), and the walk and camera maths it was recorded with
 // (3.7). A build plays every version up to its own and refuses a newer one.
 // Format 2 adds the moves streams; a track without a move is still written as
-// format 1, so older copies play it.
-inline constexpr std::uint16_t kFormatVersion = 2u;
+// format 1, so older copies play it. Format 3 is format 2 with a move those
+// copies do not know (one past kFormat2Moves), which they would leave out;
+// format 4 the same with R2 held (kR2Held).
+inline constexpr std::uint16_t kFormatVersion = 4u;
+inline constexpr std::uint8_t kFormat2Moves = 0x3Fu;  // the dodge to the HP assist
 inline constexpr std::uint16_t kRulesVersion = 2u;
 
 // Rules::switches.
@@ -75,7 +78,10 @@ struct CameraSlot {
 
 // The battle moves one fighter's player held by their own keys in a frame
 // (d012_combo_moves.hpp): bit i for combo_moves::kMoves[i]. The game's bits
-// do not hold them, since those keys press no button the game records.
+// do not hold them, since those keys press no button the game records. And
+// kR2Held, for the R2 a disc mod reads (combo_moves::kDevkitR2), which the
+// game's records have no bit for either.
+inline constexpr std::uint8_t kR2Held = 0x80u;
 struct MoveSlot {
     std::uint8_t moves = 0u;
     bool operator==(const MoveSlot &) const = default;
@@ -91,12 +97,15 @@ struct Track {
     // not present, a longer one is cut at `frames`.
     std::array<std::vector<StickSlot>, 2> sticks;
     std::array<std::vector<CameraSlot>, 2> cameras;
-    // Format 2: each fighter's moves; empty in a format 1 file.
+    // From format 2: each fighter's moves; empty in a format 1 file.
     std::array<std::vector<MoveSlot>, 2> moves;
 };
 
-// Whether any fighter made a move by its own key within the track's frames.
+// Whether any fighter made a move by its own key, or held R2, within the
+// track's frames.
 [[nodiscard]] bool has_moves(const Track &track);
+// The format the track is written as: the oldest that holds it.
+[[nodiscard]] std::uint16_t format_of(const Track &track);
 
 // The track's bytes (4.3), little-endian, ended by a CRC-32.
 [[nodiscard]] std::vector<std::uint8_t> encode(const Track &track);
@@ -166,7 +175,7 @@ struct DecodeResult {
 // 3.4: whether the battle needs its track, because the native bits alone
 // would not replay it: a fighter's stick past the analog walk's dead zone
 // while the analog walk was on, a camera turned by the right stick or the
-// mouse, or a move made by its own key. `why` says which.
+// mouse, a move made by its own key, or R2 held. `why` says which.
 [[nodiscard]] bool needed(const Track &track, std::string &why);
 
 } // namespace d012::replay

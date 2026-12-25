@@ -88,13 +88,16 @@
 
 #include "app_paths.hpp"
 #include "corpus_library.hpp"
+#include "d012_disc_mod.hpp"
 #include "d012_linux_setup.hpp"
+#include "d012_mod_scan.hpp"
 #include "d012_portable.hpp"
 #include "d012_update_install.hpp"
 #include "install/installer.hpp"
 #include "install/user_data.hpp"
 #include "kernel/iso_image.hpp"
 #include "overlay_module.hpp"
+#include "patched_edition.hpp"
 #include "profile.hpp"
 
 #include "psprecomp/corpus_abi.hpp"
@@ -111,6 +114,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <initializer_list>
 #include <iostream>
 #include <map>
 #include <mutex>
@@ -127,6 +131,7 @@
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <shellapi.h>
 #else
 #include <dlfcn.h>
 #include <fcntl.h>
@@ -1325,52 +1330,51 @@ int run(const Options &options) {
 // from (learned.txt and the tools), so a start compiles again only when the
 // mod has learned something new or the program's tools changed; each unit's
 // object is kept in cache/ by everything it is made from.
+//
+// A module line is code of the mod's own, which the release has nothing for:
+// all of its image (module_*.bin beside learned.txt) is compiled, each unit
+// under the module's key.
 
-struct LearnedPatch {
-    std::string key;  // 16 hex digits
-    std::string region;
-    std::uint32_t first{};
-    std::vector<std::pair<std::uint32_t, std::uint32_t>> words;
-};
+using LearnedPatch = mod_scan::Patch;
 
-struct LearnedCode {
-    std::string edition;
-    std::vector<LearnedPatch> patches;
+struct LearnedCode : mod_scan::List {
     std::string text;  // the file, for the key
 };
 
 LearnedCode read_learned(const fs::path &file) {
-    LearnedCode learned;
     const auto bytes = read_all(file);
+    LearnedCode learned;
     learned.text.assign(bytes.begin(), bytes.end());
-    std::istringstream lines(learned.text);
-    std::string line;
-    while (std::getline(lines, line)) {
-        if (!line.empty() && line.back() == '\r') line.pop_back();
-        if (line.rfind("# edition ", 0) == 0) {
-            learned.edition = line.substr(10);
-            continue;
-        }
-        if (line.empty() || line[0] == '#') continue;
-        const std::size_t space = line.find(' '), bar = line.find('|');
-        if (space != 16u || bar == std::string::npos || bar < space) continue;
-        LearnedPatch patch;
-        patch.key = line.substr(0, 16);
-        patch.region = line.substr(17, bar - 17);
-        std::istringstream rest(line.substr(bar + 1));
-        std::string first;
-        rest >> first;
-        patch.first = static_cast<std::uint32_t>(std::stoul(first, nullptr, 16));
-        for (std::string word; rest >> word;) {
-            const std::size_t equals = word.find('=');
-            if (equals == std::string::npos) continue;
-            patch.words.emplace_back(static_cast<std::uint32_t>(std::stoul(word.substr(0, equals), nullptr, 16)),
-                                     static_cast<std::uint32_t>(std::stoul(word.substr(equals + 1), nullptr, 16)));
-        }
-        if (!patch.words.empty()) learned.patches.push_back(std::move(patch));
-    }
+    static_cast<mod_scan::List &>(learned) = mod_scan::read_list(learned.text);
     if (learned.edition.empty()) throw Error(text(file) + " names no edition");
     return learned;
+}
+
+// The mod's own code, kept as it is in memory, as an executable psp_recomp
+// reads: one loaded segment, all of it .text.
+void write_module_file(const fs::path &to, std::uint32_t base, const std::vector<std::uint8_t> &code) {
+    constexpr std::uint32_t kSections = 0x100u, kNames = 0x1C0u, kCode = 0x200u;
+    constexpr std::string_view names("\0.text\0.shstrtab\0", 17u);
+    const std::uint32_t size = static_cast<std::uint32_t>(code.size());
+    std::string file(kCode, '\0');
+    const auto put = [&](std::size_t at, std::uint32_t value, unsigned bytes) {
+        for (unsigned i = 0; i < bytes; ++i) file[at + i] = static_cast<char>(value >> (8u * i) & 0xFFu);
+    };
+    const auto put_words = [&](std::size_t at, std::initializer_list<std::uint32_t> values) {
+        for (const std::uint32_t value : values) put(at, value, 4u), at += 4u;
+    };
+    file.replace(0u, 7u, std::string_view("\x7F" "ELF\1\1\1", 7u));
+    put(16u, 2u, 2u);  // an executable
+    put(18u, 8u, 2u);  // MIPS
+    put_words(20u, {1u, base, 52u, kSections, 0x10A23001u});  // the last: the PSP's processor
+    std::size_t at = 40u;
+    for (const std::uint32_t value : {52u, 32u, 1u, 40u, 3u, 2u}) put(at, value, 2u), at += 2u;
+    put_words(52u, {1u, kCode, base, base, size, size, 7u, 16u});
+    put_words(kSections + 40u, {1u, 1u, 6u, base, kCode, size, 0u, 0u, 16u, 0u});
+    put_words(kSections + 80u, {7u, 3u, 0u, 0u, kNames, static_cast<std::uint32_t>(names.size()), 0u, 0u, 1u, 0u});
+    file.replace(kNames, names.size(), names);
+    file.append(reinterpret_cast<const char *>(code.data()), code.size());
+    write_all(to, file);
 }
 
 // The release's file a region's code was compiled from, and how psp_recomp
@@ -1474,9 +1478,26 @@ int run_mod(const Options &options, const fs::path &code_dir) {
             }
         }
 
+        // The mod's own code, whole: patches of it are laid over it below.
+        std::vector<const LearnedPatch *> modules;
+        for (const LearnedPatch &patch : learned.patches) {
+            if (patch.module_size == 0u) continue;
+            const fs::path image =
+                code_dir / portablekit::patched::module_file(patch.first, std::stoull(patch.key, nullptr, 16));
+            if (!fs::is_regular_file(image, ec) || fs::file_size(image, ec) != patch.module_size) {
+                note(p, "skipped " + patch.region + ": its image is not there");
+                continue;
+            }
+            const fs::path elf = work / ("module_" + patch.key + ".elf");
+            write_module_file(elf, patch.first, read_all(image));
+            if (sources.try_emplace(patch.region, RegionSource{elf, patch.first, "module"}).second)
+                modules.push_back(&patch);
+        }
+
         // 2. One image per patch of each unit, psp_recomp for those units only.
         std::map<std::string, std::map<std::uint32_t, std::vector<const LearnedPatch *>>> by_region;
         for (const LearnedPatch &patch : learned.patches) {
+            if (patch.module_size != 0u) continue;
             if (!sources.contains(patch.region)) {
                 note(p, "skipped a patch of " + patch.region + ": not code this port compiles");
                 continue;
@@ -1486,13 +1507,17 @@ int run_mod(const Options &options, const fs::path &code_dir) {
         struct Image2 {
             std::string region, prefix;
             fs::path elf, generated;
-            std::vector<const LearnedPatch *> patches;
+            std::vector<const LearnedPatch *> patches;  // empty: every unit, a module's own code
+            const LearnedPatch *module = nullptr;
         };
         std::vector<Image2> images;
         for (const auto &[region, units] : by_region) {
             std::size_t most = 0;
             for (const auto &[first, patches] : units) most = std::max(most, patches.size());
-            const std::string tag = region == "main" ? std::string("main") : "o" + region.substr(8, 8);
+            // "overlay <16 hex>" by the hash, "module <8 hex> <16 hex>" by the key.
+            const std::string tag = region == "main" ? std::string("main")
+                                    : region.starts_with("module ") ? "m" + region.substr(16, 16)
+                                                                    : "o" + region.substr(8, 8);
             for (std::size_t k = 0; k < most; ++k) {
                 Image2 image;
                 image.region = region;
@@ -1504,11 +1529,21 @@ int run_mod(const Options &options, const fs::path &code_dir) {
                 images.push_back(std::move(image));
             }
         }
+        for (const LearnedPatch *module : modules) {
+            Image2 image;
+            image.region = module->region;
+            image.prefix = "var_m" + module->key + "_own";
+            image.elf = work / (image.prefix + ".elf");
+            image.generated = work / image.prefix;
+            image.module = module;
+            images.push_back(std::move(image));
+        }
         const auto dispatch_bytes = read_all(p.sdk / "dispatch-calls.txt");
         const std::string dispatch(dispatch_bytes.begin(), dispatch_bytes.end());
         progress.step("Recompiling the mod's code to C++", static_cast<unsigned>(images.size()));
         struct VariantUnit {
             const LearnedPatch *patch;
+            std::uint32_t first;
             fs::path source, generated;
             std::string register_function;
         };
@@ -1523,7 +1558,8 @@ int run_mod(const Options &options, const fs::path &code_dir) {
             }
             write_patched_file(source.file, image.elf, words);
             std::vector<std::string> args{text(p.recompiler), text(image.elf), "--auto", text(image.generated),
-                                          hex32(source.base), "--prefix", image.prefix, "--only", only};
+                                          hex32(source.base), "--prefix", image.prefix};
+            if (image.module == nullptr) args.insert(args.end(), {"--only", only});
             const auto rows = dispatch_calls(dispatch, source.dispatch_name);
             args.insert(args.end(), rows.begin(), rows.end());
             if (stop_asked()) throw Error(kStopped);
@@ -1544,11 +1580,16 @@ int run_mod(const Options &options, const fs::path &code_dir) {
                     static_cast<std::uint32_t>(std::stoul(std::string(code.substr(call + 18, 10)), nullptr, 16));
                 written[first] = {entry.path(), std::string(code.substr(at + 5, open - at - 5))};
             }
+            if (image.module != nullptr) {
+                if (written.empty()) throw Error("psp_recomp made nothing of " + image.region);
+                for (const auto &[first, unit] : written)
+                    variant_units.push_back({image.module, first, unit.first, image.generated, unit.second});
+            }
             for (const LearnedPatch *patch : image.patches) {
                 const auto found = written.find(patch->first);
                 if (found == written.end())
                     throw Error("psp_recomp made no unit at " + hex32(patch->first) + " for " + image.prefix);
-                variant_units.push_back({patch, found->second.first, image.generated, found->second.second});
+                variant_units.push_back({patch, patch->first, found->second.first, image.generated, found->second.second});
             }
             progress.advance();
         }
@@ -1568,7 +1609,7 @@ int run_mod(const Options &options, const fs::path &code_dir) {
                      "    std::uint64_t key;\n    void (*register_unit)(psprecomp::CorpusRuntime &);\n};\n"
                      "const CodeVariant kVariants[] = {\n";
             for (const VariantUnit &unit : variant_units)
-                table << "    {\"" << unit.patch->region << "\", " << hex32(unit.patch->first) << "u, 0x" << unit.patch->key
+                table << "    {\"" << unit.patch->region << "\", " << hex32(unit.first) << "u, 0x" << unit.patch->key
                       << "ull, &psprecomp::" << unit.register_function << "},\n";
             table << "};\n} // namespace\n"
                      "extern \"C\" D012_EXPORT std::uint32_t portablekit_variants_abi_version() { return "
@@ -1653,6 +1694,12 @@ int run_mod(const Options &options, const fs::path &code_dir) {
 }
 
 } // namespace
+
+// The release's executable and disc image, as the compile finds them.
+std::pair<fs::path, fs::path> release_files() {
+    const Paths p = find_paths({});
+    return {p.eboot, p.iso};
+}
 
 // What run_here and run_in_app return with check_only when the code must be
 // made again.
@@ -1875,6 +1922,20 @@ static int prepare(int argc, char **argv) {
     return d012::compile_game::main(static_cast<int>(compile.size()) - 1, compile.data());
 }
 
+// A path the program was given. On Windows argv has only the letters of the
+// system's own code page; the command line has them all.
+static std::filesystem::path path_argument(char **argv, int index) {
+#if defined(_WIN32)
+    int count = 0;
+    if (LPWSTR *wide = CommandLineToArgvW(GetCommandLineW(), &count)) {
+        const std::filesystem::path path = index < count ? std::filesystem::path(wide[index]) : std::filesystem::path();
+        LocalFree(wide);
+        if (!path.empty()) return path;
+    }
+#endif
+    return argv[index];
+}
+
 int main(int argc, char **argv) {
     // A restart (an update, Restart now, Set up game data again): the run that
     // started this one ends first (PortableKit's install/installer.hpp).
@@ -1886,6 +1947,9 @@ int main(int argc, char **argv) {
     if (argc >= 2 && std::string_view(argv[1]) == "--linux-setup") return d012::linux_setup::main(argc, argv);
 #endif
     if (argc >= 2 && std::string_view(argv[1]) == "--compile-game") return d012::compile_game::main(argc, argv);
+    // The Windows setup's optional disc mod, after --compile-game.
+    if (argc == 3 && std::string_view(argv[1]) == "--prepare-disc-mod")
+        return d012::disc_mod::prepare_from_command_line(path_argument(argv, 2));
     // An update that stopped half way is finished before the game's code loads.
     if (argc == 1 && d012::update_install::finish_at_start()) return 0;
     return d012_portablekit_main(argc, argv);

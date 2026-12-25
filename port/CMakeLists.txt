@@ -65,7 +65,9 @@ if(D012_INSTALLER_BUILD AND ANDROID)
                        "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_compile_game.cpp"
                        "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_compile_screens.cpp"
                        "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_device_compile.cpp"
-                       "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_mod_code.cpp")
+                       "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_mod_code.cpp"
+                       "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_mod_scan.cpp"
+                       "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_mod_scout.cpp")
 elseif(D012_INSTALLER_BUILD)
     set(d012_profile_dir "${CMAKE_BINARY_DIR}/installer-profile")
     # PortableKit's main() becomes d012_portablekit_main, behind the port's
@@ -75,7 +77,9 @@ elseif(D012_INSTALLER_BUILD)
                        "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_compile_game.cpp"
                        "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_compile_screens.cpp"
                        "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_linux_setup.cpp"
-                       "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_mod_code.cpp")
+                       "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_mod_code.cpp"
+                       "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_mod_scan.cpp"
+                       "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_mod_scout.cpp")
 else()
     set(d012_profile_dir "${D012_WORK_DIR}")
     set(d012_corpus)
@@ -157,12 +161,14 @@ portablekit_add_game(D012Native ${d012_corpus}
             "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_survey.cpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_curl.cpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_disc_mod.cpp"
+            "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_mod_adjacents.cpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_discord_rules.cpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_discord.cpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_dialogs.cpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_cheats.cpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_ap_cheat.cpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_opponent_level.cpp"
+            "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_random_stage.cpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_skill_pages.cpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_jecht_timing.cpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_training.cpp"
@@ -364,6 +370,8 @@ if(D012_INSTALLER_BUILD)
                         "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_no_window.cpp"
                         "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_profile.cpp"
                         "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_device_compile.cpp"
+                        "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_hle.cpp"
+                        "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_disc_mod.cpp"
                         "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_update_install.cpp" APPEND PROPERTY
         COMPILE_DEFINITIONS D012_INSTALLER_BUILD=1)
 endif()
@@ -570,6 +578,8 @@ target_sources(d012_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_battle_
                                   "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_replay_track.cpp"
                                   # A saved Labyrinth run's file and inventory merge.
                                   "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_labyrinth_rules.cpp"
+                                  # Reading a disc mod for the code it changes.
+                                  "${CMAKE_CURRENT_SOURCE_DIR}/host/d012_mod_scan.cpp"
                                   # The cheat engine, to run the battle cheats' codes.
                                   "${D012_PORTABLEKIT_DIR}/host/cheats/cwcheat.cpp")
 # The builder of Bartz's original moves: its tests need no game files.

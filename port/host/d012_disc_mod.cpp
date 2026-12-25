@@ -6,12 +6,21 @@
 // way only the sectors the mod changes are kept, in
 // data/disc-mods/<name>.pkdisc (PortableKit's disc_patch.hpp). The game then
 // reads that file as the modded disc, taking every other sector from its own
-// image. No second image and no patching tool.
+// image. No second image and no patching tool. The code the mod changes is
+// then found and compiled in the same go (d012_mod_code.cpp), except for a mod
+// that is playing as it is prepared again: that waits for the next start.
 //
 // Online, a mod's disc is known by its identity (the sectors it changes,
 // whichever way it was prepared): its copies meet only copies playing the same
 // mod (PortableKit's adhoc_version_tag()), and fight only them
 // (d012_comm_battle.cpp).
+//
+// The setup can ask for the mod too, so that the game's first start plays it:
+// the setup's screens once the disc is set up (ask_at_setup), the Windows
+// setup on a page of its own (--prepare-disc-mod, prepare_from_command_line).
+// The file chosen on the screens waits in settings.ini (disc_mod.setup_file)
+// until the game's own code is compiled, which finding the mod's code needs,
+// so a setup stopped before that goes on with it at the next start.
 //
 // settings.ini keeps the mod (disc_mod.image: the .pkdisc or the .iso) and the
 // switch (disc_mod.enabled, "1" or "0"). Both are read once, when the game
@@ -33,6 +42,10 @@
 #include "disc_patch.hpp"
 #include "install/user_data.hpp"
 #include "patched_edition.hpp"
+#if defined(D012_INSTALLER_BUILD)
+#include "d012_compile_screens.hpp"
+#include "d012_mod_code.hpp"
+#endif
 #include "profile.hpp"
 
 #if defined(PORTABLEKIT_HAS_RENDERER)
@@ -45,20 +58,24 @@
 #include "install/installer.hpp"
 #endif
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <functional>
 #include <iostream>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
 #include <thread>
+#include <utility>
 
 namespace d012::disc_mod {
 namespace {
 
 constexpr const char *kImageKey = "disc_mod.image";
 constexpr const char *kEnabledKey = "disc_mod.enabled";
+constexpr const char *kSetupKey = "disc_mod.setup_file";
 constexpr const char *kLayerExtension = ".pkdisc";
 
 struct State {
@@ -94,6 +111,29 @@ void save_setting(const char *key, const std::string &value) {
     portablekit::install::write_settings_file(dir, entries);
 }
 
+// The game's own disc image: what this start reads, or, in the setup, which
+// comes before that, the one set up.
+std::filesystem::path game_disc() {
+    if (const std::filesystem::path disc = portablekit::patched::release_disc(); !disc.empty()) return disc;
+    const auto installed = portablekit::install::find_installation(data_directory());
+    return installed ? installed->disc_image : std::filesystem::path();
+}
+
+// Why `file` cannot be the mod; empty when it can. A patch is checked as it is
+// applied; a disc image here (the game's, a plain executable).
+std::string problem_with(const std::filesystem::path &file) {
+    if (portablekit::disc_patch::is_patch_file(file)) return {};
+    const std::string name = portablekit::install::path_to_utf8(file.filename());
+    std::string why;
+    if (!portablekit::patched::open(file, why)) return name + ": " + why + ".";
+    // Another region's disc would differ in nearly every sector.
+    const auto mod_disc = portablekit::install::disc_id_of(file);
+    const auto own_disc = portablekit::install::disc_id_of(game_disc());
+    if (mod_disc && own_disc && *mod_disc != *own_disc)
+        return name + ": it is made from another release of the game (" + *mod_disc + "); yours is " + *own_disc + ".";
+    return {};
+}
+
 // What the player calls the mod: a prepared patch by its patch's name.
 std::string mod_name(const std::filesystem::path &path) {
     if (path.empty()) return "Not set";
@@ -123,6 +163,9 @@ struct Preparation {
     bool image = false;  // a patched disc image, not a patch
     std::string error;   // for the player, once it failed
     std::string done;    // for the player, once it is ready
+    bool compiling = false;  // the mod is prepared; its code is being made
+    std::string step;        // of the compile
+    unsigned percent = 0u;
     ~Preparation() {
         progress.cancel = true;
         if (worker.joinable()) worker.join();
@@ -138,7 +181,7 @@ Preparation &preparation() {
 // was kept.
 std::optional<std::string> prepare_now(const std::filesystem::path &patch, portablekit::disc_patch::Progress &progress,
                                        std::filesystem::path &out, std::string &summary) {
-    const std::filesystem::path release = portablekit::patched::release_disc();
+    const std::filesystem::path release = game_disc();
     if (release.empty()) return std::string("The game's own disc image is not known.");
     out = data_directory() / "disc-mods" / patch.stem();
     out += kLayerExtension;
@@ -168,6 +211,43 @@ std::optional<std::string> prepare_now(const std::filesystem::path &patch, porta
     return std::nullopt;
 }
 
+// Finds and compiles the code the prepared mod changes, on the preparation's
+// thread. What to add to its summary, for the player.
+std::string compile_code([[maybe_unused]] const std::filesystem::path &disc) {
+#if defined(D012_INSTALLER_BUILD) && !defined(PORTABLEKIT_ANDROID_APP)
+    {
+        State &s = state();
+        std::lock_guard guard(s.lock);
+        if (s.playing == disc) return " Its code is compiled at the next start.";
+    }
+    Preparation &p = preparation();
+    {
+        std::lock_guard guard(p.lock);
+        p.compiling = true;
+    }
+    std::string why;
+    const mod_code::Outcome outcome = mod_code::compile(
+        disc,
+        [&p](const std::string &message, unsigned percent) {
+            std::lock_guard guard(p.lock);
+            p.step = message;
+            p.percent = percent;
+        },
+        [&p] { return p.progress.cancel.load(); }, why);
+    switch (outcome) {
+    case mod_code::Outcome::Done: std::cout << "[disc mod] the mod's code is compiled" << std::endl; return {};
+    case mod_code::Outcome::Cancelled:
+        std::cout << "[disc mod] compiling the mod's code cancelled" << std::endl;
+        return " Its code is compiled at the next start.";
+    case mod_code::Outcome::Failed: break;
+    }
+    std::cout << "[disc mod] the mod's code is not compiled: " << why << std::endl;
+    return " Its code could not be compiled, so it runs slower. The next start tries again.";
+#else
+    return {};
+#endif
+}
+
 void start_preparation(const std::filesystem::path &patch) {
     Preparation &p = preparation();
     if (p.running) return;
@@ -181,6 +261,9 @@ void start_preparation(const std::filesystem::path &patch) {
         p.image = !portablekit::disc_patch::is_patch_file(patch);
         p.error.clear();
         p.done.clear();
+        p.compiling = false;
+        p.step.clear();
+        p.percent = 0u;
     }
     p.running = true;
     p.worker = std::thread([patch] {
@@ -188,7 +271,10 @@ void start_preparation(const std::filesystem::path &patch) {
         std::filesystem::path out;
         std::string summary;
         const std::optional<std::string> error = prepare_now(patch, p.progress, out, summary);
-        if (!error) choose(out);
+        if (!error) {
+            choose(out);
+            summary += compile_code(out);
+        }
         {
             std::lock_guard guard(p.lock);
             if (error) p.error = *error == "Cancelled" ? "Cancelled. Nothing was kept." : *error;
@@ -206,6 +292,7 @@ struct Picker {
     std::filesystem::path folder;
     std::string error;
     bool preparing = false;  // the panel shows the preparation
+    bool offered = false;    // and the finished mod's row has had the focus
 };
 Picker &picker() {
     static Picker p;
@@ -225,9 +312,14 @@ ui::FileBrowser::Options browser_options() {
 bool preparation_frame(bool back) {
     Preparation &p = preparation();
     std::string name, error, done;
-    bool image = false;
+    bool image = false, compiling = false;
+    std::string step;
+    unsigned percent = 0u;
     {
         std::lock_guard guard(p.lock);
+        compiling = p.compiling;
+        step = p.step;
+        percent = p.percent;
         name = p.name;
         image = p.image;
         error = p.error;
@@ -235,7 +327,14 @@ bool preparation_frame(bool back) {
     }
     ui::begin_panel("##disc-mod", "Preparing the mod", "Disc mod", true);
     ui::begin_content();
-    if (p.running) {
+    bool close = false, offers = false;
+    if (p.running && compiling) {
+        ui::paragraph("Compiling the code " + name + " changes. This takes a minute or two, once for each version of "
+                      "the mod.");
+        ui::progress_bar(static_cast<float>(percent) / 100.0f, std::to_string(percent) + "%");
+        ui::paragraph(step.empty() ? std::string("Starting…") : step, ui::colors::kTextDim);
+        if (back) p.progress.cancel = true;
+    } else if (p.running) {
         const std::uint64_t made = p.progress.done, total = p.progress.total;
         ui::paragraph(image ? "Comparing " + name + " with your copy of the game's disc. Only what differs is kept; "
                               "this takes a minute or less."
@@ -248,12 +347,30 @@ bool preparation_frame(bool back) {
         ui::paragraph(name + ": " + error, ui::colors::kDanger);
     } else {
         ui::paragraph(name + " is ready: " + done);
-        ui::paragraph("Turn on Play the modded disc on the Disc mods page, then restart the game.");
+        offers = true;
+        ui::RowOptions play;
+        play.description = "Closes the game and starts it again with the mod. Progress since your last save is lost. "
+                           "Play the modded disc on the Disc mods page turns the mod off again.";
+        ImGui::Spacing();
+        if (!std::exchange(picker().offered, true)) ui::focus_next_row();
+        if (ui::button_row("Restart and play the mod", play)) {
+            {
+                State &s = state();
+                std::lock_guard guard(s.lock);
+                s.enabled = true;
+            }
+            save_setting(kEnabledKey, "1");
+            portablekit::install::request_restart_on_exit();
+            // The game's next flip quits, and it flips once this panel is closed.
+            ui::request_quit();
+            close = true;
+        }
     }
     ui::begin_footer();
-    ui::hints({{ui::Control::Back, p.running ? "Cancel" : "Close"}});
+    if (offers) ui::hints({{ui::Control::Confirm, "Select"}, {ui::Control::Back, "Close"}});
+    else ui::hints({{ui::Control::Back, p.running ? "Cancel" : "Close"}});
     ui::end_panel();
-    return p.running || !back;
+    return p.running || !(back || close);
 }
 
 bool picker_frame() {
@@ -287,26 +404,11 @@ bool picker_frame() {
     }
     const std::filesystem::path chosen = dropped ? *dropped : p.browser->chosen();
     p.browser.reset();
-    // A disc image is checked first (the game's, a plain executable), then
-    // kept as a layer as a patch is.
-    std::string why;
-    const std::string file = portablekit::install::path_to_utf8(chosen.filename());
-    if (!portablekit::disc_patch::is_patch_file(chosen)) {
-        if (!portablekit::patched::open(chosen, why)) {
-            p.error = file + ": " + why + ".";
-            return true;
-        }
-        // Another region's disc would differ in nearly every sector.
-        const auto mod_disc = portablekit::install::disc_id_of(chosen);
-        const auto own_disc = portablekit::install::disc_id_of(portablekit::patched::release_disc());
-        if (mod_disc && own_disc && *mod_disc != *own_disc) {
-            p.error = file + ": it is made from another release of the game (" + *mod_disc + "); yours is " +
-                      *own_disc + ".";
-            return true;
-        }
-    }
-    p.error.clear();
+    // A disc image is checked first, then kept as a layer as a patch is.
+    p.error = problem_with(chosen);
+    if (!p.error.empty()) return true;
     p.preparing = true;
+    p.offered = false;
     start_preparation(chosen);
     return true;
 }
@@ -331,8 +433,8 @@ void page_rows() {
 
     ui::RowOptions choose_row;
     choose_row.description = "A mod that patches the game's disc, such as Emendatus: its patch (.xdelta) or a disc "
-                             "image already patched (.iso). The code the mod changes runs slower until the next start "
-                             "compiles it.";
+                             "image already patched (.iso). The code it changes is compiled right away, which takes a "
+                             "minute or two.";
 #if defined(PORTABLEKIT_ANDROID_APP)
     choose_row.disabled = true;
     choose_row.note = "Not on Android yet";
@@ -384,7 +486,209 @@ void page_rows() {
 }
 #endif
 
+#if defined(D012_INSTALLER_BUILD) && !defined(PORTABLEKIT_ANDROID_APP)
+// prepare_now() on a thread of its own; `tick` is told how far it is, a few
+// times a second, and stops it by saying true.
+std::optional<std::string> apply(const std::filesystem::path &file, std::filesystem::path &out,
+                                 const std::function<bool(unsigned percent)> &tick) {
+    portablekit::disc_patch::Progress progress;
+    std::atomic<bool> finished{false};
+    std::optional<std::string> error;
+    std::string summary;
+    std::thread worker([&] {
+        try {
+            error = prepare_now(file, progress, out, summary);
+        } catch (const std::exception &e) {
+            error = e.what();
+        }
+        finished = true;
+    });
+    unsigned told = 101u;
+    while (!finished) {
+        const std::uint64_t done = progress.done, total = progress.total;
+        const unsigned percent = total != 0u ? static_cast<unsigned>(std::min<std::uint64_t>(done * 100u / total, 100u)) : 0u;
+        if (percent != told && tick(told = percent)) progress.cancel = true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    worker.join();
+    return error;
+}
+
+void turn_on() {
+    {
+        State &s = state();
+        std::lock_guard guard(s.lock);
+        s.enabled = true;
+    }
+    save_setting(kEnabledKey, "1");
+}
+#endif
+
 } // namespace
+
+#if defined(D012_INSTALLER_BUILD) && !defined(PORTABLEKIT_ANDROID_APP)
+
+void ask_at_setup() {
+#if defined(PORTABLEKIT_HAS_RENDERER)
+    ui::Layer &layer = ui::Layer::get();
+    if (!layer.attached()) return;  // the setup in plain dialogs: the Disc mods page has it
+    {
+        State &s = state();
+        std::lock_guard guard(s.lock);
+        read_settings(s);
+        if (!s.image.empty()) return;  // set up again: the mod chosen before stays
+    }
+    const auto back_pressed = [&layer] {
+        const ImGuiKey cancel = layer.confirm_south() ? ImGuiKey_GamepadFaceRight : ImGuiKey_GamepadFaceDown;
+        const bool back = layer.take_back();
+        return ImGui::IsKeyPressed(cancel, false) || back;
+    };
+    constexpr const char *kSubtitle = "Setup";
+    std::filesystem::path folder = ui::FileBrowser::home(), chosen;
+    std::string error;
+    for (;;) {
+        bool browse = false, done = false, first = true;
+        std::optional<std::filesystem::path> dropped;
+        layer.run(
+            [&] {
+                dropped = layer.take_dropped_file();
+                if (dropped || back_pressed()) return false;
+                ui::begin_panel("##setup-disc-mod", "Play with a disc mod?", kSubtitle, false);
+                ui::begin_content();
+                ImGui::Dummy({0.0f, ImGui::GetFontSize() * 0.3f});
+                ui::paragraph("If you don't know what this is, you can continue and add one later, on the menu's Disc "
+                              "mods page.");
+                ImGui::Dummy({0.0f, ImGui::GetFontSize() * 0.4f});
+                ui::paragraph("A disc mod changes the game's disc, such as Emendatus. If you have one, choose its file: "
+                              "a patch (.xdelta) or a disc image already patched (.iso).",
+                              ui::colors::kTextDim);
+                if (!error.empty()) ui::paragraph(error, ui::colors::kDanger);
+                ImGui::Dummy({0.0f, ImGui::GetFontSize() * 0.6f});
+                ui::RowOptions none;
+                none.description = "Sets up the game as it is on your disc.";
+                if (std::exchange(first, false)) ui::focus_next_row();
+                if (ui::button_row("Continue without a mod", none)) done = true;
+                ui::RowOptions choose_row;
+                choose_row.description = "The mod is set up after the game, which adds a few minutes. It keeps its own "
+                                         "saves.";
+                if (ui::button_row("Choose a disc mod…", choose_row)) browse = true;
+                ui::begin_footer();
+                ui::hints({{ui::Control::Confirm, "Select"}, {ui::Control::Back, "Continue without a mod"}});
+                ui::end_panel();
+                return !done && !browse;
+            },
+            false);
+        if (dropped) {
+            chosen = *dropped;
+        } else if (!browse || layer.window_closed()) {
+            return;
+        } else {
+            ui::FileBrowser browser(folder, browser_options());
+            chosen.clear();
+            layer.run(
+                [&] {
+                    if (const auto file = layer.take_dropped_file()) {
+                        chosen = *file;
+                        return false;
+                    }
+                    const bool back = back_pressed();
+                    ui::begin_panel("##setup-disc-mod-file", "Choose the mod", kSubtitle, false);
+                    ui::begin_content();
+                    const ui::FileBrowser::Result result = browser.frame(back);
+                    layer.set_description("The mod's patch to the disc (.xdelta), or a disc image already patched "
+                                          "(.iso).");
+                    ui::begin_footer();
+                    ui::hints({{ui::Control::Confirm, "Open"}, {ui::Control::Back, "Up a folder"}});
+                    ui::end_panel();
+                    if (result == ui::FileBrowser::Result::Chosen) chosen = browser.chosen();
+                    return result == ui::FileBrowser::Result::Browsing;
+                },
+                false);
+            if (layer.window_closed()) return;
+            folder = browser.folder();
+            if (chosen.empty()) continue;
+        }
+        error = problem_with(chosen);
+        if (error.empty()) break;
+    }
+    save_setting(kSetupKey, portablekit::install::path_to_utf8(chosen));
+    std::cout << "[disc mod] chosen in the setup: " << portablekit::install::path_to_utf8(chosen) << std::endl;
+#endif
+}
+
+AfterSetup prepare_from_setup(portablekit::install::InstallerUi *given) {
+    const auto dir = data_directory();
+    auto entries = portablekit::install::read_settings_file(dir);
+    const auto found = entries.find(kSetupKey);
+    if (found == entries.end()) return AfterSetup::Play;
+    const std::filesystem::path file = portablekit::install::path_from_utf8(found->second);
+    entries.erase(found);
+    portablekit::install::write_settings_file(dir, entries);
+    if (file.empty()) return AfterSetup::Play;
+
+    const std::string name = portablekit::install::path_to_utf8(file.filename());
+    std::filesystem::path out;
+    const compile_screens::Result result = compile_screens::run(
+        given, "Setting up " + name,
+        [&](portablekit::install::InstallerUi *, const compile_screens::Hooks &hooks) {
+            const std::optional<std::string> error = apply(file, out, [&](unsigned percent) {
+                hooks.listener(name, percent);
+                return hooks.stop();
+            });
+            if (error) hooks.listener(*error, 100u);
+            return error ? 1 : 0;
+        },
+        "Applying the mod to your copy of the disc", "Cancelling leaves the mod out. The game is ready to play.");
+    if (result.outcome == compile_screens::Outcome::Done) {
+        choose(out);
+        turn_on();
+        return AfterSetup::Play;  // its code is compiled as at any start (mod_code::prepare)
+    }
+    if (result.outcome == compile_screens::Outcome::Cancelled) return AfterSetup::Play;
+    const bool play = portablekit::install::report_warning(
+        "The mod was not set up", name + ": " + result.message +
+                                      "\n\nThe game can be played without it. You can choose a mod again on the menu's "
+                                      "Disc mods page.");
+    return play ? AfterSetup::Play : AfterSetup::Quit;
+}
+
+int prepare_from_command_line(const std::filesystem::path &file) {
+    // The Windows setup reads these lines, and shows the last one when this fails.
+    const auto say = [](unsigned percent, const std::string &message) {
+        std::cout << "[compile-game] " << percent << "% " << message << std::endl;
+    };
+    std::error_code ec;
+    std::string problem;
+    if (!std::filesystem::is_regular_file(file, ec))
+        problem = portablekit::install::path_to_utf8(file) + " is not there.";
+    else
+        problem = problem_with(file);
+    constexpr unsigned kApplyShare = 20u;  // of 100
+    std::filesystem::path out;
+    if (problem.empty())
+        problem = apply(file, out, [&](unsigned percent) {
+                      say(percent * kApplyShare / 100u, "Applying the mod to your copy of the disc");
+                      return false;
+                  }).value_or(std::string());
+    if (!problem.empty()) {
+        std::cout << problem << std::endl;
+        return 1;
+    }
+    choose(out);
+    turn_on();
+    std::string why;
+    const mod_code::Outcome outcome = mod_code::compile(
+        out,
+        [&](const std::string &message, unsigned percent) {
+            say(kApplyShare + percent * (100u - kApplyShare) / 100u, message);
+        },
+        {}, why);
+    // The mod is ready all the same: its first start compiles what is missing.
+    if (outcome != mod_code::Outcome::Done) std::cout << "[disc mod] the mod's code is not compiled: " << why << std::endl;
+    return 0;
+}
+
+#endif
 
 std::filesystem::path disc_for_this_start() {
     State &s = state();

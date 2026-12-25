@@ -24,6 +24,7 @@
 #include "d012_decomp_harness.hpp"
 
 #include "hle/hle_common.hpp"
+#include "patched_edition.hpp"
 #include "portablekit/hle_extension.hpp"
 #include "profile.hpp"
 #include "psprecomp/guest_memory.hpp"
@@ -104,7 +105,10 @@ constexpr std::uint32_t kOptionsIn = 0x088F472Cu;
 constexpr std::uint32_t kOptionsOut = 0x088F475Cu;
 constexpr std::uint32_t kOptionsCompare = 0x088F4790u;
 
-bool user_ram(std::uint32_t address) { return address >= 0x08800000u && address < 0x0A000000u; }
+// A disc mod plays with 64 MiB and may keep its data, and its stack, above the game's.
+bool user_ram(std::uint32_t address) {
+    return address >= 0x08800000u && address < (portablekit::patched::active() ? 0x0C000000u : 0x0A000000u);
+}
 
 struct Menu {
     psprecomp::GuestMemory *memory{};

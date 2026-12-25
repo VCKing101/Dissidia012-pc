@@ -64,6 +64,8 @@
 #include "gpu/vulkan_renderer.hpp"
 #include "imgui.h"
 #include "input/bindings.hpp"
+#include "input/played_bindings.hpp"
+#include "settings/settings.hpp"
 #include "ui/layer.hpp"
 #include "ui/ui.hpp"
 #endif
@@ -2023,10 +2025,8 @@ bool apply_setup(Guest *g, State &t) {
     }
     t.want_look = d.look[1];
     int stage = d.stage;
-    if (stage == tsu::kRandomStage) {
-        std::vector<std::uint8_t> stages;
-        for (const std::uint8_t s : t.lists.stages)
-            if (s != tsu::kRandomStage) stages.push_back(s);
+    if (random_stage::random(stage)) {
+        const std::vector<std::uint8_t> stages = random_stage::pool(t.lists.stages, stage);
         stage = stages.empty() ? t.fight.stage : stages[next_random(t) % stages.size()];
     }
     if (stage != tsu::kRandomStage) g_st16(g, request + kRequestStage, static_cast<std::uint16_t>(stage_id(g, stage)));
@@ -4093,10 +4093,14 @@ constexpr float kMsPerRead = 1000.0f / 30.0f;
 constexpr std::size_t kInputLines = 16u;
 constexpr std::uint32_t kRepeatReads = 30u;  // 1 s
 constexpr unsigned kComboGapReads = 10u;
-constexpr std::uint32_t kShownButtons = kTriangle | kCircle | kCross | kSquare | kL | kR;
+// With the R2 a disc mod reads, which no other game's pad holds.
+constexpr std::uint32_t kShownButtons =
+    kTriangle | kCircle | kCross | kSquare | kL | kR | combo_moves::kDevkitR2;
 // Held through a new start of the fight or a loaded state, and taken out
-// until let go: the buttons shown and the move keys' own bits.
-constexpr std::uint32_t kHeldThroughButtons = kShownButtons | combo_moves::kOwnBits;
+// until let go: the buttons shown and the move keys' own bits, but not R2,
+// which makes no attack by itself: held on, the next one is still its.
+constexpr std::uint32_t kHeldThroughButtons =
+    (kShownButtons & ~combo_moves::kDevkitR2) | combo_moves::kOwnBits;
 constexpr int kStickDead = 40;  // of 128 from the stick's centre
 
 struct InputLine {
@@ -4568,6 +4572,17 @@ Face face_of(std::uint32_t button) {
         const pki::Binding b = p.keys[static_cast<std::size_t>(k)];
         return b == pki::kNone ? std::string("?") : pki::name(b);
     };
+    if (button == combo_moves::kDevkitR2) {
+        // No prompt picture has R2: where the player has it, by name.
+        if (p.style == pki::PromptStyle::Psp) return {"R2"};
+        if (p.style == pki::PromptStyle::Keyboard) {
+            const pki::Binding b = pki::played_bindings(
+                portablekit::settings::current().bindings)[static_cast<std::size_t>(pki::Action::R2)][0];
+            return {b == pki::kNone ? std::string("R2") : pki::name(b)};
+        }
+        const pki::PadButton pad = p.extras[static_cast<std::size_t>(pki::PromptExtra::R2)];
+        return {pad == pki::PadButton::None ? std::string("R2") : prompt_button_name(p, pad)};
+    }
     const pki::PromptKey prompt = button == kL          ? pki::PromptKey::L
                                   : button == kR        ? pki::PromptKey::R
                                   : button == kTriangle ? pki::PromptKey::Triangle
@@ -4617,7 +4632,7 @@ Face face_of(std::uint32_t button) {
     }
 }
 
-constexpr std::uint32_t kButtonOrder[] = {kL, kR, kSquare, kTriangle, kCross, kCircle};
+constexpr std::uint32_t kButtonOrder[] = {combo_moves::kDevkitR2, kL, kR, kSquare, kTriangle, kCross, kCircle};
 
 float button_width(const Canvas &c, float h, const Face &f) {
     if (f.name.empty()) return h;
@@ -5525,7 +5540,7 @@ void note_setup(Guest *g, std::uint32_t setup) {
     l.stages = list(0u);
     l.judgments = list(4u);
     l.rules = list(5u);
-    l.stages.erase(std::remove_if(l.stages.begin(), l.stages.end(), [](std::uint8_t e) { return e >= tsu::kStages; }),
+    l.stages.erase(std::remove_if(l.stages.begin(), l.stages.end(), [](std::uint8_t e) { return e >= tsu::kStages && e != random_stage::kNoOmega; }),
                    l.stages.end());
     l.judgments.erase(std::remove_if(l.judgments.begin(), l.judgments.end(), [](std::uint8_t e) { return e > tsu::kRandomJudgment; }),
                       l.judgments.end());

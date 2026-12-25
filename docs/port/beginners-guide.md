@@ -108,17 +108,23 @@ usual Windows file window instead, if you prefer it.
 
 ![The Disc image found screen: the disc passed its checks, with the choices Copy it into the data folder (Recommended) and Use it where it is](../images/beginners/setup-3-found.png)
 
-**5. Wait while the game is made.** The game turns your disc into a program for your PC. This takes a few minutes
+**5. Play with a disc mod?** If you don't know what this is, choose **Continue without a mod**. You can add one later,
+on the menu's [Disc mods](#disc-mods) page. If you have a mod for the game's disc, such as Emendatus, choose
+**Choose a disc mod…** and its `.xdelta` file. It is set up after the game, which adds a few minutes.
+
+![The Play with a disc mod? screen, with the choices Continue without a mod and Choose a disc mod…](../images/beginners/setup-disc-mod.png)
+
+**6. Wait while the game is made.** The game turns your disc into a program for your PC. This takes a few minutes
 (about 4 to 6 on a recent PC, longer on an older one). Nothing is downloaded and nothing leaves your PC. You can
 **Cancel**: the next start goes on from where it stopped.
 
 ![The Making the game's code from your disc screen, with a progress bar at 12% and About 319 s left](../images/beginners/setup-4-making.png)
 
-**6. All set.** Click **Play**.
+**7. All set.** Click **Play**.
 
 ![The All set screen: The game is ready. Later starts go straight to it. A Play button.](../images/beginners/setup-5-all-set.png)
 
-**7. The game's own first questions.** The game shows a note about saving, then its **Data Config** screen. For a new
+**8. The game's own first questions.** The game shows a note about saving, then its **Data Config** screen. For a new
 game, choose **Create New Data**, then enter a nickname and answer its questions.
 
 > **Have a save from PPSSPP or a PSP?** Bring it in now, before **Create New Data**: see
@@ -174,6 +180,7 @@ Some battle moves need two buttons at once. These keys do each one alone:
 | Summon | V | R + ○ |
 | Brave assist | Z | L + ○ |
 | HP assist | X | L + □ |
+| Paradigm Shift (Lightning) | None: pick one | L + R |
 
 Every key can be changed: [Keys and mouse buttons](#controls).
 

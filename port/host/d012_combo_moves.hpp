@@ -1,6 +1,6 @@
 // The battle moves made from two buttons together, each on a key of its own
-// (docs/port/keyboard-controls.md): the dodge, the dash, EX Mode, the summon
-// and the two assists.
+// (docs/port/keyboard-controls.md): the dodge, the dash, EX Mode, the summon,
+// the two assists and Lightning's Paradigm Shift (L and R).
 //
 // The game makes these moves from its pad's action table (table B of
 // docs/research/pad-module.md 3.2): R and cross held together give the dodge's
@@ -15,6 +15,14 @@
 // table gives the two buttons together and neither alone, read from the pad's
 // own table, so the key makes the move and nothing else: not R's block, not
 // cross's jump.
+//
+// Paradigm Shift is the exception. Table B has a bit for L and R together
+// ({0, 0x20000}), but nothing asks for it: the shift's own check (battle
+// 0x08B3315C) asks for table A's L held, then its R pressed. So its key
+// answers those two queries, known by where they return to, and no other: a
+// yes to L or R anywhere else would lock on or block. Every form changed in a
+// fight goes through that check, and so does Aerith's field in the Emendatus
+// disc mod.
 //
 // D012_COMBOS_AS_BUTTONS=1: the keys press their two buttons as before
 // (PortableKit's switch), and the queries are the game's own.
@@ -43,6 +51,7 @@
 #pragma once
 
 #include "../decomp/guest.h"
+#include "../decomp/pad_types.h"
 
 #include <array>
 #include <cstddef>
@@ -65,16 +74,35 @@ struct Move {
 };
 
 // In the order of the Controls rows (d012_profile.cpp). A replay track keeps
-// a frame's moves as bit i for kMoves[i], so this order is fixed.
-inline constexpr std::array<Move, 6> kMoves{{
+// a frame's moves as bit i for kMoves[i], so this order is fixed: a new one
+// goes last, and into a newer format of the track (kFormat2Moves of
+// d012_replay_track.hpp).
+inline constexpr std::array<Move, 7> kMoves{{
     {"dodge", kR | kCross, 1u << 26},
     {"dash", kR | kTriangle, 1u << 27},
     {"ex_mode", kR | kSquare, 1u << 28},
     {"summon", kR | kCircle, 1u << 29},
     {"brave_assist", kL | kCircle, 1u << 30},
     {"hp_assist", kL | kSquare, 1u << 31},
+    {"paradigm_shift", kL | kR, 1u << 25},  // the Memory Stick's bit, which a game is never given
 }};
-inline constexpr std::uint32_t kOwnBits = 0xFC000000u;
+inline constexpr std::uint32_t kOwnBits = 0xFE000000u;
+inline constexpr std::size_t kParadigmShift = 6u;  // its place in kMoves
+
+// Where the Paradigm Shift check's two queries return to (battle 0x08B3315C):
+// "is L held" and "was R pressed".
+inline constexpr std::uint32_t kShiftAsksL = 0x08B33304u, kShiftAsksR = 0x08B3333Cu;
+// The button that the query returning to `from` asks the Paradigm Shift key
+// for, `field` the mask's offset as answers() takes it; 0 for any other query.
+[[nodiscard]] constexpr std::uint32_t shift_button(std::uint32_t from, std::uint32_t field) {
+    if (from == kShiftAsksL && field == PAD_HELD) return kL;
+    if (from == kShiftAsksR && field == PAD_PRESSED) return kR;
+    return 0u;
+}
+
+// A development PSP's R2, which the game's pad gets only while a disc mod
+// plays (GameProfile::patched_game_extras): Emendatus' Adjacents.
+inline constexpr std::uint32_t kDevkitR2 = 0x0800u;
 
 // The moves a button word holds by their own bits: bit i for kMoves[i].
 [[nodiscard]] constexpr std::uint8_t moves_of(std::uint32_t buttons) {
@@ -193,8 +221,10 @@ inline constexpr std::uint32_t kTableABits = 0x000FFFFFu;
 // under it has a move's own bit in that mask and the move's action bits meet
 // `lo:hi`, or a menu key's own bit and the bits table A gives its confirm or
 // cancel meet them. No for a disabled or muted pad; no move for a pad with
-// no table B.
-[[nodiscard]] bool answers(Guest *g, gaddr pad, std::uint32_t field, std::uint32_t lo, std::uint32_t hi);
+// no table B. `from`: where the query returns to, for Paradigm Shift
+// (shift_button).
+[[nodiscard]] bool answers(Guest *g, gaddr pad, std::uint32_t field, std::uint32_t lo, std::uint32_t hi,
+                           std::uint32_t from);
 
 // Whether the keys press their own bits (no D012_COMBOS_AS_BUTTONS).
 [[nodiscard]] bool on();

@@ -66,21 +66,28 @@ bool prepare_at_start(portablekit::install::InstallerUi *ui, const std::filesyst
 #endif
 
 #if defined(D012_INSTALLER_BUILD)
+#include "d012_disc_mod.hpp"
 #include "d012_mod_code.hpp"
 
 namespace {
 
 // Each system's own step before the game starts (the game's code made or
-// checked), then a disc mod's learned code compiled (d012_mod_code.cpp).
+// checked), then a disc mod's code compiled (d012_mod_code.cpp). The first
+// setup's screens (`ui`) ask for a mod before the long part and prepare it
+// after (d012_disc_mod.cpp).
 bool prepare_game(portablekit::install::InstallerUi *ui, const std::filesystem::path &executable,
                   const std::filesystem::path &disc_image) {
 #if defined(PORTABLEKIT_ANDROID_APP)
     if (!d012::device_compile::prepare(ui, executable, disc_image)) return false;
-#elif defined(__linux__)
+#else
+    if (ui != nullptr) d012::disc_mod::ask_at_setup();
+#if defined(__linux__)
     if (!d012::update_install::prepare_after_update(ui, executable, disc_image)) return false;
     if (!d012::game_code::prepare_at_start(ui, executable, disc_image)) return false;
 #elif defined(_WIN32) || defined(__APPLE__)
     if (!d012::game_code::prepare_at_start(ui, executable, disc_image)) return false;
+#endif
+    if (d012::disc_mod::prepare_from_setup(ui) == d012::disc_mod::AfterSetup::Quit) return false;
 #endif
     d012::mod_code::prepare(ui);
     return true;
@@ -223,13 +230,14 @@ constexpr SharpTexture kSharpTextures[] = {
 
 
 // Battle moves made from two buttons together, one key each (Controls >
-// Keyboard and mouse): the dodge, dash, EX Mode, summon and the two assists.
+// Keyboard and mouse): the dodge, dash, EX Mode, summon, the two assists and
+// Lightning's Paradigm Shift.
 // Each key presses a bit of its own that the port turns into the move, so
 // the game's menus never see R, L or a face button from it
 // (d012_combo_moves.hpp).
-constexpr ComboControl combo(std::size_t i, const char *label, input::Binding key) {
+constexpr ComboControl combo(std::size_t i, const char *label, input::Binding key, bool touch = true) {
     const d012::combo_moves::Move &move = d012::combo_moves::kMoves[i];
-    return {move.key, label, move.buttons, key, input::kNone, move.own_bit};
+    return {move.key, label, move.buttons, key, input::kNone, move.own_bit, touch};
 }
 // Confirm and back in the game's menus alone, on a key or a pad button the
 // player picks (none until then): in a fight they do nothing, so neither is
@@ -250,9 +258,20 @@ constexpr ComboControl kCombos[] = {
     combo(3, "Summon (R + ○)", input::key(25)),        // V
     combo(4, "Brave assist (L + ○)", input::key(29)),  // Z
     combo(5, "HP assist (L + □)", input::key(27)),     // X
+    // On no key until the player picks one, and with no touch button: few
+    // fighters have it (Lightning; Aerith's field in Emendatus), and the touch controls' L and R can be held together.
+    combo(6, "Paradigm Shift (L + R)", input::kNone, false),
     menu_key(0, "Confirm (menus only)", ComboScreen::Confirm),
     menu_key(1, "Back (menus only)", ComboScreen::Back),
 };
+
+// R2's row on Controls while a disc mod plays: what it does is the mod's, and
+// known for Emendatus (from its 12.25.26 on).
+const char *modded_extra_label(input::Action action) {
+    if (action != input::Action::R2) return nullptr;
+    static const bool emendatus = d012::disc_mod::playing_name().find("Emendatus") != std::string::npos;
+    return emendatus ? "R2 (Adjacent attacks, BGM)" : "R2 (disc mod, BGM)";
+}
 
 // The mouse wheel moves through the game's lists, as D-pad up and down.
 void keyboard_defaults(input::Bindings &bindings, bool &) {
@@ -492,6 +511,13 @@ const GameProfile &game() {
         .extras_beside_combos = input::kExtraL2 | input::kExtraR2,
         .extras_beside_combos_note = "L2 or R2 can share a button or key with a move: in a fight it makes the move, "
                                      "everywhere else it is L2 or R2.",
+        // With a disc mod the game gets R2 as PPSSPP's Dev-kit R2, which
+        // Emendatus reads in a fight (docs/port/disc-mods.md): R2 then has
+        // its button to itself.
+        .patched_game_extras = input::kExtraR2,
+        .patched_extra_label = &modded_extra_label,
+        .patched_extras_beside_combos_note = "L2 can share a button or key with a move: in a fight it makes the move, "
+                                             "everywhere else it is L2.",
 
         .register_extra_hle = &d012::register_extra_hle,
         .patch_loaded_image = &d012::patch_loaded_image,

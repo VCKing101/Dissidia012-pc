@@ -1,0 +1,146 @@
+From 189345b2d590b155df4891d54031ad8fa2e37e6e Mon Sep 17 00:00:00 2001
+From: VCKing101 <59761021+VCKing101@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 13:54:31 +1030
+Subject: [PATCH] Interface: a greyed-out row can be read when it is focused
+
+A row that cannot be changed now drew its name, value and control in
+kTextDisabled, which is made for the panel. On the focused row's bar it
+hardly showed: between 1.06 and 1.41 to 1 in Dissidia 012's 18 themes.
+
+disabled_ink() gives such a row 60% of the title's colour on the bar,
+about 3 to 1, half or less of a focused row that can be changed, and
+kTextDisabled elsewhere as before. The on-screen keyboard's keys that
+cannot be typed take it too.
+
+Run with Dissidia 012 on Windows in three themes, one of them white: a
+slider and a switch, focused and not. Not seen: the on-screen keyboard,
+a greyed-out text field, other games' themes.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ host/ui/menu.cpp       |  2 +-
+ host/ui/text_input.cpp |  2 +-
+ host/ui/widgets.cpp    | 22 +++++++++++++++-------
+ host/ui/widgets.hpp    |  3 +++
+ 4 files changed, 20 insertions(+), 9 deletions(-)
+
+diff --git a/host/ui/menu.cpp b/host/ui/menu.cpp
+index 24fcd02..8f35497 100644
+--- a/host/ui/menu.cpp
++++ b/host/ui/menu.cpp
+@@ -753,7 +753,7 @@ bool text_row(const char *id, const char *label, std::string &value, std::size_t
+     if (field.focused) draw_focus_bar(draw, start, {start.x + width, start.y + row_height});
+     draw->AddText({start.x + std::round(24.0f * Layer::get().scale()),
+                    start.y + (row_height - Layer::get().font_size()) * 0.5f},
+-                  o.disabled ? colors::kTextDisabled : field.focused ? colors::kHeading : colors::kText, label);
++                  o.disabled ? disabled_ink(field.focused) : field.focused ? colors::kHeading : colors::kText, label);
+     const float field_width = std::min(width * 0.45f, Layer::get().font_size() * 12.0f);
+     ImGui::SetCursorScreenPos({start.x + width - field_width - std::round(16.0f * Layer::get().scale()),
+                                start.y + (row_height - ImGui::GetFrameHeight()) * 0.5f});
+diff --git a/host/ui/text_input.cpp b/host/ui/text_input.cpp
+index 9122d1d..8078511 100644
+--- a/host/ui/text_input.cpp
++++ b/host/ui/text_input.cpp
+@@ -470,7 +470,7 @@ void draw_grid(ImDrawList *draw, const std::vector<Row> &rows, float width) {
+             const bool enabled = look.enabled;
+             const bool lit = look.lit;
+             ImU32 fill = key.kind == KeyKind::Char ? colors::kRow : colors::kTrack;
+-            ImU32 ink = enabled ? colors::kText : colors::kTextDisabled;
++            ImU32 ink = enabled ? colors::kText : disabled_ink(selected);
+             if (lit) {
+                 fill = colors::kAccent;
+                 ink = colors::kPanel;
+diff --git a/host/ui/widgets.cpp b/host/ui/widgets.cpp
+index ec0a42f..5457e85 100644
+--- a/host/ui/widgets.cpp
++++ b/host/ui/widgets.cpp
+@@ -135,6 +135,14 @@ struct Row {
+ 
+ } // namespace
+ 
++ImU32 disabled_ink(bool focused) {
++    if (!focused) return colors::kTextDisabled;
++    // Part of the way from the bar to the title's colour, whichever of them is
++    // the darker; about half the contrast of a focused row that can be used.
++    const ImU32 alpha = (colors::kHeading >> IM_COL32_A_SHIFT) & 0xFFu;
++    return (colors::kHeading & ~IM_COL32_A_MASK) | ((alpha * 3u / 5u) << IM_COL32_A_SHIFT);
++}
++
+ void draw_focus_bar(ImDrawList *draw, ImVec2 min, ImVec2 max) {
+     // A bar that fades out to the right, a hairline of light along its top,
+     // and a diamond on its left edge.
+@@ -168,7 +176,7 @@ Row row(const char *label, const RowOptions &options, ImU32 color = colors::kTex
+     if (result.focused) draw_focus_bar(draw, result.min, result.max);
+     else if (result.hovered) draw->AddRectFilled(result.min, result.max, colors::kRowHover);
+     const float text_y = result.min.y + (height - font()) * 0.5f;
+-    const ImU32 ink = options.disabled ? colors::kTextDisabled : result.focused ? colors::kHeading : color;
++    const ImU32 ink = options.disabled ? disabled_ink(result.focused) : result.focused ? colors::kHeading : color;
+     draw->AddText({result.min.x + px(24.0f), text_y}, ink, label, shown_end(label));
+     result.label_right = result.min.x + px(24.0f) + ImGui::CalcTextSize(label, shown_end(label)).x;
+     if (result.focused || (result.hovered && Layer::get().description().empty())) {
+@@ -189,7 +197,7 @@ float draw_value(const Row &r, const std::string &value, const RowOptions &optio
+     const float text_y = r.min.y + (r.max.y - r.min.y - font()) * 0.5f;
+     const float value_width = ImGui::CalcTextSize(value.c_str()).x;
+     const float x = r.max.x - right_inset - value_width;
+-    draw->AddText({x, text_y}, options.disabled ? colors::kTextDisabled : color, value.c_str());
++    draw->AddText({x, text_y}, options.disabled ? disabled_ink(r.focused) : color, value.c_str());
+     if (!options.note.empty() && options.disabled) {
+         ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * 0.78f);
+         const float note_width = ImGui::CalcTextSize(options.note.c_str()).x;
+@@ -513,7 +521,7 @@ bool toggle_row(const char *label, bool value, const RowOptions &options) {
+     draw->AddRectFilled(min, max, track, height * 0.5f);
+     const float knob = height * 0.5f - px(3.0f);
+     const ImVec2 knob_center{on ? max.x - height * 0.5f : min.x + height * 0.5f, mid_y};
+-    draw->AddCircleFilled(knob_center, knob, options.disabled ? colors::kTextDisabled
++    draw->AddCircleFilled(knob_center, knob, options.disabled ? disabled_ink(r.focused)
+                                              : on && r.focused ? colors::kRowFocus
+                                                                : colors::kHeading);
+     draw_value(r, on ? "On" : "Off", options, px(16.0f) + width + px(12.0f),
+@@ -554,10 +562,10 @@ bool slider_row(const char *label, int &value, int minimum, int maximum, int ste
+     const bool live = (r.focused || r.hovered) && !options.disabled;
+     draw->AddRectFilled(bar_min, bar_max, colors::kTrack, px(3.0f));
+     draw->AddRectFilled(bar_min, {bar_min.x + bar_width * t, bar_max.y},
+-                        options.disabled ? colors::kTextDisabled : r.focused ? colors::kHeading : colors::kAccent,
++                        options.disabled ? disabled_ink(r.focused) : r.focused ? colors::kHeading : colors::kAccent,
+                         px(3.0f));
+     draw->AddCircleFilled({bar_min.x + bar_width * t, mid_y}, font() * (live ? 0.42f : 0.34f),
+-                          options.disabled ? colors::kTextDisabled : live ? colors::kAccentBright : colors::kText);
++                          options.disabled ? disabled_ink(r.focused) : live ? colors::kAccentBright : colors::kText);
+     char text[32];
+     std::snprintf(text, sizeof(text), format, value);
+     draw_value(r, text, options, px(16.0f) + bar_width + font() * 1.0f, live ? colors::kHeading : colors::kValue);
+@@ -568,7 +576,7 @@ bool button_row(const char *label, const RowOptions &options, ImU32 color) {
+     const Row r = row(label, options, color);
+     ImDrawList *draw = ImGui::GetWindowDrawList();
+     const float mid_y = (r.min.y + r.max.y) * 0.5f;
+-    const ImU32 chevron = options.disabled ? colors::kTextDisabled : r.focused ? colors::kHeading
++    const ImU32 chevron = options.disabled ? disabled_ink(r.focused) : r.focused ? colors::kHeading
+                                                                  : r.hovered ? colors::kAccent
+                                                                              : colors::kTextFaint;
+     const float x = r.max.x - px(16.0f) - font() * 0.3f;
+@@ -584,7 +592,7 @@ bool value_row(const char *label, const std::string &value, const RowOptions &op
+     ImDrawList *draw = ImGui::GetWindowDrawList();
+     const float mid_y = (r.min.y + r.max.y) * 0.5f;
+     const bool live = (r.focused || r.hovered) && !options.disabled;
+-    const ImU32 chevron = options.disabled ? colors::kTextDisabled : r.focused ? colors::kHeading
++    const ImU32 chevron = options.disabled ? disabled_ink(r.focused) : r.focused ? colors::kHeading
+                                                                  : live      ? colors::kAccent
+                                                                              : colors::kTextFaint;
+     const float x = r.max.x - px(16.0f) - font() * 0.3f;
+diff --git a/host/ui/widgets.hpp b/host/ui/widgets.hpp
+index ddf11ce..9253a1b 100644
+--- a/host/ui/widgets.hpp
++++ b/host/ui/widgets.hpp
+@@ -64,6 +64,9 @@ float spaced_text(ImDrawList *draw, ImFont *font, float size, ImVec2 at, ImU32 c
+ // The focused row's bar between min and max: it fades out to the right and
+ // has a diamond on its left edge.
+ void draw_focus_bar(ImDrawList *draw, ImVec2 min, ImVec2 max);
++// The colour of a row that cannot be changed now: kTextDisabled, or on the
++// focused row's bar, where that would hardly show, a dimmer kHeading.
++[[nodiscard]] ImU32 disabled_ink(bool focused);
+ 
+ // The system dialogs a game opens over itself (the message and save-data
+ // dialogs) are not the port's menus: they are drawn as a translucent band
+-- 
+2.53.0.windows.1
+

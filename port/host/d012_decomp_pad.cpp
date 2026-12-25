@@ -608,8 +608,9 @@ void run_logical_test(Guest *g, const CallState &in, GuestRegs &out) {
     const std::uint32_t hidden = combo_moves::hidden(g, a(in, 0), Field) & a(in, 2);
     out.v0 = logical_pad_test(g, a(in, 0), Field, a(in, 2) & ~hidden, a(in, 3));
     if (hidden != 0u && logical_pad_test(g, a(in, 0), Field, hidden, 0u) != 0u) trace_hidden(Field, in, hidden);
-    // A battle move's own key: its action bits, as the two buttons together would give them.
-    if (out.v0 == 0u && combo_moves::answers(g, a(in, 0), Field, a(in, 2), a(in, 3))) {
+    // A battle move's own key: its action bits, as the two buttons together would give them
+    // (Paradigm Shift's: L and R, to the check that makes the shift).
+    if (out.v0 == 0u && combo_moves::answers(g, a(in, 0), Field, a(in, 2), a(in, 3), ra(in))) {
         out.v0 = 1u;
         trace_move(Field, in);
     }

@@ -47,6 +47,7 @@
 #include "d012_versus_rules.hpp"
 #include "d012_voice_scenes.hpp"
 #include "d012_where.hpp"
+#include "d012_mod_scan.hpp"
 #include "model.hpp"
 #include "names.hpp"
 #include "psp_iso.hpp"
@@ -3768,10 +3769,14 @@ void test_combo_moves() {
                                                                                     " has a bit of its own");
         all |= m.own_bit;
     }
-    // The PSP's buttons stop at 0x02000000 (the Memory Stick).
-    expect(all == kOwnBits && (kOwnBits & 0x03FFFFFFu) == 0u, "combo moves: the own bits are none of the PSP's");
+    // The PSP gives a game the buttons up to 0x8000, and keeps HOME (0x10000)
+    // to the Memory Stick (0x02000000) for its system.
+    expect(all == kOwnBits && (kOwnBits & 0x01FFFFFFu) == 0u, "combo moves: the own bits are none a game reads");
     expect(moves_of(kMoves[0].own_bit | kMoves[5].own_bit | kR | kCross) == 0x21u && bits_of(0x21u) == (kMoves[0].own_bit | kMoves[5].own_bit),
            "combo moves: a frame's moves round trip, buttons left out");
+    expect(moves_of(kMoves[6].own_bit) == 0x40u && bits_of(0x40u) == kMoves[6].own_bit &&
+               as_buttons(kMoves[6].own_bit | kCross) == (kL | kR | kCross),
+           "combo moves: Paradigm Shift is the seventh, L and R for what knows only buttons");
 
     // Table B's rows for R, L and the face buttons (docs/research/pad-module.md 3.2).
     const Row rows[] = {
@@ -3781,6 +3786,8 @@ void test_combo_moves() {
         {kR | kCircle, std::uint64_t{0x40} << 32},      // summon
         {kL | kCircle, std::uint64_t{0x40000} << 32},   // Brave assist
         {kL | kSquare, std::uint64_t{0x80000} << 32},   // HP assist
+        {kL | kR, std::uint64_t{0x20000} << 32},        // Paradigm Shift
+        {kL | kR | 0x1u, std::uint64_t{0x4000} << 32},  // with SELECT: not the key's
         {kR, std::uint64_t{0x20} << 32},                // block
         {kCross, 0x00100000u | std::uint64_t{0x8} << 32},
         {kCircle, std::uint64_t{0x1} << 32},
@@ -3792,7 +3799,15 @@ void test_combo_moves() {
            "combo moves: R and cross held give the dodge, the block and cross's bits");
     expect(together_only(rows, kR | kCross) == std::uint64_t{0x10} << 32,
            "combo moves: the dodge's key gives the dodge alone");
-    const std::uint64_t want[] = {0x10, 0x80, 0x100, 0x40, 0x40000, 0x80000};
+    const std::uint64_t want[] = {0x10, 0x80, 0x100, 0x40, 0x40000, 0x80000, 0x20000};
+    static_assert(std::size(want) == kMoves.size());
+    // Paradigm Shift's key answers the shift's own two queries and nothing else.
+    expect(shift_button(kShiftAsksL, PAD_HELD) == kL && shift_button(kShiftAsksR, PAD_PRESSED) == kR,
+           "combo moves: the shift's check is given L held, then R pressed");
+    expect(shift_button(kShiftAsksL, PAD_PRESSED) == 0u && shift_button(kShiftAsksR, PAD_HELD) == 0u &&
+               shift_button(0x08B36C84u, PAD_HELD) == 0u,
+           "combo moves: no other query is, the block's (battle 0x08B36C84) among them");
+    expect(std::string(kMoves[kParadigmShift].key) == "paradigm_shift", "combo moves: Paradigm Shift's place");
     for (std::size_t i = 0; i < kMoves.size(); ++i)
         expect(together_only(rows, kMoves[i].buttons) == want[i] << 32,
                std::string("combo moves: ") + kMoves[i].key + "'s key gives its move alone");
@@ -3993,7 +4008,31 @@ void test_replay_track() {
     expect(!has_moves(late) && encode(late)[4] == 1u, "replay track: a move past the replay's end is not one");
     std::vector<std::uint8_t> moved_newer = moved_bytes;
     moved_newer[4] = static_cast<std::uint8_t>(kFormatVersion + 1u);
-    expect(decode(moved_newer).status == Decoded::Newer, "replay track: a format past 2 is refused as newer");
+    expect(decode(moved_newer).status == Decoded::Newer, "replay track: a format past this build's is refused as newer");
+    // A move format 2's copies do not know (Paradigm Shift, bit 6): format 3.
+    Track shifted = moved;
+    shifted.moves[1][18].moves = 0x40u;
+    const std::vector<std::uint8_t> shifted_bytes = encode(shifted);
+    expect(shifted_bytes[4] == 3u && format_of(moved) == 2u, "replay track: a track with Paradigm Shift is format 3");
+    const DecodeResult shifted_back = decode(shifted_bytes);
+    expect(shifted_back.status == Decoded::Ok, "replay track: format 3 decodes (" + shifted_back.reason + ")");
+    replay_test::same_track(shifted_back.track, shifted, "replay track: Paradigm Shift round trips");
+    static_assert((1u << d012::combo_moves::kMoves.size()) - 1u == 0x7Fu && kFormat2Moves == 0x3Fu && kR2Held == 0x80u,
+                  "a new move needs a new format, and R2 has the last bit");
+    // A disc mod's R2 held: format 4.
+    Track held_r2 = t;
+    held_r2.moves[0].assign(12u, MoveSlot{});
+    held_r2.moves[0][9].moves = kR2Held;
+    held_r2.moves[0][10].moves = kR2Held | 0x01u;
+    expect(needed(held_r2, why) && why == "fighter 0 held R2 from frame 9", "replay track: R2 needs the track (" + why + ")");
+    const std::vector<std::uint8_t> r2_bytes = encode(held_r2);
+    expect(r2_bytes[4] == 4u, "replay track: a track with R2 held is format 4, which older copies refuse as newer");
+    const DecodeResult r2_back = decode(r2_bytes);
+    expect(r2_back.status == Decoded::Ok, "replay track: format 4 decodes (" + r2_back.reason + ")");
+    replay_test::same_track(r2_back.track, held_r2, "replay track: R2 round trips");
+    expect((d012::combo_moves::kDevkitR2 & (d012::combo_moves::kOwnBits | d012::combo_moves::kMenuBits)) == 0u &&
+               d012::combo_moves::as_buttons(d012::combo_moves::kDevkitR2) == d012::combo_moves::kDevkitR2,
+           "combo moves: R2's bit is none of theirs, and stays where they become buttons");
     std::vector<std::uint8_t> as_old = moved_bytes;
     as_old[4] = 1u;
     replay_test::put32(as_old, as_old.size() - 4u,
@@ -4312,6 +4351,27 @@ void test_training_assists() {
     expect(ta::kDiscLooks == (1u << 1 | 1u << 2 | 1u << 3), "the disc's three looks");
 }
 
+void test_random_stage() {
+    namespace rs = d012::random_stage;
+    using List = std::vector<std::uint8_t>;
+    // Beside Random, with an Ω stage to leave out and another to choose.
+    const List some = {0, 1, 2, 19, 20, 34};
+    const List with = rs::with_no_omega(some);
+    expect(with == List({0, 64, 1, 2, 19, 20, 34}) && rs::offered(with) && !rs::offered(some), "it goes after Random");
+    expect(rs::with_no_omega(with) == with, "it goes in once");
+    expect(rs::with_no_omega(List({0, 1, 19})) == List({0, 1, 19}), "no Ω stage unlocked: not offered");
+    expect(rs::with_no_omega(List({0, 20, 21})) == List({0, 20, 21}), "only Ω stages: not offered");
+    expect(rs::with_no_omega(List({1, 20})) == List({1, 20}) && rs::with_no_omega(List()).empty(), "a list without Random");
+    List full(64, 1);
+    full[0] = 0;
+    full[1] = 20;
+    expect(rs::with_no_omega(full) == full, "a full list has no room");
+    // What each chooses from; neither chooses a Random.
+    expect(rs::pool(with, rs::kNoOmega) == List({1, 2, 19}), "it leaves the Ω stages out");
+    expect(rs::pool(with, rs::kRandom) == List({1, 2, 19, 20, 34}), "Random has them all, as before");
+    expect(!rs::omega(19) && rs::omega(20) && rs::omega(34) && !rs::omega(35), "the Ω entries");
+}
+
 void test_training_setup() {
     namespace tsu = d012::training_setup;
     // Stages: Random, the 19, then 15 in their (Ω) forms.
@@ -4320,6 +4380,7 @@ void test_training_setup() {
     expect(tsu::stage_name(20) == "Old Chaos Shrine (Ω)" && tsu::stage_name(34) == "Orphan's Cradle (Ω)", "the Ω forms");
     expect(tsu::stage_name(21) == "Pandaemonium (Ω)", "Pandaemonium (Ω)");
     expect(tsu::stage_name(35) == "Stage 35" && tsu::stage_name(-1) == "Stage -1", "a stage out of range");
+    expect(tsu::stage_name(d012::random_stage::kNoOmega) == "Random (No Ω)", "the second Random");
     expect(tsu::judgment_name(0) == "None" && tsu::judgment_name(3) == "Double Judgment" &&
                tsu::judgment_name(tsu::kRandomJudgment) == "Random" && tsu::judgment_name(5) == "Judgment 5",
            "Judgment names");
@@ -4536,6 +4597,85 @@ void test_labyrinth_view_rules() {
     expect(vr::next_card(held, 2, 1) == 2 && vr::next_card(held, 0, -1) == 0, "labyrinth view: no card further that way");
 }
 
+// Reading a disc mod for the code it changes (host/d012_mod_scan.cpp). The
+// code below is made up for the tests.
+void test_mod_scan() {
+    namespace ms = d012::mod_scan;
+    const std::string text = "# edition abc\n"
+                             "0123456789ABCDEF main|0x08804040 0x08804044=0x00000001 0x08804048=0x0000000A\n"
+                             "FEDCBA9876543210 module 0BFE0000 FEDCBA9876543210|0x0BFE0000 0x00010000\n";
+    const ms::List list = ms::read_list(text + "not a line\n");
+    expect(list.edition == "abc" && list.patches.size() == 2u, "mod scan: a list's lines are read, others passed over");
+    expect(list.patches.size() == 2u && list.patches[0].first == 0x08804040u && list.patches[0].words.size() == 2u &&
+               list.patches[1].module_size == 0x10000u && list.patches[1].region == "module 0BFE0000 FEDCBA9876543210",
+           "mod scan: a patch and a module of the mod's own");
+    expect(ms::write_list(list) == text, "mod scan: a list is written as it was read");
+
+    // The executable: 0x4000 bytes a unit, two of them.
+    ms::Code main;
+    main.start = 0x08804040u;
+    main.release.assign(0x2000u, 0x24020001u);  // addiu v0, zero, 1
+    main.now = main.release;
+    const auto at = [&](std::uint32_t address) -> std::uint32_t & { return main.now[(address - main.start) / 4u]; };
+
+    // An overlay writes 0x0C001234 to 0x08804100 and to the word after it,
+    // and the release's word to 0x08808100.
+    ms::Code overlay;
+    overlay.start = 0x089DD4C0u;
+    overlay.now = {
+        0x3C080880u,  // lui t0, 0x0880
+        0x3C090C00u,  // lui t1, 0x0C00
+        0x35291234u,  // ori t1, t1, 0x1234
+        0xAD094100u,  // sw t1, 0x4100(t0)
+        0xAD094104u,  // sw t1, 0x4104(t0)
+        0x3C0A2402u,  // lui t2, 0x2402
+        0x354A0001u,  // ori t2, t2, 1
+        0x3C080881u,  // lui t0, 0x0881
+        0xAD0A8100u,  // sw t2, -0x7F00(t0)
+        0x0E201000u,  // jal
+        0x00000000u,
+        0xAD098200u,  // sw t1, -0x7E00(t0): t0 and t1 may be anything after a call
+        0x8D0B0000u,  // lw t3, 0(t0)
+    };
+    ms::Uses uses;
+    ms::find_uses(overlay, uses);
+    expect(uses.written.size() == 3u && uses.written.contains({0x08804100u, 0x0C001234u}) &&
+               uses.written.contains({0x08804104u, 0x0C001234u}) && uses.written.contains({0x08808100u, 0x24020001u}),
+           "mod scan: the constants written, and none after a call");
+
+    ms::List booted{"abc", {{"0", "main", 0x08804040u, {{0x08804200u, 5u}}, 0u}}};
+    std::vector<ms::Patch> late = ms::late_patches(main, uses.written, booted);
+    expect(late.size() == 1u && late[0].first == 0x08804040u &&
+               late[0].words == ms::Words{{0x08804100u, 0x0C001234u}, {0x08804104u, 0x0C001234u}, {0x08804200u, 5u}},
+           "mod scan: neighbours are one hook, laid over what the unit had");
+    uses.written.emplace(0x08804300u, 7u);
+    late = ms::late_patches(main, uses.written, booted);
+    expect(late.size() == 3u, "mod scan: every combination of a unit's hooks");
+    booted.patches.push_back(late[0]);
+    booted.patches.push_back(booted.patches[0]);  // the unit's last patch again
+    late = ms::late_patches(main, uses.written, booted);
+    expect(late.size() == 1u && late[0].words == ms::Words{{0x08804200u, 5u}, {0x08804300u, 7u}},
+           "mod scan: a hook already seen is not guessed at");
+    std::set<std::pair<std::uint32_t, std::uint32_t>> many;
+    for (std::uint32_t i = 0u; i <= ms::kMostHooks; ++i) many.emplace(0x08804400u + i * 16u, 9u);
+    expect(ms::late_patches(main, many, booted).empty(), "mod scan: too many hooks in one unit are left to playing");
+
+    // Data between two pieces of code: a jump, its delay slot, zeros.
+    at(0x08805000u) = 0x0A201000u;  // j
+    at(0x08805004u) = 0x34420001u;
+    at(0x08805008u) = 0u;
+    at(0x0880500Cu) = 0u;
+    // A zero the code runs into, and one that a branch reaches.
+    at(0x08805100u) = 0u;
+    at(0x08805200u) = 0x03E00008u;  // jr ra
+    at(0x08805204u) = 0x34420001u;
+    at(0x08805208u) = 0u;
+    at(0x08805300u) = 0x10400000u | ((0x08805208u - 0x08805304u) >> 2u & 0xFFFFu);  // beq v0, zero, 0x08805208
+    const std::set<std::uint32_t> data{0x08805008u, 0x08805100u, 0x08805208u, 0x08805400u, 0x09000000u};
+    expect(ms::variables(main, data) == std::set<std::uint32_t>{0x08805008u},
+           "mod scan: only a word no code reaches is the mod's data");
+}
+
 int main(int argc, char **argv) {
     if (argc == 2 && std::string(argv[1]) == "--print-cases") {
         test_shared_cases(true);
@@ -4594,7 +4734,9 @@ int main(int argc, char **argv) {
     test_training_attacks();
     test_training_panel();
     test_training_assists();
+    test_random_stage();
     test_training_setup();
+    test_mod_scan();
     if (g_failures == 0) std::cout << "all passed\n";
     return g_failures == 0 ? 0 : 1;
 }

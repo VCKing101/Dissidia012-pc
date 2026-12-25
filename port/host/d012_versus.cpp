@@ -56,6 +56,7 @@
 
 #include "hle/hle_common.hpp"
 #include "install/user_data.hpp"
+#include "patched_edition.hpp"
 #include "portablekit/hle_extension.hpp"
 
 #include "psprecomp/runtime.hpp"
@@ -260,7 +261,9 @@ bool banners_now(const State &s) {
 
 bool user_ram(std::uint32_t address) {
     const std::uint32_t a = address & 0x1FFFFFFFu;
-    return a >= 0x08800000u && a < 0x0A000000u - 0x1000u;
+    // A disc mod plays with 64 MiB and may keep its data above the game's.
+    const std::uint32_t end = portablekit::patched::active() ? 0x0C000000u : 0x0A000000u;
+    return a >= 0x08800000u && a < end - 0x1000u;
 }
 
 // The battle overlay is in the overlay window (battle 0x08B2F2E4's first two

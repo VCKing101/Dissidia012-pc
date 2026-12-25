@@ -107,6 +107,9 @@ For each fighter the recorder records (a player's pad, not the CPU's), each fram
   ([keyboard-controls.md](keyboard-controls.md)). One byte, bit *i* for `combo_moves::kMoves[i]`, from the button
   word the same poll took (the injected word, or the `SceCtrlData` it read). Played back, the dead-zone override
   returns the frame's own bits and the poll ORs them into its button word (main `0x08871F60`), as when it was fought.
+  Paradigm Shift (22 December 2026) is bit 6, the first past format 2's six: a track with it is format 3.
+  R2 (25 December 2026) is bit 7: held with a disc mod on, it chooses Emendatus's Adjacents
+  ([disc-mods.md](disc-mods.md#r2-adjacents)). A track with it is format 4.
 
 For each fighter's camera, each camera update:
 
@@ -359,7 +362,8 @@ does not load.
 - Nothing may change how a `REPLAY.BIN` loads. The port never writes a `REPLAY.BIN` of a battle the native bits do
   not replay.
 - Anything new the port feeds a battle (the half-push bits of 8.7 (b), tilt, touch) goes into a recorded stream or
-  the rules. The move keys' own bits were the first: the moves streams of format 2.
+  the rules. The move keys' own bits were the first: the moves streams of format 2. A new move takes a new format: a
+  copy that does not know its bit would leave the move out and play a different battle.
 - Online, both copies record the same track (the injected bytes and the camera inputs agree on both), so either
   player's saved replay plays.
 
@@ -485,7 +489,7 @@ Little-endian, after the 48,800 bytes of the native part:
 | frames | 4 | the recorder's clock at the save (`+0xBDAC`) |
 | identity | 2 + n | the disc mod the battle was fought with (step 9); empty in 0.9.0 and 0.9.1 |
 | four streams | | the two fighters' sticks, then their cameras; each a length, then its runs |
-| two moves streams | | format 2 only: the two fighters' moves by their own keys (3.1); each a length, then its runs |
+| two moves streams | | formats 2 and 3 only: the two fighters' moves by their own keys (3.1); each a length, then its runs |
 | CRC-32 | 4 | of everything from the magic on |
 
 A stick run is a present byte, the two stick bytes and a 16-bit length. A camera run is a present byte, the four
@@ -494,6 +498,9 @@ frames, or the track is broken.
 
 A track is written as format 2 only when a fighter made a move by its own key within its frames; every other track
 is still format 1, which 0.10 and older copies play. A build before format 2 refuses a format 2 track as newer.
+Format 3 has format 2's layout and is written only when one of those moves is Paradigm Shift, so 1.0.0 still plays
+every other track and refuses that one (`format_of` in `d012_replay_track.cpp`). Format 4 is the same with R2 held
+(section 3.1), so only a fight fought with a disc mod on can need it.
 
 ### 4.4 Steps
 
