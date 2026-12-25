@@ -11,7 +11,7 @@ taken from PortableKit's or Yakumo's documents without being re-checked.
 | Platform | Framework support | Our own work | Main blocker | Rough size |
 | --- | --- | --- | --- | --- |
 | **Linux (native)** | Ready: release script, Steam Runtime container, Flatpak | Small | The installer must ship a clang + sysroot (SteamOS has no compiler) | 1-2 weeks |
-| **macOS** | Ready: `.app` + MoltenVK release script, the framework's own test Mac | Small to medium | Needs an Apple Silicon Mac to build and test on; signing | 2-3 weeks, with a Mac |
+| **macOS** | Ready: `.app` + MoltenVK release script, the framework's own test Mac | Small to medium | Built on GitHub's Macs; a player with a Mac to test it; notarization | Supported, untested ([below](#macos)) |
 | **Android** | Partly: APK packaging, touch overlay, Steam-Deck-style motion | Medium | Where the game's code is compiled (not on the phone); real-phone GPU drivers | 4-8 weeks |
 | **Switch (homebrew)** | None | Large | No Vulkan on Horizon homebrew: a second renderer; no `dlopen` | Months |
 
@@ -68,21 +68,19 @@ Test bed: the owner's Deck (only on the owner's request; see the Deck notes) and
 
 ## macOS
 
-Work:
-1. **A Mac is needed** to play it; [macos.md](macos.md) has the trial build on GitHub's Macs. Apple Silicon, macOS 13
-   SDK. Cross-building from Windows is not practical (the SDK cannot be redistributed and the release script checks
-   imports against it).
-2. Our installer on macOS: PortableKit's desktop app already compiles a game through Apple's Command Line Tools
-   (`xcrun clang++`, `-bundle -bundle_loader`), and finds overlays inside an `.app`. Our `--compile-game` path
-   needs the same Apple branch (`d012_compile_game.cpp` has Windows and generic POSIX branches only).
-3. Data beside the app: a signed `.app` must not be written into, so data goes in a folder beside it (PortableKit
-   uses `<Name> Data/`) and App Translocation has to be handled (D: the desktop app does this).
-4. Signing: ad hoc signing works for the owner and testers; a notarized build needs an Apple Developer account
-   ($99 a year) and the `disable-library-validation` entitlement to load the locally compiled game code (D: listed
-   as untested in `DESKTOP_APP.md`).
-5. Online play and ad hoc: check the local-network permission prompt macOS shows.
-6. MoltenVK: the many renderer patches since PortableKit's last Mac test (stencil, render-target snapshots,
-   readback, bloom, depth) are untested on it. I: expect a few graphics fixes.
+**Supported but untested** (26 December 2026): the app is built, tested without a game and packed on GitHub's Macs for
+every release, for Apple Silicon and macOS 13 or later. Nobody has played the game on a Mac yet. How it is made and
+what its build shows: [macos.md](macos.md); the release steps: [releasing.md](releasing.md); for players: the README's
+[quick start](../../README.md#quick-start-macos).
+
+Still open:
+1. **A player with a Mac:** the real compile, speed, sound, controllers, frame timing and online play.
+2. A notarized build needs an Apple Developer account ($99 a year) and the `disable-library-validation` entitlement to
+   load the code made on the player's Mac. Until then the first start needs **Open Anyway**.
+3. Online play and ad hoc: the local-network permission question macOS shows.
+4. MoltenVK: the renderer patches (stencil, render-target snapshots, readback, bloom, depth) have only drawn the setup
+   screen on it. I: expect a few graphics fixes.
+5. The Battle BGM Maker, a crash report and an update from the menu.
 
 ## Android
 
@@ -236,7 +234,7 @@ were copied in. Two faults the owner found, both in PortableKit (worktree `Porta
   `test_crash` from the kept symbols; a piped run is not redirected. On the Deck (`D012_TEST_CRASH=20` as a launch
   option) the report was complete, in Steam's console log then; `coredumpctl` listed the crash.
 - **One version for every download:** `tools/port/release-version.txt` (1.0.0), read by `package_installer.py`,
-  `linux_setup.sh` (unless `--version` is given) and `android_build.sh`; how a release is made:
+  `linux_setup.sh` (unless `--version` is given), `android_build.sh` and `macos_build.sh`; how a release is made:
   [releasing.md](releasing.md).
 - **Windows unchanged:** the linux branch with PortableKit-linux built for Windows with llvm-mingw
   (`tools/local/port/build-d012-linux-clang`, `build-d012-linux-installer`): it links, `d012_tests` all pass, a
@@ -313,5 +311,5 @@ System dialog, and the AppImage run through FUSE rather than unpacked.
    AppImage is read-only ([installer.md](https://github.com/valentderah/totk-pc-recomp/blob/HEAD/docs/installer.md)).
    An AppImage for the game itself fits badly: it is read-only, and the compiled game code and `data/` belong
    beside the program. No Flatpak: its sandbox keeps data in `~/.var/app/`.
-3. macOS once a Mac is available.
+3. ~~macOS~~ Supported since 26 December 2026, untested on a real Mac; see above.
 4. Android: a PC-side APK build of the recompiled game, first with a gamepad, on one test phone.

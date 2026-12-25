@@ -1,7 +1,11 @@
-Dissidia 012 PC port for macOS (Apple Silicon), test build
-==========================================================
+Dissidia 012 PC port for macOS (Apple Silicon)
+==============================================
 
-This build has not been played on a Mac yet. Expect problems.
+macOS is supported but untested: nobody has played the game on a Mac yet.
+If you try it, please say how it went, good or bad:
+
+    https://github.com/VCKing101/Dissidia012-pc/issues
+    https://discord.gg/9GrbdQwPbS
 
 It has no game in it. You need the disc image (.iso) of a copy you own.
 

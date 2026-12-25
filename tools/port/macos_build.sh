@@ -16,7 +16,7 @@ set -euo pipefail
 repo="$(cd "$(dirname "$0")/../.." && pwd)"
 work="${D012_MACOS_WORK:-$repo/build/macos}"
 jobs="$(sysctl -n hw.ncpu)"
-version="$(tr -d ' \r\n' < "$repo/tools/port/release-version.txt")-test"
+version="$(tr -d ' \r\n' < "$repo/tools/port/release-version.txt")"
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --jobs) jobs="${2:?--jobs needs a value}"; shift 2 ;;

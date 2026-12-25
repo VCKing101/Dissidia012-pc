@@ -1,9 +1,10 @@
-# The Mac app: a trial
+# The Mac app
 
-> Started 22 December 2026, on the branch `macos`. Nobody here has a Mac: what is below was written on Windows and
-> is built by GitHub's hosted Macs. The first run to pass was on 22 December 2026 (macOS 15, Xcode 16.4): the app is
+> **Supported but untested:** nobody has played the game on a Mac yet. Nobody here has a Mac: what is below was
+> written on Windows and is built by GitHub's hosted Macs, for every release ([releasing.md](releasing.md)). The first run to pass was on 22 December 2026 (macOS 15, Xcode 16.4): the app is
 > packed, makes and loads code with the expected hash, passes the RecompLauncher check and opens its setup screen.
-> The game itself has not been run on a Mac.
+> If you try it, say how it went in an [issue](https://github.com/VCKing101/Dissidia012-pc/issues) or on
+> [Discord](https://discord.gg/9GrbdQwPbS).
 
 Apple Silicon (M1 and newer), macOS 13 and newer. Intel Macs are left out.
 
@@ -55,8 +56,9 @@ loads it and compares a hash of its results with the one an x86-64 Windows PC gi
 
 ## Building
 
-On a Mac: `tools/port/macos_build.sh`. On GitHub: `.github/workflows/macos.yml`, on a push to `macos`. The app, the
-FFmpeg source its licence asks for, a log and a picture of the window stay on the run's page for a week, where anyone
+On a Mac: `tools/port/macos_build.sh`. On GitHub: `.github/workflows/macos.yml`, on a push to the branch
+`macos`. The app, the
+FFmpeg source its licence asks for, a log and a picture of the window stay on the run's page for 30 days, where anyone
 signed in to GitHub can download them. No game file, key or secret is used, and nothing is released.
 
 What a green run shows: the port and PortableKit build with Apple's clang, the tests that need no game pass, the packed
@@ -67,6 +69,12 @@ waits ended up to 36 ms late, where it allows 20 ms. Whether frames come evenly 
 
 What it does not show: that the game runs, looks or sounds right, how fast it is, controllers, online play against
 other systems, or how long a compile takes. Those need someone with a Mac and their own disc.
+
+## Disc mods
+
+Choosing a disc mod starts the game once more, hidden, to find the mod's code (`d012_mod_scout.cpp`). On a Mac the
+program's own path comes from PortableKit's `executable_path()`, as there is no `/proc`. That needs a game, so no
+run on GitHub shows it.
 
 ## Not done
 

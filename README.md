@@ -36,6 +36,7 @@ each step of the portable version on Windows, with pictures.
 | Windows, portable (nothing installed) | `Dissidia012-PC-<version>-Windows-x64-Portable.zip` | [Beginner's guide](docs/port/beginners-guide.md), with pictures, or [Portable version (Windows)](#portable-version-windows) |
 | Linux and Steam Deck | `Dissidia012-Setup-<version>-x86_64.AppImage` | [Quick start (Linux and Steam Deck)](#quick-start-linux-and-steam-deck) |
 | Android | `Dissidia012-<version>-Android-arm64.apk` | [Quick start (Android)](#quick-start-android) |
+| Mac with Apple Silicon (supported, untested) | `Dissidia012-<version>-macos-arm64.dmg` | [Quick start (macOS)](#quick-start-macos) |
 
 ## Features
 
@@ -159,6 +160,10 @@ each step of the portable version on Windows, with pictures.
 - **Android (new, experimental):** an app for 64-bit Android 10 and later. It sets the game up from your ISO on the
   phone itself ([quick start](#quick-start-android)), with touch controls or a controller. Tested on one phone, a
   Galaxy S25 Ultra.
+- **macOS (new, supported but untested):** an app for Macs with Apple Silicon, macOS 13 and later
+  ([quick start](#quick-start-macos)). Nobody has played the game on a Mac yet, so expect problems. If you try it,
+  please tell us how it went, good or bad: on [Discord](https://discord.gg/9GrbdQwPbS) or in an
+  [issue](https://github.com/VCKing101/Dissidia012-pc/issues/new/choose).
 - **Matching decompilation:** a few hundred functions are matching C; most of the game is still machine code. See the
   [decompilation notes](docs/decomp/README.md) and the [progress report](docs/decomp/progress.md).
 
@@ -229,7 +234,7 @@ without the rows; set it back to `1` to bring them back. `D012_LOCAL_VERSUS=0` d
 ## Online play (experimental)
 
 Players fight over the internet in the game's own **Communications Mode**, each on their own PC, Steam Deck or
-phone. Windows, Linux and Android copies play each other. **New to it?** Follow
+phone. Windows, Linux and Android copies play each other; a Mac should too, but that is untested. **New to it?** Follow
 [Your first online battle](docs/port/play-online.md#your-first-online-battle): five steps, nothing to set up. Both
 players need the same release.
 
@@ -293,6 +298,8 @@ The other files on the release page are not needed to play:
 
 - `Dissidia012-BgmMaker-<version>-x86_64.AppImage`: the Battle BGM Maker for Linux, for making music mods. On
   Windows it comes with both downloads: `BgmMaker.exe` in the portable zip, or the setup's **Battle BGM Maker** box.
+- `Dissidia012-<version>-macos-arm64.zip`: the Mac app again, for RecompLauncher.
+- `ffmpeg-<version>.tar.xz`: the source code of a library in the Mac app, which its licence asks for.
 - `SHA256SUMS` and `SHA256SUMS.sig`: to check the downloads.
 - "Source code (zip)" and "Source code (tar.gz)": this repository's code, for developers. It is not the game.
 
@@ -448,6 +455,38 @@ your ISO and the game's code, plus room for the ISO itself while it is copied in
 - If it crashes, please [open an issue](https://github.com/VCKing101/Dissidia012-pc/issues/new/choose) with the
   phone's model and what you were doing.
 
+## Quick start (macOS)
+
+**macOS is supported but untested.** Nobody has played the game on a Mac yet. If you try it, please tell us how it
+went, good or bad: on [Discord](https://discord.gg/9GrbdQwPbS) or in an
+[issue](https://github.com/VCKing101/Dissidia012-pc/issues/new/choose).
+
+You need a Mac with Apple Silicon (M1 or newer), macOS 13 or later, and your own USA (**ULUS10566**) or European
+(**ULES01505**) disc image as an `.iso` file. Intel Macs do not work.
+
+**1. Install Apple's Command Line Tools.** They are free, and the game's code is made with them. Open **Terminal**,
+type `xcode-select --install`, press Return and follow the window that opens. Skip this if you have them already.
+
+**2. Download** `Dissidia012-<version>-macos-arm64.dmg` from the
+[latest release](https://github.com/VCKing101/Dissidia012-pc/releases/latest). Open it and drag **Dissidia012** into
+**Applications**.
+
+**3. Open it the first time.** Apple has not checked this app (it is not notarized), so macOS stops it once. Close
+that message, open **System Settings > Privacy & Security**, scroll down to the line about Dissidia012 and choose
+**Open Anyway**. Confirm with your password or Touch ID.
+
+**4. Choose your ISO.** The app makes the game's code from it on your Mac. That takes several minutes the first time.
+Nothing is downloaded, and nothing made from your disc leaves your Mac. Then the game starts.
+
+**To update:** download the new release's `.dmg` and put the new app in place of the old one. Your saves, settings and
+mods stay.
+
+- Your files are in `Library/Application Support/Dissidia012-PC` in your home folder: saves in `data/ms0`, mods in
+  `data/mods`. In Finder, choose **Go > Go to Folder** and enter `~/Library/Application Support/Dissidia012-PC`.
+- **If something goes wrong,** send `data/logs/D012Native.log` and `game-code-build.log` from that folder, with your
+  Mac's model and its macOS version. Never send game files.
+- The Battle BGM Maker is not in the app.
+
 ## Updates
 
 When the game starts, it asks GitHub whether a newer version is out. If one is, a notice on the title screen says so
@@ -463,6 +502,7 @@ until you press a button.
   - Linux and the Steam Deck: **Install and restart** installs the update, closes the game and starts it again. In
     Steam (Gaming Mode too), Steam starts it again, and its own screen shows for a moment in between. When the new
     version's game code differs, the game makes it first, which takes a few minutes (about 8 on a Steam Deck).
+  - macOS: not yet. **Open the download page** opens the release, and you replace the app yourself.
   - Android: **Install the update** asks Android to install it. Android asks you to confirm, and the first time to
     allow the app to install apps. It then closes the game and installs the update: open the game again afterwards.
 - **Check when the game starts**, on the same page, turns the check at start off. The button still works.

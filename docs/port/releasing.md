@@ -13,7 +13,10 @@ all named with the version in `tools/port/release-version.txt`:
 | `Dissidia012-Setup-<version>-x86_64.AppImage` | Linux and the Steam Deck, and RecompLauncher on Linux (`recomplauncher.json` inside) | `tools/port/linux_setup.sh` (WSL) |
 | `Dissidia012-BgmMaker-<version>-x86_64.AppImage` | the Battle BGM Maker on Linux and the Steam Deck, on its own | `tools/port/linux_bgm_maker.sh` (WSL) |
 | `Dissidia012-<version>-Android-arm64.apk` | Android 10 and later, arm64 | `tools/port/android_build.sh --release` (WSL) |
-| `SHA256SUMS` | all five, `sha256sum -c` format (two spaces) | collected by hand from the scripts' |
+| `Dissidia012-<version>-macos-arm64.dmg` | Macs with Apple Silicon, macOS 13 and later (supported, untested) | GitHub's Mac, `.github/workflows/macos.yml` |
+| `Dissidia012-<version>-macos-arm64.zip` | the same app for RecompLauncher on a Mac, a `recomplauncher.json` of its own beside it | the same run |
+| `ffmpeg-7.1.5.tar.xz` | FFmpeg's source, which the Mac app's licence notes promise beside it | the same run |
+| `SHA256SUMS` | all eight, `sha256sum -c` format (two spaces) | collected by hand from the scripts' |
 | `SHA256SUMS.sig` | the game's **Download and install**: the list's signature | `tools/port/release_signing.sh sign` |
 
 The Windows setup is not called `Dissidia012-PC-Setup-<version>.exe` (as up to 0.8.0) on purpose. That is the name
@@ -24,7 +27,7 @@ flagged, that program is flagged on every PC. Under another name those copies of
 on Windows; Linux and Android still install from the menu. Keep it so until Windows installs from the menu in a way
 Defender accepts, tested with throwaway builds, never with a release's program.
 
-None of them carries anything of the game: each setup and the app make the game's code on the player's machine from
+None of them carries anything of the game: each setup and the apps make the game's code on the player's machine from
 their own disc. The scripts check that (no game file by name or content, no program with the game's code linked in,
 no path of the build machine; the APK not debuggable and without overlay libraries). Keep it that way.
 
@@ -206,10 +209,54 @@ setup, AppImage or APK listed in a `SHA256SUMS` signed with this key. Its public
 - Lost or replaced, installed copies refuse the next release's signature: their players update once from the release's
   page, and the version they install then trusts the new key.
 
-## 5. The release files and notes
+## 5. macOS: the app
 
-Copy the five files into `build/port/release/v<version>-files/` and write `SHA256SUMS` there for all five
-(`sha256sum Dissidia012-* > SHA256SUMS`; check with `sha256sum -c SHA256SUMS`). Then sign the list, with the owner
+Nobody here has a Mac, so GitHub's Macs build it ([macos.md](macos.md)). Part of every release. Never put a game
+file, a key or a secret in the workflow or its settings: it needs none, and signing stays on the owner's PC.
+
+1. **Start it on the release commit.** This makes the commit, and everything on `main` before it, public, so it waits
+   for the owner's yes like any push:
+
+   ```bash
+   git push origin <release commit>:refs/heads/macos
+   ```
+
+   The branch `macos` only starts this build. It holds nothing of its own, so this moves it forward; if git refuses,
+   look at what is on it, and do not force. The build takes about 15 minutes. (Once the workflow is on GitHub's
+   `main`, `gh workflow run macos.yml --ref <branch or tag>` starts it too.)
+2. **It must be green, on that commit:**
+
+   ```bash
+   gh run list --workflow macos.yml --branch macos -L 1 --json databaseId,headSha,conclusion
+   ```
+
+   `headSha` is the release commit and `conclusion` is `success`. Both jobs count: **The app** (the port's tests, the
+   packing checks, the floating point hash `d2281d5a6f565bfa`, RecompLauncher's layout) and **PortableKit's tests**.
+   Two steps only report, so look at them: **Show the timing test**, and **Open the window**, whose picture must show
+   the setup screen. A job cancelled without steps found no free Mac: `gh run rerun <run> --failed`.
+3. **Fetch and check the files.** GitHub keeps them for 30 days:
+
+   ```bash
+   gh run download <run> -n macos-app -D build/port/release/v<version>-macos
+   cd build/port/release/v<version>-macos/release/dist
+   sha256sum -c SHA256SUMS
+   grep 'Built from' BUILDINFO.txt
+   ```
+
+   Every file says OK, `BUILDINFO.txt` names the release commit, and the sums are those on the run's page. Look at
+   `window/screen.png`. The `.dmg`, the `.zip` and `ffmpeg-*.tar.xz` go with the release's files; this `SHA256SUMS`
+   and `BUILDINFO.txt` do not.
+
+The names have no "PC" in them on purpose: RecompLauncher takes that word for Windows, and a Windows PC with an ARM
+processor could then be given the Mac's zip.
+
+This shows that the app builds, starts and can make code. It does not show that the game plays on a Mac. Until a
+player has said so, the README and the notes say "supported but untested".
+
+## 6. The release files and notes
+
+Copy the eight files into `build/port/release/v<version>-files/` and write `SHA256SUMS` there for all eight
+(`sha256sum Dissidia012-* ffmpeg-* > SHA256SUMS`; check with `sha256sum -c SHA256SUMS`). Then sign the list, with the owner
 typing the key's password in a terminal:
 
 ```bash
@@ -224,12 +271,12 @@ The notes go in `build/port/release/v<version>-notes.md`. They are a changelog, 
 to download, before What's new: players land on the release page and many grab the zip or the source code.
 
 - **Which file to download**, first, as a table like the README's [Download](../../README.md#download) table: Windows
-  the Setup.exe (installed) or the zip (portable), Linux and Steam Deck the setup AppImage, Android the APK, each with
+  the Setup.exe (installed) or the zip (portable), Linux and Steam Deck the setup AppImage, Android the APK, macOS the `.dmg` (supported, untested), each with
   its quick start. Then one line saying "Source code" is not the game.
 - **What's new** and **Fixes:** one bullet each, with the issue or pull request.
 - **Install:** updating, and anything beyond the table: one line per system naming its file and linking to the README's quick start
   ([Windows](../../README.md#quick-start-windows), [Linux and Steam Deck](../../README.md#quick-start-linux-and-steam-deck),
-  [Android](../../README.md#quick-start-android)), which hold the installation steps; RecompLauncher's page is
+  [Android](../../README.md#quick-start-android), [macOS](../../README.md#quick-start-macos)), which hold the installation steps; RecompLauncher's page is
   <https://recomplauncher.com/game/dissidia012-pc>. Steps go in the notes only for something new (Android's in 0.7.2).
   Say whether updating recompiles the game and whether online play needs everyone on the new version.
 - **Not tested yet:** what is new but not tried, as a call for players' reports, not as a problem.
@@ -246,7 +293,7 @@ Each with the owner's yes, in this order:
 
 1. Push `main` (`gh auth status` shows VCKing101 active; never the work account).
 2. An annotated tag `v<version>` on the release commit (tagger VCKing101 with the noreply address), pushed.
-3. The GitHub release `v<version>`, full (latest) unless the owner says pre-release, with the five files, `SHA256SUMS`,
+3. The GitHub release `v<version>`, full (latest) unless the owner says pre-release, with the eight files, `SHA256SUMS`,
    `SHA256SUMS.sig` and the notes. Check that GitHub's digests match `SHA256SUMS`.
 4. Tell those waiting on it (RecompLauncher, an issue's reporter); a Discord announcement, which the owner posts.
 

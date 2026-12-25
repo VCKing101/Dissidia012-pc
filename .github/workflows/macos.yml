@@ -1,8 +1,10 @@
 # Builds the Mac app on one of GitHub's Macs, runs the tests that need no game
-# and keeps the app as a download of the run for a week. A trial: nothing here
-# publishes a release, and nothing here shows that the game plays on a Mac
-# (docs/port/macos.md). No game file, key or secret is involved.
-name: macOS trial
+# and keeps the app as a download of the run for 30 days. Every release's Mac
+# files come from here: push the release commit to the branch macos
+# (docs/port/releasing.md). Nothing here publishes or signs a release, and
+# nothing here shows that the game plays on a Mac (docs/port/macos.md). No game
+# file, key or secret is involved: keep it so.
+name: macOS app
 
 on:
   push:
@@ -33,7 +35,10 @@ jobs:
           clang --version
 
       - name: Build, test and pack
-        run: tools/port/macos_build.sh
+        run: |
+          tools/port/macos_build.sh
+          { echo "Commit $(git rev-parse HEAD)"; echo; echo '```'
+            cat build/macos/release/dist/SHA256SUMS; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
       # Whether a window opens on GitHub's virtual graphics card says little
       # about a real Mac, so this only leaves its log and picture behind.
@@ -54,11 +59,11 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
-          name: macos-trial
+          name: macos-app
           path: |
             build/macos/release/dist/
             build/macos/window/
-          retention-days: 7
+          retention-days: 30
 
   framework:
     name: PortableKit's tests
