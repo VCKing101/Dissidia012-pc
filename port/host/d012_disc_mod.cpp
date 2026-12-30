@@ -27,6 +27,12 @@
 // starts: the game's code is set up for one disc, so a change takes a restart,
 // which the Disc mods page offers. D012_PATCHED_DISC and D012_NO_PATCHED_DISC
 // (PortableKit) decide over settings.ini for a test run.
+//
+// A mod that is switched on may still not play: its prepared file is gone, or
+// the disc image it was prepared from was moved or replaced. The game then
+// starts from its own disc. The page says why, both after such a start and as
+// the mod is switched on (why_not_playable), and offers no restart, which
+// would end the same way.
 // D012_TEST_DISC_PATCH=<patch> prepares that patch as the game starts, logs
 // the result and goes on: a test of the preparation without the menu.
 //
@@ -84,6 +90,7 @@ struct State {
     std::filesystem::path image;  // as settings.ini has it now
     bool enabled = false;         // as settings.ini has it now
     std::filesystem::path playing;  // what this start plays; empty: the game's own disc
+    std::string problem;            // why the mod cannot play though it is switched on, for the player
 };
 State &state() {
     static State s;
@@ -134,6 +141,17 @@ std::string problem_with(const std::filesystem::path &file) {
     return {};
 }
 
+// Why the chosen mod cannot be played; empty when it can. Reads its prepared
+// file, so not for every frame.
+std::string why_not_playable(const std::filesystem::path &image) {
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(image, ec))
+        return "The mod's prepared file is no longer at " + portablekit::install::path_to_utf8(image) + ".";
+    std::string why;
+    if (portablekit::patched::open(image, why)) return {};
+    return "The mod cannot be played: " + why + ".";
+}
+
 // What the player calls the mod: a prepared patch by its patch's name.
 std::string mod_name(const std::filesystem::path &path) {
     if (path.empty()) return "Not set";
@@ -148,6 +166,7 @@ void choose(const std::filesystem::path &image) {
     {
         std::lock_guard guard(s.lock);
         s.image = image;
+        s.problem.clear();  // just prepared
     }
     save_setting(kImageKey, portablekit::install::path_to_utf8(image));
     std::cout << "[disc mod] mod " << portablekit::install::path_to_utf8(image) << std::endl;
@@ -420,6 +439,7 @@ void page_rows() {
     namespace ui = portablekit::ui;
     State &s = state();
     std::filesystem::path image, playing;
+    std::string problem;
     bool enabled = false;
     {
         std::lock_guard guard(s.lock);
@@ -427,6 +447,7 @@ void page_rows() {
         image = s.image;
         enabled = s.enabled;
         playing = s.playing;
+        problem = s.problem;
     }
     ui::section("Disc mod");
     ui::info_row("Playing", playing.empty() ? std::string("The game's own disc") : mod_name(playing));
@@ -465,11 +486,23 @@ void page_rows() {
         on.note = "Set by D012_PATCHED_DISC";
     }
     if (ui::toggle_row("Play the modded disc", enabled, on)) {
+        // Switched on: whether the next start can play it. The mod playing now can.
+        const std::string found = enabled || image == playing ? std::string() : why_not_playable(image);
+        if (!found.empty()) std::cout << "[disc mod] switched on, but: " << found << std::endl;
         {
             std::lock_guard guard(s.lock);
             s.enabled = !enabled;
+            s.problem = found;
         }
         save_setting(kEnabledKey, enabled ? "0" : "1");
+        return;  // the rows below follow from the next frame on
+    }
+    if (enabled && !problem.empty()) {
+        ui::paragraph(problem, ui::colors::kDanger);
+        ui::paragraph("To play it, choose the mod's patch (.xdelta) or disc image (.iso) again with Choose the mod… "
+                      "above. Until then the game plays its own disc.",
+                      ui::colors::kTextDim);
+        return;  // a restart would not play it either
     }
     const bool wanted = enabled && !image.empty();
     if (wanted != !playing.empty() || (wanted && image != playing)) {
@@ -706,10 +739,27 @@ std::string playing_name() {
     return s.playing.empty() ? std::string() : mod_name(s.playing);
 }
 
+// Once the game's disc is open: a mod that is switched on and does not play
+// is not what the page names as playing, and the page says why.
+static void note_mod_left_out() {
+    if (portablekit::patched::active() || portablekit::env("PATCHED_DISC") != nullptr ||
+        portablekit::env("NO_PATCHED_DISC") != nullptr)
+        return;
+    State &s = state();
+    std::lock_guard guard(s.lock);
+    read_settings(s);
+    s.playing.clear();
+    if (!s.enabled || s.image.empty()) return;
+    s.problem = why_not_playable(s.image);
+    if (!s.problem.empty())
+        std::cout << "[disc mod] switched on, but the game's own disc plays: " << s.problem << std::endl;
+}
+
 void install(portablekit::HleRegistrar &) {
     static bool installed = false;
     if (installed) return;
     installed = true;
+    note_mod_left_out();
     // Test only: prepares a patch as the game starts.
     if (const char *patch = portablekit::env("TEST_DISC_PATCH"); patch != nullptr && *patch != '\0') {
         portablekit::disc_patch::Progress progress;

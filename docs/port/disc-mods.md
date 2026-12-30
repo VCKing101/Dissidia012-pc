@@ -36,6 +36,10 @@ and System):
   Then it compiles the mod's code, and **Restart and play the mod** starts it.
 - **Play the modded disc** turns it on or off from the next start; **Restart the game now** restarts at once.
 - **Playing** and **Mod** say which disc this start plays and which mod is chosen.
+- If a mod that is on cannot be played, the page says why in red, and the game plays its own disc. Either the mod's
+  prepared file is gone (the game's folder was moved, for example), or the game's disc image was moved or replaced
+  since the mod was chosen. Put the file back and start the game again, or choose the mod again with **Choose the
+  mod…**.
 
 A patch must be for the player's disc: Emendatus's is for the USA disc. Choosing a newer version of the mod's patch
 prepares it again.
@@ -486,3 +490,12 @@ Android (the picker is desktop only), the European disc, another mod or a patch 
 Online across the internet or between two computers, through the game's public server, or with a Deck or phone. A
 battle refused for different mods: copies of different mods never meet in a lobby to reach one. A layer names the
 image it was prepared from by path: moving that image means preparing the mod again.
+
+30 December 2026, a player's report (the mod could not be switched on again: the restart closed the game, and the next
+start had no mod). Two causes found by reading the code; which of them the player had is not known:
+
+- V: on Windows, a restart from a folder with a space in its name started the new run with its own path in pieces, and
+  it ended (PortableKit patch 0171). Reproduced and checked with a small Windows program under Wine, not with the game.
+- V: a mod whose prepared file or disc image is gone was left out with at most a line in the log, and the page offered
+  the restart again, or named the mod as playing. It says why now. Checked with `d012_disc_mod.cpp` built against
+  stand-ins for the menu's rows, on Linux; not seen in the game's menu.
