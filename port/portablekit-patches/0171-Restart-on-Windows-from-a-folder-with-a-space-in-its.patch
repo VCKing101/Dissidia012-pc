@@ -1,0 +1,241 @@
+From 79f9d85d9675be08c2eddaaaed0e8a3c40b2b75d Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 30 Dec 2026 12:12:43 +0000
+Subject: [PATCH] Restart on Windows from a folder with a space in its name
+
+Restart now, a disc mod's restart and Set up game data again started the
+new run with _exec, which joins the arguments with spaces and quotes
+none. From "C:\Users\John Smith\..." the new run was given the rest of
+its own path as an argument, took it for a game directory and ended
+without a word: the game closed and did not come back.
+
+Both restarts quote every argument now (install/command_line.hpp), and
+pass the program's path in full Unicode. Set up game data again starts the
+running program itself, as Restart now does, not what argv[0] says.
+
+Tested with the new test, on Linux and as a Windows program under Wine,
+and with a small Windows program restarting itself through start_again
+under Wine: from a folder with a space, with arguments that have spaces,
+and from a folder with a Japanese name. Not tested: the game itself on
+Windows. Linux, macOS and Android are unchanged.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ CMakeLists.txt                |  8 ++++
+ host/install/command_line.hpp | 37 ++++++++++++++++
+ host/install/installer.cpp    | 25 +++++++++--
+ tests/command_line_tests.cpp  | 82 +++++++++++++++++++++++++++++++++++
+ 4 files changed, 148 insertions(+), 4 deletions(-)
+ create mode 100644 host/install/command_line.hpp
+ create mode 100644 tests/command_line_tests.cpp
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 7edf9f0..17cd366 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -324,6 +324,14 @@ if(PSPRECOMP_BUILD_TESTS)
+     add_test(NAME portablekit_pgd_tests COMMAND portablekit_pgd_tests)
+ endif()
+ 
++# The arguments of a restart on Windows.
++if(PSPRECOMP_BUILD_TESTS)
++    add_executable(portablekit_command_line_tests "${PORTABLEKIT_ROOT}/tests/command_line_tests.cpp")
++    target_include_directories(portablekit_command_line_tests PRIVATE "${PORTABLEKIT_ROOT}/host")
++    set_target_properties(portablekit_command_line_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
++    add_test(NAME portablekit_command_line_tests COMMAND portablekit_command_line_tests)
++endif()
++
+ # Each platform's settings defaults.
+ if(PSPRECOMP_BUILD_TESTS)
+     add_executable(portablekit_settings_tests
+diff --git a/host/install/command_line.hpp b/host/install/command_line.hpp
+new file mode 100644
+index 0000000..f99ef6e
+--- /dev/null
++++ b/host/install/command_line.hpp
+@@ -0,0 +1,37 @@
++#pragma once
++
++// A Windows command line made of separate arguments. Windows gives a new
++// process one string, and the C runtime's _exec functions join the arguments
++// with spaces as they are, so one with a space in it (the program's own path
++// under "C:\Users\John Smith") reached the new run as two.
++
++#include <cstddef>
++#include <string>
++#include <string_view>
++
++namespace portablekit::install {
++
++// `argument` as the new process reads it back whole (CommandLineToArgvW's and
++// the C runtime's rules): in quotes when it has a space, a tab or a quote or is
++// empty, the backslashes before a quote doubled.
++[[nodiscard]] inline std::wstring quoted_argument(std::wstring_view argument) {
++    if (!argument.empty() && argument.find_first_of(L" \t\n\v\"") == std::wstring_view::npos)
++        return std::wstring(argument);
++    std::wstring out = L"\"";
++    std::size_t backslashes = 0;
++    for (const wchar_t c : argument) {
++        if (c == L'\\') {
++            ++backslashes;
++            continue;
++        }
++        // Backslashes are only special before a quote.
++        out.append(c == L'"' ? backslashes * 2u + 1u : backslashes, L'\\');
++        backslashes = 0;
++        out += c;
++    }
++    out.append(backslashes * 2u, L'\\');  // before the closing quote
++    out += L'"';
++    return out;
++}
++
++} // namespace portablekit::install
+diff --git a/host/install/installer.cpp b/host/install/installer.cpp
+index 696d3b0..ee8e8f2 100644
+--- a/host/install/installer.cpp
++++ b/host/install/installer.cpp
+@@ -2,6 +2,7 @@
+ 
+ #include "app_paths.hpp"
+ 
++#include "install/command_line.hpp"
+ #include "install/executable_preparation.hpp"
+ #include "profile.hpp"
+ #include "install/user_data.hpp"
+@@ -611,6 +612,21 @@ bool restart_at_exit(std::string program, std::vector<std::string> arguments, bo
+     return true;
+ }
+ #endif
++
++#if defined(_WIN32)
++// Starts `program` with `arguments` after its own name, and ends this process.
++// Returns only on failure. Each argument is quoted (install/command_line.hpp):
++// a program in a folder with a space in its name was started with the rest of
++// its own path as an argument, took that for a game directory and ended.
++void start_again(const std::filesystem::path &program, const std::vector<std::filesystem::path> &arguments) {
++    std::vector<std::wstring> quoted{quoted_argument(program.wstring())};
++    for (const std::filesystem::path &argument : arguments) quoted.push_back(quoted_argument(argument.wstring()));
++    std::vector<const wchar_t *> argv;
++    for (const std::wstring &argument : quoted) argv.push_back(argument.c_str());
++    argv.push_back(nullptr);
++    (void)_wexecv(program.c_str(), argv.data());
++}
++#endif
+ }
+ 
+ void wait_for_previous_run() {
+@@ -651,8 +667,9 @@ int restart(char **argv) {
+     }
+ #endif
+ #if defined(_WIN32)
+-    const intptr_t result = _execv(program.c_str(), argv);
+-    (void)result;
++    std::vector<std::filesystem::path> arguments;
++    for (int i = 1; argv[0] != nullptr && argv[i] != nullptr; ++i) arguments.emplace_back(argv[i]);
++    start_again(self.empty() ? std::filesystem::path(argv[0]) : self, arguments);
+ #else
+     execv(program.c_str(), argv);
+ #endif
+@@ -680,8 +697,8 @@ int restart_for_setup(const char *program) {
+     // would make --install skip it.
+ #if defined(_WIN32)
+     _putenv_s(env_name("GAME_DIR").c_str(), "");
+-    const intptr_t result = _execlp(program, program, "--install", nullptr);
+-    (void)result;
++    const std::filesystem::path self = executable_path();
++    start_again(self.empty() ? std::filesystem::path(program) : self, {"--install"});
+ #else
+     unsetenv(env_name("GAME_DIR").c_str());
+ #if defined(__linux__) && !defined(PORTABLEKIT_ANDROID_APP)
+diff --git a/tests/command_line_tests.cpp b/tests/command_line_tests.cpp
+new file mode 100644
+index 0000000..22d38e1
+--- /dev/null
++++ b/tests/command_line_tests.cpp
+@@ -0,0 +1,82 @@
++// The arguments of a restart on Windows (install/command_line.hpp): each one
++// reads back whole, spaces, quotes and backslashes included. On Windows the
++// system's own reader is asked too.
++
++#include "install/command_line.hpp"
++
++#include <cstdio>
++#include <string>
++#include <vector>
++
++#if defined(_WIN32)
++#define WIN32_LEAN_AND_MEAN
++#include <windows.h>
++
++#include <shellapi.h>
++#endif
++
++namespace {
++
++int g_failures = 0;
++
++void check(bool condition, const char *what) {
++    std::printf("%s %s\n", condition ? "ok  " : "FAIL", what);
++    if (!condition) ++g_failures;
++}
++
++// The arguments of a command line, by the rules Windows documents.
++std::vector<std::wstring> read_back(const std::wstring &line) {
++    std::vector<std::wstring> out;
++    std::wstring current;
++    bool quoted = false, any = false;
++    for (std::size_t i = 0; i < line.size(); ++i) {
++        std::size_t backslashes = 0;
++        while (i < line.size() && line[i] == L'\\') ++backslashes, ++i;
++        const bool before_quote = i < line.size() && line[i] == L'"';
++        current.append(before_quote ? backslashes / 2u : backslashes, L'\\');
++        any = any || backslashes != 0u;
++        if (i == line.size()) break;
++        if (before_quote && backslashes % 2u == 0u) {
++            quoted = !quoted;
++            any = true;
++        } else if (!quoted && (line[i] == L' ' || line[i] == L'\t')) {
++            if (any) out.push_back(current);
++            current.clear();
++            any = false;
++        } else {
++            current += line[i];
++            any = true;
++        }
++    }
++    if (any) out.push_back(current);
++    return out;
++}
++
++} // namespace
++
++int main() {
++    using portablekit::install::quoted_argument;
++    check(quoted_argument(L"C:\\Games\\Game.exe") == L"C:\\Games\\Game.exe", "a path without a space stays as it is");
++    check(quoted_argument(L"C:\\Users\\John Smith\\Game.exe") == L"\"C:\\Users\\John Smith\\Game.exe\"",
++          "a path with a space is quoted");
++
++    const std::vector<std::wstring> arguments{
++        L"C:\\Users\\John Smith\\Game 012\\Game.exe", L"--install", L"", L"D:\\My discs\\", L"a \"quoted\" word",
++        L"back\\\\slashes\\\" and a quote", L"tab\there", L"plain\\", L"\u30C7\u30A3\u30B7\u30C7\u30A3\u30A2 012"};
++    std::wstring line;
++    for (const std::wstring &argument : arguments) line += (line.empty() ? L"" : L" ") + quoted_argument(argument);
++    check(read_back(line) == arguments, "every argument reads back whole");
++
++#if defined(_WIN32)
++    int count = 0;
++    std::vector<std::wstring> read;
++    if (LPWSTR *const given = CommandLineToArgvW(line.c_str(), &count)) {
++        read.assign(given, given + count);
++        LocalFree(given);
++    }
++    check(read == arguments, "Windows reads every argument back whole");
++#endif
++
++    std::printf("%s\n", g_failures == 0 ? "all passed" : "failed");
++    return g_failures == 0 ? 0 : 1;
++}
+-- 
+2.43.0
+
